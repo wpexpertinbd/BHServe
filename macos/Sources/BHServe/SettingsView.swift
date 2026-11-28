@@ -98,6 +98,17 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if state.dbFastSupported {
+                Section("Database") {
+                    Toggle("Fast dev database (MariaDB)", isOn: Binding(
+                        get: { state.dbFastEnabled },
+                        set: { v in Task { await state.setDbFast(v) } }))
+                        .disabled(state.busy)
+                    Text("Much faster for big test suites and migrations: commits are written to disk about once a second, and more memory is used for caching. After a crash or power loss, roughly the last second of writes can be lost. Turning it on or off restarts MariaDB.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Section("List sizes") {
                 LabeledContent("Sites per page — Dashboard") {
                     TextField("10", value: Binding(

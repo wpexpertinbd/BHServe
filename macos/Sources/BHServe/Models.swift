@@ -11,6 +11,8 @@ struct Snapshot: Codable, Sendable, Equatable {
     var brew: Bool?
     var cloudflared: Bool?
     var loginitem: Bool?
+    var dbfast: Bool?
+    var dbfastSupported: Bool?
 }
 
 struct EngineConfig: Codable, Sendable, Equatable {

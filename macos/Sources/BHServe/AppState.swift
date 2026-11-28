@@ -938,6 +938,15 @@ final class AppState {
                       note: on ? "enabling start-at-login…" : "disabling start-at-login…")
     }
 
+    /// Opt-in faster MariaDB for local dev (engine `db fast on|off`, restarts MariaDB if running).
+    var dbFastEnabled: Bool { snapshot?.dbfast ?? false }
+    var dbFastSupported: Bool { snapshot?.dbfastSupported ?? false }
+    func setDbFast(_ on: Bool) async {
+        await runUser(["db", "fast", on ? "on" : "off"],
+                      note: on ? "turning on fast dev database (restarting MariaDB)…" : "turning off fast dev database (restarting MariaDB)…")
+        await reload()
+    }
+
     func setAutostart(_ on: Bool) async {
         await runUser(["config", "set", "autostart", on ? "true" : "false"], note: "saving startup setting…")
     }

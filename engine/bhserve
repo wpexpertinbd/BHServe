@@ -1931,6 +1931,45 @@ site_php_keys(){
 # must never be reachable from the LAN — and brew's default binds all interfaces (0.0.0.0).
 # Idempotent drop-in in my.cnf.d (survives brew upgrades). Applied on every DB start; takes
 # effect on the next (re)start of the server.
+# ── Fast dev database (opt-in, OFF by default) ───────────────────────────────
+# MariaDB on defaults fsyncs every commit and double-writes every page; big migration-heavy test suites
+# crawl. This drop-in relaxes that for local dev. Trade-off: after a crash or power loss roughly the last
+# second of writes can be lost. macOS/Homebrew MariaDB only (brew's my.cnf reads my.cnf.d; Linux uses the
+# distro's conf dir + sudo, and Oracle MySQL's brew my.cnf has no include dir).
+db_fast_file(){ echo "$BREW_PREFIX/etc/my.cnf.d/bhserve-fast.cnf"; }
+db_fast_legacy(){ echo "$BREW_PREFIX/etc/my.cnf.d/dev-speed.cnf"; }   # hand-made on Benjamin's Mac 2026-11-28
+db_fast_enabled(){ [ -f "$(db_fast_file)" ] || [ -f "$(db_fast_legacy)" ]; }
+db_fast_supported(){ [ "$(uname)" = Darwin ] && svc_installed mariadb; }
+
+# Buffer pool = RAM/8, clamped to 512M…2G (2G on a 16 GB+ Mac, 1G on 8 GB).
+db_fast_pool_mb(){
+  local ram; ram="$(sysctl -n hw.memsize 2>/dev/null || echo 8589934592)"
+  local mb=$(( ram / 8 / 1048576 ))
+  [ "$mb" -gt 2048 ] && mb=2048; [ "$mb" -lt 512 ] && mb=512
+  echo "$mb"
+}
+
+db_fast_set(){
+  local want="$1" f; f="$(db_fast_file)"
+  db_fast_supported || die "fast dev database is available for Homebrew MariaDB on macOS"
+  case "$want" in
+    on)
+      mkdir -p "$(dirname "$f")"
+      printf '# BHServe — fast dev database (Settings › Database). Remove with: bhserve db fast off\n# After a crash or power loss, roughly the last second of writes can be lost.\n[mysqld]\ninnodb_flush_log_at_trx_commit = 2\ninnodb_doublewrite             = 0\ninnodb_buffer_pool_size        = %sM\ninnodb_log_file_size           = 512M\nmax_connections                = 300\n' \
+        "$(db_fast_pool_mb)" > "$f.new" && mv "$f.new" "$f" || die "couldn't write $f"
+      rm -f "$(db_fast_legacy)" ;;
+    off) rm -f "$f" "$(db_fast_legacy)" ;;
+    *) die "usage: bhserve db fast {on|off|status}" ;;
+  esac
+  # Apply now if MariaDB is running (settings are read at start only).
+  if brew_svc_running "$(svc_formula mariadb)"; then
+    brew_svc stop mariadb </dev/null >/dev/null 2>&1 || true; sleep 1
+    brew_svc start mariadb </dev/null >/dev/null 2>&1 || warn "mariadb didn't restart"
+    db_wait_ready || warn "MariaDB didn't answer within 60s after the restart"
+  fi
+  ok "fast dev database: $want"
+}
+
 db_secure_bind(){
   local d="$BREW_PREFIX/etc/my.cnf.d" f
   [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || return 0
@@ -2170,7 +2209,12 @@ cmd_db(){
     passwd) [ -n "$name" ] || die "usage: bhserve db passwd <name> [--engine mysql|pg] --password PW"; db_set_password "$engine" "$name" ;;
     root-status) db_root_status ;;
     root-passwd) db_root_passwd ;;
-    *) die "usage: bhserve db {list|create|drop|passwd|root-status|root-passwd} [name] [--engine mysql|pg] [--password PW]" ;;
+    fast) case "${name:-status}" in
+            status) db_fast_enabled && echo on || echo off ;;
+            on|off) db_fast_set "$name" ;;
+            *) die "usage: bhserve db fast {on|off|status}" ;;
+          esac ;;
+    *) die "usage: bhserve db {list|create|drop|passwd|root-status|root-passwd|fast} [name] [--engine mysql|pg] [--password PW]" ;;
   esac
 }
 
@@ -3070,7 +3114,9 @@ cmd_api() {
   local brew=false; [ -n "$BREW" ] && brew=true
   local cf=false; cloudflared_installed && cf=true
   local li=false; loginitem_enabled && li=true
-  printf '{"config":%s,"services":[%s],"sites":[%s],"helper":%s,"brew":%s,"cloudflared":%s,"loginitem":%s}\n' "$(cat "$cfg")" "$svcs" "$sites" "$helper" "$brew" "$cf" "$li"
+  local dbf=false; db_fast_enabled && dbf=true
+  local dbfs=false; db_fast_supported && dbfs=true
+  printf '{"config":%s,"services":[%s],"sites":[%s],"helper":%s,"brew":%s,"cloudflared":%s,"loginitem":%s,"dbfast":%s,"dbfastSupported":%s}\n' "$(cat "$cfg")" "$svcs" "$sites" "$helper" "$brew" "$cf" "$li" "$dbf" "$dbfs"
 }
 
 # Install the core stack in one go (after Homebrew exists). Used by GUI onboarding.

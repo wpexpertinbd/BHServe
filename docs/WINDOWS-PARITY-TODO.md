@@ -499,3 +499,19 @@ existing `cookie` configs on start. phpMyAdmin stays loopback-only, so this expo
 >    script redirects back to that same URL the browser loops (ERR_TOO_MANY_REDIRECTS). Redirect to a UNIQUE URL
 >    each time (`index.php?server=1&bhs=<random>`) and send `Cache-Control: no-store` from both BHServe pages.
 > Verified in a real browser: open → auto-login; Log out → really out; Log in again; another user → login form.
+
+---
+
+## #15 — "Fast dev database" switch (opt-in, OFF by default) — 2026-11-28 · Windows + Linux please consider
+
+macOS: Settings › Database › **Fast dev database (MariaDB)**, engine `bhserve db fast on|off|status`, reported
+in `api` as `"dbfast"` / `"dbfastSupported"`. Writes `$BREW_PREFIX/etc/my.cnf.d/bhserve-fast.cnf` and restarts
+MariaDB if it is running (then waits for `SELECT 1`):
+`innodb_flush_log_at_trx_commit=2`, `innodb_doublewrite=0`, `innodb_buffer_pool_size=` RAM/8 clamped 512M–2G,
+`innodb_log_file_size=512M`, `max_connections=300`. Trade-off shown in the UI: after a crash or power loss
+roughly the last second of writes can be lost. Why: a Laravel suite building each test DB from ~390 migrations
+with 10–12 parallel workers was fsync-bound. MariaDB 13.0.2 accepts every value (checked with
+`mariadbd --defaults-file=<file> --help --verbose`).
+- **Linux:** `db_fast_supported` is Darwin-only today. Equivalent = a drop-in in the distro's MariaDB conf dir
+  (same place as your `99-bhserve.cnf`), written with `$SUDO`, plus `systemctl restart mariadb`.
+- **Windows:** same five settings in your `my.ini` `[mysqld]` section, toggled from Settings, then restart the DB.
