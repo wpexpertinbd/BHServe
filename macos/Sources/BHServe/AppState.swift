@@ -942,9 +942,14 @@ final class AppState {
     var dbFastEnabled: Bool { snapshot?.dbfast ?? false }
     var dbFastSupported: Bool { snapshot?.dbfastSupported ?? false }
     func setDbFast(_ on: Bool) async {
+        // runUser drops the call silently when busy — say so instead (Codex review). runUser reloads
+        // on success itself; a second reload here would clear the error of a failed switch.
+        guard !busy else {
+            errorText = "BHServe is busy with another action — try the Fast dev database switch again in a moment."
+            return
+        }
         await runUser(["db", "fast", on ? "on" : "off"],
                       note: on ? "turning on fast dev database (restarting MariaDB)…" : "turning off fast dev database (restarting MariaDB)…")
-        await reload()
     }
 
     func setAutostart(_ on: Bool) async {

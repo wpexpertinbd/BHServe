@@ -1964,8 +1964,10 @@ db_fast_set(){
   # Apply now if MariaDB is running (settings are read at start only).
   if brew_svc_running "$(svc_formula mariadb)"; then
     brew_svc stop mariadb </dev/null >/dev/null 2>&1 || true; sleep 1
-    brew_svc start mariadb </dev/null >/dev/null 2>&1 || warn "mariadb didn't restart"
-    db_wait_ready || warn "MariaDB didn't answer within 60s after the restart"
+    brew_svc start mariadb </dev/null >/dev/null 2>&1 || true
+    # brew_svc reports failure with `no`, which returns 0 — so judge by whether MariaDB really answers
+    # (Codex review: a failed start was reported as success and left the DB stopped).
+    db_wait_ready || die "fast dev database set to $want, but MariaDB did not come back — start it from Services (log: $BREW_PREFIX/var/mysql/*.err)"
   fi
   ok "fast dev database: $want"
 }
