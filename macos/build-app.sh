@@ -10,8 +10,10 @@ DIST="dist"
 APP="$DIST/$APP_NAME.app"
 
 echo "▶ building release binary..."
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/$APP_NAME"
+# Never publish this Mac's folder paths: Swift records source paths (#file, assertions, debug info).
+SWIFT_NOPATH=(-Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build")
+swift build -c release "${SWIFT_NOPATH[@]}"
+BIN="$(swift build -c release "${SWIFT_NOPATH[@]}" --show-bin-path)/$APP_NAME"
 [ -x "$BIN" ] || { echo "✗ release binary not found"; exit 1; }
 
 echo "▶ assembling $APP..."
@@ -77,6 +79,14 @@ cat > "$APP/Contents/Library/LaunchAgents/com.biswashost.bhserve.helper.plist" <
 </dict>
 </plist>
 PLIST
+
+# Release gate: nothing in the bundle may carry this Mac's home folder or user name.
+LEAKS=$(/usr/bin/grep -rlaF -e "$HOME" -e "/Users/$(/usr/bin/id -un)/" "$APP" || true)
+if [ -n "$LEAKS" ]; then
+  echo "refusing to package: these files contain $HOME:" >&2
+  echo "$LEAKS" >&2
+  exit 1
+fi
 
 # Sign LAST — any edit after signing invalidates it ("damaged" on Apple Silicon).
 echo "▶ ad-hoc codesign..."
