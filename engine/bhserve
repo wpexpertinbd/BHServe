@@ -28,7 +28,7 @@ sedi(){ if sed --version >/dev/null 2>&1; then sed -i "$@"; else sed -i '' "$@";
 services() {
   cat <<EOF
 php|php|bin/php|php
-php@8.6|shivammathur/php/php@8.6|opt/php@8.6/bin/php|php
+php@8.6|php|opt/php/bin/php|php
 php@8.5|php@8.5|opt/php@8.5/bin/php|php
 php@8.4|php@8.4|opt/php@8.4/bin/php|php
 php@8.3|php@8.3|opt/php@8.3/bin/php|php
@@ -129,7 +129,10 @@ php_key(){
 php_fpm_bin(){
   local key="$1"
   if [ "$key" = "php" ]; then echo "$BREW_PREFIX/sbin/php-fpm"
-  else echo "$BREW_PREFIX/opt/$key/sbin/php-fpm"; fi
+  # By FORMULA, not key: PHP 8.6 went stable (Dec 2026) and is now homebrew/core's main `php`
+  # (alias php@8.6). The shivammathur tap folded its php@8.6 into `php` too, and Homebrew refuses
+  # the old tap name ("resolves to shivammathur/php/php … brew trust"), so key php@8.6 = formula php.
+  else echo "$BREW_PREFIX/opt/$(svc_formula "$key")/sbin/php-fpm"; fi
 }
 
 # Sanitized socket label for a php key:  php@8.4 -> 8.4 ; php -> default
@@ -193,7 +196,12 @@ cmd_install() {
     if svc_installed "$key"; then ok "$key already installed"; continue; fi
     local formula; formula="$(svc_formula "$key")"
     hdr "Installing $key  (brew install $formula)"
-    brew install "$formula" && ok "$key installed" || no "brew install $formula failed"
+    # Judge by the result, not brew's exit code: brew exits non-zero when only the final LINK step
+    # fails (e.g. php 8.6 installs fine, but php@7.4 already owns bin/php). BHServe uses each keg's
+    # opt/ path, so an unlinked keg is fully usable.
+    if brew install "$formula" || svc_installed "$key"; then
+      svc_installed "$key" && ok "$key installed" || no "brew install $formula failed"
+    else no "brew install $formula failed"; fi
   done
 }
 
