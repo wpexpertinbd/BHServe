@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="BHServe"
-VERSION="1.7.27"
+VERSION="1.7.28"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
 
@@ -23,6 +23,14 @@ mkdir -p "$DIST"; : > "$DIST/.metadata_never_index"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+# Swift 6.4's build system records its intermediate-file paths in debug stabs (not covered by
+# -file-prefix-map) and adds an LC_RPATH into the per-user Metal toolchain under ~/Library. Neither
+# exists on a user's Mac: strip the debug/local symbols and drop rpaths inside $HOME.
+/usr/bin/strip -S -x "$APP/Contents/MacOS/$APP_NAME"
+/usr/bin/otool -l "$APP/Contents/MacOS/$APP_NAME" | /usr/bin/awk '/cmd LC_RPATH/{r=1} r&&/ path /{print $2; r=0}' \
+  | while IFS= read -r rp; do
+      case "$rp" in "$HOME"/*) /usr/bin/install_name_tool -delete_rpath "$rp" "$APP/Contents/MacOS/$APP_NAME" </dev/null ;; esac
+    done
 # bundle the engine so the app does not depend on the dev checkout path
 cp ../engine/bhserve "$APP/Contents/Resources/bhserve"
 chmod +x "$APP/Contents/Resources/bhserve"
