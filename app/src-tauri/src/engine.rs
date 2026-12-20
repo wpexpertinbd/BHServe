@@ -1,0 +1,283 @@
+//! Drives the EXISTING BHServe engine CLI (Phase 1 of the Rust/Tauri move):
+//! macOS + Linux = the bash engine `engine/bhserve`, Windows = `bhserve.exe` (C# CLI).
+//! The GUI only ever asks for `api` (JSON snapshot) or runs one engine verb.
+//!
+//! Security model: the webview loads only bundled code under a strict CSP, but every Tauri command
+//! is still callable by any script in it, so the RULES live here, not in the page:
+//! - the first argument must be a known engine verb;
+//! - only two environment variables may be passed (a DB password via env, never argv; and the
+//!   "nginx reload follows" flag);
+//! - elevation follows each OS's own rules (macOS: an allow-list of verbs; Linux: the same
+//!   privileged-verb set as the GTK app). The page can ask for a prompt, never widen the list.
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Engine verbs the GUI may run (the set the macOS SwiftUI app and Linux GTK app use).
+const VERBS: &[&str] = &[
+    "adminer", "api", "bootstrap", "config", "db", "disable", "dns", "enable", "helper", "init", "install", "loginitem",
+    "logs", "mailpit", "node", "nodesite", "php", "pma", "pysite", "restart", "resecure", "secure",
+    "site", "start", "status", "stop", "tunnel", "uninstall", "unsecure", "update", "doctor",
+];
+
+/// Env vars the page may set for one run.
+const ENV_ALLOW: &[&str] = &["BHSERVE_DB_PASSWORD", "BHSERVE_NGINX_DEFERRED"];
+
+#[derive(Serialize)]
+pub struct RunResult {
+    pub ok: bool,
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub struct Engine {
+    pub path: PathBuf,
+}
+
+impl Engine {
+    /// Find the engine: explicit override, then the copy bundled with the app, then the install
+    /// locations the current per-OS apps use, then the dev checkout.
+    pub fn locate(resource_dir: Option<PathBuf>) -> Engine {
+        if let Ok(e) = std::env::var("BHSERVE_ENGINE") {
+            if !e.is_empty() && Path::new(&e).exists() {
+                return Engine { path: PathBuf::from(e) };
+            }
+        }
+        let exe_name = if cfg!(windows) { "bhserve.exe" } else { "bhserve" };
+        let mut cands: Vec<PathBuf> = Vec::new();
+        if let Some(r) = resource_dir {
+            cands.push(r.join("engine").join(exe_name));
+            cands.push(r.join(exe_name));
+        }
+        if cfg!(target_os = "linux") {
+            cands.push("/usr/lib/bhserve/engine/bhserve".into());
+            cands.push("/opt/bhserve/engine/bhserve".into());
+        }
+        if let Some(h) = home() {
+            cands.push(h.join(".bhserve/engine/bhserve"));
+        }
+        // dev: app/src-tauri → ../../engine/bhserve
+        cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine").join(exe_name));
+        for c in &cands {
+            if c.is_file() {
+                return Engine { path: c.clone() };
+            }
+        }
+        Engine { path: cands.pop().unwrap_or_else(|| exe_name.into()) }
+    }
+
+    fn base_cmd(&self, elevate: bool) -> Result<Command, String> {
+        if cfg!(windows) {
+            if elevate {
+                return Err("Administrator actions are not wired up on Windows yet.".into());
+            }
+            return Ok(Command::new(&self.path));
+        }
+        if !elevate {
+            let mut c = Command::new("/bin/bash");
+            c.arg(&self.path);
+            return Ok(c);
+        }
+        if cfg!(target_os = "linux") {
+            // Same order as the GTK app: passwordless sudo (WSL / configured sudoers), else pkexec.
+            if Command::new("sudo").args(["-n", "true"]).output().map(|o| o.status.success()).unwrap_or(false) {
+                let mut c = Command::new("sudo");
+                c.args(["-E", "bash"]).arg(&self.path);
+                return Ok(c);
+            }
+            let bh_home = std::env::var("BHSERVE_HOME")
+                .ok()
+                .or_else(|| home().map(|h| h.join(".bhserve").to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            let mut c = Command::new("pkexec");
+            c.arg("env").arg(format!("BHSERVE_HOME={bh_home}")).arg("BHSERVE_GUI=1").arg("bash").arg(&self.path);
+            return Ok(c);
+        }
+        Err("internal: macOS elevation goes through osascript".into())
+    }
+
+    /// Run one engine verb. `want_admin` = the page asks for the admin prompt (macOS) / root (Linux).
+    pub fn run(&self, args: &[String], env: &[(String, String)], want_admin: bool) -> Result<RunResult, String> {
+        let verb = args.first().ok_or("no engine verb given")?;
+        if !VERBS.contains(&verb.as_str()) {
+            return Err(format!("unknown engine verb: {verb}"));
+        }
+        for (k, _) in env {
+            if !ENV_ALLOW.contains(&k.as_str()) {
+                return Err(format!("environment variable not allowed: {k}"));
+            }
+        }
+        if args.iter().any(|a| a.contains('\0')) {
+            return Err("invalid argument".into());
+        }
+        let elevate = if cfg!(target_os = "linux") {
+            linux_needs_root(args, want_admin) && !is_root()
+        } else if cfg!(target_os = "macos") {
+            if want_admin && !mac_admin_allowed(args) {
+                return Err(format!("an admin prompt is not allowed for: {}", args.join(" ")));
+            }
+            want_admin
+        } else {
+            want_admin
+        };
+
+        if cfg!(target_os = "macos") && elevate {
+            return self.run_mac_admin(args, env);
+        }
+        let mut cmd = self.base_cmd(elevate)?;
+        cmd.args(args);
+        cmd.env("BHSERVE_GUI", "1");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().map_err(|e| format!("could not start the engine ({}): {e}", self.path.display()))?;
+        let code = out.status.code().unwrap_or(-1);
+        let stderr = strip_ansi(&String::from_utf8_lossy(&out.stderr));
+        // pkexec: 126 = dialog dismissed, 127 = not authorized.
+        if cfg!(target_os = "linux") && elevate && (code == 126 || code == 127) {
+            return Ok(RunResult {
+                ok: false,
+                code,
+                stdout: String::new(),
+                stderr: "Cancelled — administrator approval is required for this action.".into(),
+            });
+        }
+        Ok(RunResult { ok: out.status.success(), code, stdout: strip_ansi(&String::from_utf8_lossy(&out.stdout)), stderr })
+    }
+
+    /// macOS GUI admin prompt. Arguments are single-quoted for the shell, then escaped for the
+    /// AppleScript string literal — never interpolated raw (same as the SwiftUI app's Engine.swift).
+    fn run_mac_admin(&self, args: &[String], env: &[(String, String)]) -> Result<RunResult, String> {
+        let mut parts: Vec<String> = Vec::new();
+        for (k, v) in env {
+            parts.push(format!("{k}={}", sh_quote(v)));
+        }
+        parts.push("/bin/bash".into());
+        parts.push(sh_quote(&self.path.to_string_lossy()));
+        parts.extend(args.iter().map(|a| sh_quote(a)));
+        let script = format!("do shell script \"{}\" with administrator privileges", as_escape(&parts.join(" ")));
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("could not show the admin prompt: {e}"))?;
+        let code = out.status.code().unwrap_or(-1);
+        let mut stderr = strip_ansi(&String::from_utf8_lossy(&out.stderr));
+        if stderr.contains("User canceled") || stderr.contains("(-128)") {
+            stderr = "Cancelled — administrator approval is required for this action.".into();
+        }
+        Ok(RunResult { ok: out.status.success(), code, stdout: strip_ansi(&String::from_utf8_lossy(&out.stdout)), stderr })
+    }
+}
+
+/// macOS: the verbs the SwiftUI app ever elevates (AppState.control / installHelper).
+fn mac_admin_allowed(args: &[String]) -> bool {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    matches!(
+        a.as_slice(),
+        ["start" | "stop" | "restart", "nginx" | "all" | "dnsmasq" | "dns"] | ["helper", "install" | "uninstall"]
+    )
+}
+
+/// Linux: same rule as linux/app/bhserve/engine.py `_needs_root` (keep them in step).
+fn linux_needs_root(args: &[String], force: bool) -> bool {
+    if force {
+        return true;
+    }
+    let v = args.first().map(|s| s.as_str()).unwrap_or("");
+    let sub = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    const PRIV: &[&str] = &[
+        "install", "update", "uninstall", "start", "stop", "restart", "secure", "unsecure", "resecure", "dns",
+        "helper", "pma", "adminer", "mailpit", "loginitem",
+    ];
+    PRIV.contains(&v)
+        || (v == "site" && matches!(sub, "add" | "rm" | "remove" | "server"))
+        || (matches!(v, "pysite" | "nodesite") && matches!(sub, "add" | "rm" | "remove"))
+}
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    // Only used on Linux: /proc/self is owned by our effective uid (std has no getuid, no libc dep).
+    std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0).unwrap_or(false)
+}
+#[cfg(not(unix))]
+fn is_root() -> bool {
+    false
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn as_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Drop terminal colour/escape sequences (the engine prints ANSI for its ✓/✗/headers).
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' && it.peek() == Some(&'[') {
+            it.next();
+            while let Some(&n) = it.peek() {
+                it.next();
+                if n.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn mac_admin_list_is_narrow() {
+        assert!(mac_admin_allowed(&v(&["start", "nginx"])));
+        assert!(mac_admin_allowed(&v(&["helper", "install"])));
+        assert!(!mac_admin_allowed(&v(&["site", "add", "x"])));
+        assert!(!mac_admin_allowed(&v(&["start", "nginx", "extra"])));
+        assert!(!mac_admin_allowed(&v(&["db", "drop", "x"])));
+    }
+
+    #[test]
+    fn linux_rules_match_gtk_app() {
+        assert!(linux_needs_root(&v(&["site", "add", "x"]), false));
+        assert!(!linux_needs_root(&v(&["site", "php", "x", "8.4"]), false));
+        assert!(linux_needs_root(&v(&["site", "php", "x", "8.4"]), true));
+        assert!(!linux_needs_root(&v(&["db", "list"]), false));
+        assert!(linux_needs_root(&v(&["loginitem", "enable"]), false));
+    }
+
+    #[test]
+    fn quoting_defuses_shell_and_applescript() {
+        assert_eq!(sh_quote("a'b"), "'a'\\''b'");
+        assert_eq!(as_escape("x\"y\\z"), "x\\\"y\\\\z");
+    }
+
+    #[test]
+    fn unknown_verb_and_env_refused() {
+        let e = Engine { path: "/nonexistent".into() };
+        assert!(e.run(&v(&["rm", "-rf"]), &[], false).is_err());
+        assert!(e.run(&v(&["api"]), &[("PATH".into(), "/tmp".into())], false).is_err());
+    }
+
+    #[test]
+    fn ansi_is_stripped() {
+        assert_eq!(strip_ansi("\x1b[32m✓\x1b[0m ok"), "✓ ok");
+    }
+}

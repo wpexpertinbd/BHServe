@@ -15,3 +15,9 @@ linux/dist/
 linux/packaging/bhserve.png
 **/__pycache__/
 *.pyc
+
+# Tauri app (Phase 1)
+app/node_modules/
+app/dist/
+target.noindex/
+app/src-tauri/gen/schemas/

@@ -1,0 +1,92 @@
+import { useState } from "react";
+import { useStore } from "./store";
+import Dashboard from "./pages/Dashboard";
+import Services from "./pages/Services";
+import { Modal } from "./ui";
+
+const PAGES = [
+  { key: "dashboard", title: "Dashboard", icon: "◎" },
+  { key: "services", title: "Services", icon: "▤" },
+  { key: "sites", title: "Sites", icon: "◍" },
+  { key: "databases", title: "Databases", icon: "⛁" },
+  { key: "node", title: "Node", icon: "⬡" },
+  { key: "python", title: "Python", icon: "</>" },
+  { key: "logs", title: "Logs", icon: "☰" },
+  { key: "settings", title: "Settings", icon: "⚙" },
+] as const;
+type PageKey = (typeof PAGES)[number]["key"];
+
+export default function App() {
+  const s = useStore();
+  const [page, setPage] = useState<PageKey>("dashboard");
+  const [navOpen, setNavOpen] = useState(false);
+  const running = s.snap?.services.filter((x) => x.running).length ?? 0;
+  const title = PAGES.find((p) => p.key === page)?.title ?? "";
+
+  return (
+    <div className={`shell ${navOpen ? "nav-open" : ""}`}>
+      <aside className="sidebar">
+        <nav>
+          {PAGES.map((p) => (
+            <button
+              key={p.key}
+              className={`nav-item ${page === p.key ? "active" : ""}`}
+              onClick={() => { setPage(p.key); setNavOpen(false); }}
+            >
+              <span className="nav-icon">{p.icon}</span>
+              {p.title}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <div className="running"><span className={`dot ${running ? "on" : ""}`} /> {running} running</div>
+          <button className="btn block" disabled={s.busy} onClick={() => s.control("start", "all")}>▶ Start All</button>
+          <button className="btn block" disabled={s.busy} onClick={() => s.control("stop", "all")}>■ Stop All</button>
+          <button className="btn block" disabled={s.busy} onClick={() => s.control("restart", "all")}>↻ Restart All</button>
+          <div className="ver">BHServe v{s.info?.version ?? "…"}</div>
+        </div>
+      </aside>
+      <div className="scrim" onClick={() => setNavOpen(false)} />
+      <main className="content">
+        <header className="topbar">
+          <button className="btn icon menu-btn" aria-label="Menu" onClick={() => setNavOpen(true)}>☰</button>
+          <h1>{title}</h1>
+          <div className="spacer" />
+          {s.note && <span className="busy-note"><span className="spinner" /> {s.note}</span>}
+          <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => s.reload()}>↻</button>
+        </header>
+        {s.error && (
+          <div className="banner error">
+            <span>{s.error}</span>
+            <button className="btn small" onClick={() => s.setError(null)}>Dismiss</button>
+          </div>
+        )}
+        <div className="page">
+          {!s.snap ? (
+            <div className="empty">{s.error ? "Couldn't read BHServe's state." : "Loading…"}</div>
+          ) : page === "dashboard" ? (
+            <Dashboard go={(p) => setPage(p as PageKey)} />
+          ) : page === "services" ? (
+            <Services />
+          ) : (
+            <div className="empty">This page is being moved to the new app next.</div>
+          )}
+        </div>
+      </main>
+      {s.result && (
+        <Modal title={s.result.title} onClose={() => s.setResult(null)}>
+          <ul className="steps">
+            {s.result.steps.map((st, i) => (
+              <li key={i} className={st.ok === true ? "ok" : st.ok === false ? "bad" : ""}>
+                <span className="mark">{st.ok === true ? "✓" : st.ok === false ? "✗" : "•"}</span> {st.text}
+              </li>
+            ))}
+          </ul>
+          <div className="modal-actions">
+            <button className="btn primary" onClick={() => s.setResult(null)}>Done</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

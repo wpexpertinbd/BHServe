@@ -1,0 +1,3 @@
+[build]
+# Spotlight skips *.noindex, so dev bundles never show up as a second BHServe app.
+target-dir = "target.noindex"
