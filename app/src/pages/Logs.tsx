@@ -88,7 +88,7 @@ export default function Logs() {
         <>
           {capped && <div className="muted small">Showing the last {MAX_RENDER_LINES.toLocaleString()} lines.</div>}
           <div className="log-box" ref={boxRef}>
-            <pre>{text === "" ? "(empty)" : text}</pre>
+            <pre>{!listed || (loading && text === "") ? "Loading…" : text === "" ? "(empty)" : text}</pre>
           </div>
         </>
       )}

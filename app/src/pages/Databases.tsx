@@ -41,6 +41,7 @@ export default function Databases() {
   }, [mysqlInstalled, pgInstalled, mysqlLabel]);
 
   const [databases, setDatabases] = useState<Database[]>([]);
+  const [dbLoaded, setDbLoaded] = useState(false);
   const [rootStatus, setRootStatus] = useState(""); // "set" | "blank" | "unavailable" | ""
   const [newName, setNewName] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -72,6 +73,7 @@ export default function Databases() {
       const list = JSON.parse(r.stdout) as Database[];
       if (!Array.isArray(list)) throw new Error("db list: unexpected output");
       setDatabases(list);
+      setDbLoaded(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -226,6 +228,8 @@ export default function Databases() {
         </div>
         {!anyServerRunning ? (
           <p className="muted">Start a database server above to manage databases.</p>
+        ) : !dbLoaded ? (
+          <p className="muted">Loading databases…</p>
         ) : databases.length === 0 ? (
           <p className="muted">No user databases yet.</p>
         ) : filtered.length === 0 ? (
