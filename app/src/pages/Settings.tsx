@@ -137,10 +137,8 @@ export default function Settings() {
       </Section>
 
       <Section title="Startup">
-        {s.info?.os !== "windows" && (
-          <Toggle label="Launch BHServe at login" on={!!s.snap?.loginitem} disabled={s.busy}
-            onChange={(v) => s.runUser(["loginitem", v ? "enable" : "disable"], v ? "enabling start-at-login…" : "disabling start-at-login…")} />
-        )}
+        <Toggle label="Launch BHServe at login" on={!!s.snap?.loginitem} disabled={s.busy}
+          onChange={(v) => s.runUser(["loginitem", v ? "enable" : "disable"], v ? "enabling start-at-login…" : "disabling start-at-login…")} />
         {/* TODO(bridge): macOS "Blocked by macOS — Login Items › Allow in the Background" banner + "Open Login Items"
             needs SMAppService.statusForLegacyPlist / openSystemSettingsLoginItems. */}
         <Toggle label="Start services when BHServe launches" on={!!c.autostart} disabled={s.busy}

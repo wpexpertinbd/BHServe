@@ -71,12 +71,22 @@ impl Engine {
     }
 
     fn base_cmd(&self, elevate: bool) -> Result<Command, String> {
-        if cfg!(windows) {
-            if elevate {
-                return Err("Administrator actions are not wired up on Windows yet.".into());
-            }
-            return Ok(Command::new(&self.path));
+        #[cfg(windows)]
+        {
+            // bhserve.exe asks for UAC itself (through bhserve-elevate.exe) for the few steps that
+            // need it (hosts file, Defender), so the GUI never elevates. No console window.
+            use std::os::windows::process::CommandExt;
+            let _ = elevate;
+            let mut c = Command::new(&self.path);
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            Ok(c)
         }
+        #[cfg(not(windows))]
+        self.unix_cmd(elevate)
+    }
+
+    #[cfg(not(windows))]
+    fn unix_cmd(&self, elevate: bool) -> Result<Command, String> {
         if !elevate {
             let mut c = Command::new("/bin/bash");
             c.arg(&self.path);
@@ -125,7 +135,9 @@ impl Engine {
             }
             want_admin
         } else {
-            want_admin
+            // Windows: the engine elevates itself; the page's wish is not needed.
+            let _ = want_admin;
+            false
         };
 
         if cfg!(target_os = "macos") && elevate {

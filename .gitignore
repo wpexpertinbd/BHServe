@@ -20,5 +20,7 @@ linux/packaging/bhserve.png
 app/node_modules/
 app/dist/
 app/dist-linux/
+app/dist-windows/
+app/stage-windows/
 target.noindex/
 app/src-tauri/gen/schemas/

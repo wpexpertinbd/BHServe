@@ -8,7 +8,7 @@ name: tauri app
 on:
   push:
     branches: [tauri-phase1]
-    paths: ["app/**", "engine/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
+    paths: ["app/**", "engine/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -78,7 +78,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows (compile check)
+    name: Windows installer (x64)
     needs: test
     runs-on: windows-latest
     steps:
@@ -87,12 +87,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
-      - run: npm ci && npm run build
-        working-directory: app
-      # The Windows engine (bhserve.exe, C#) does not speak the bash engine's JSON contract yet, so
-      # no installer is made here — only proof that the app compiles and its tests pass on Windows.
-      - run: cargo build --release -p bhserve
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
       - run: cargo test -p bhserve
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: build installer
+        shell: pwsh
+        run: app/scripts/build-windows.ps1
+      - name: contract smoke test (the engine answers the GUI's api)
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "bhs-data"
+          $cli = "app\stage-windows\bhserve.exe"
+          & $cli init | Out-Null
+          $j = & $cli api | ConvertFrom-Json
+          if (-not $j.config.tld -or $null -eq $j.services -or $null -eq $j.sites) { throw "api contract broken" }
+          if ($j.services.key -contains "php") { throw "unnumbered php alias leaked" }
+          & $cli logs --list | ConvertFrom-Json | Out-Null
+          & $cli start dnsmasq; if ($LASTEXITCODE -ne 0) { throw "dnsmasq alias not a no-op" }
+          "api ok: $($j.services.Count) services"
+      - name: checksums
+        shell: pwsh
+        run: |
+          Set-Location app\dist-windows
+          Get-ChildItem *.exe | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content -Encoding ascii SHA256SUMS-windows
+          Get-Content SHA256SUMS-windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: app/dist-windows/
+          retention-days: 14
 
   macos:
     name: macOS (build check)

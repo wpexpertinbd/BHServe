@@ -20,11 +20,42 @@ fn app_installed(name: &str) -> bool {
 }
 
 fn on_path(bin: &str) -> bool {
-    Command::new(if cfg!(windows) { "where" } else { "which" })
-        .arg(bin)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    which(bin).is_some()
+}
+
+/// First match of `bin` on PATH (`where` on Windows, without a console window).
+fn which(bin: &str) -> Option<PathBuf> {
+    let mut c = Command::new(if cfg!(windows) { "where" } else { "which" });
+    c.arg(bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let o = c.output().ok().filter(|o| o.status.success())?;
+    let first = String::from_utf8_lossy(&o.stdout).lines().next()?.trim().to_string();
+    (!first.is_empty()).then(|| PathBuf::from(first))
+}
+
+/// The program to start for an editor command. On Windows VS Code / Cursor put a `bin\code.cmd`
+/// launcher on PATH; a batch file cannot be started directly (and should not be run through
+/// cmd.exe with a folder name in its arguments), so use the editor's real exe beside `bin\`.
+fn editor_program(bin: &str) -> Option<PathBuf> {
+    let p = which(bin)?;
+    if !cfg!(windows) {
+        return Some(p);
+    }
+    let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if ext == "exe" {
+        return Some(p);
+    }
+    let exe = match bin {
+        "code" => "Code.exe",
+        "cursor" => "Cursor.exe",
+        _ => return None,
+    };
+    let real = p.parent()?.parent()?.join(exe);
+    real.is_file().then_some(real)
 }
 
 /// Open a folder in the first installed code editor (VS Code, Cursor, Sublime Text, PhpStorm).
@@ -45,8 +76,8 @@ pub fn open_in_editor(path: &str) -> Result<Option<String>, String> {
         }
     } else {
         for (bin, label) in [("code", "VS Code"), ("cursor", "Cursor"), ("subl", "Sublime Text"), ("phpstorm", "PhpStorm")] {
-            if on_path(bin) {
-                Command::new(bin).arg(&dir).spawn().map_err(|e| e.to_string())?;
+            if let Some(prog) = editor_program(bin) {
+                Command::new(prog).arg(&dir).spawn().map_err(|e| e.to_string())?;
                 return Ok(Some(label.into()));
             }
         }

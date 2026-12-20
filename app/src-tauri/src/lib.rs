@@ -1,5 +1,7 @@
 mod engine;
 mod host;
+#[cfg(windows)]
+mod win;
 pub mod update;
 
 use engine::{Engine, RunResult};
@@ -125,9 +127,14 @@ pub fn run() {
         .setup(|app| {
             let _ = ENGINE.set(Engine::locate(app.path().resource_dir().ok()));
             build_tray(app.handle())?;
-            // Menu-bar resident like the SwiftUI app: a login launch (`--background`) stays in the
-            // menu bar; a normal launch opens the window.
-            if std::env::args().any(|a| a == "--background") {
+            // Menu-bar / tray resident: a login launch stays hidden. macOS + Linux start-at-login
+            // pass `--background`; the Windows Run key (kept from the WinUI app) passes `--tray`.
+            let hidden = std::env::args().any(|a| a == "--background" || a == "--tray");
+            #[cfg(windows)]
+            if let Some(e) = ENGINE.get() {
+                win::init(e.path.clone(), hidden);
+            }
+            if hidden {
                 set_dock(app.handle(), false);
             } else {
                 show_main(app.handle());

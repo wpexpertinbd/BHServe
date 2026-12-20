@@ -16,7 +16,8 @@ interface Database {
   user: string;
 }
 
-const PG_KEY = "postgresql@17";
+// macOS/Linux name it postgresql@17, Windows postgresql — take whichever the engine reports.
+const DEFAULT_PG_KEY = "postgresql@17";
 const engineLabel = (db: Database) => (db.engine === "pg" ? "PostgreSQL" : "MySQL / MariaDB");
 const pwEnv = (pw: string): Record<string, string> | undefined => (pw ? { BHSERVE_DB_PASSWORD: pw } : undefined);
 
@@ -25,6 +26,7 @@ export default function Databases() {
   const services = s.snap?.services ?? [];
   const svc = (k: string) => services.find((x) => x.key === k);
   const installed = (k: string) => !!svc(k)?.installed;
+  const PG_KEY = services.find((x) => x.key === "postgresql" || x.key.startsWith("postgresql@"))?.key ?? DEFAULT_PG_KEY;
 
   const mysqlRunning = services.some((x) => (x.key === "mariadb" || x.key === "mysql") && x.running);
   const pgRunning = !!svc(PG_KEY)?.running;

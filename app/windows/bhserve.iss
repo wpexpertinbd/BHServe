@@ -1,0 +1,145 @@
+; BHServe for Windows - installer for the cross-platform (Tauri) app. Built by app/scripts/build-windows.ps1:
+;   iscc /DMyAppVersion=<ver> /DStage=<dir> app\windows\bhserve.iss
+; It UPGRADES the WinUI installs in place: same AppId, install folder, GUI exe name (BHServe.App.exe - the
+; start-at-login Run key and shortcuts point at it) and output name, so the old in-app updater (win-v* tag,
+; first .exe asset) installs it like any other update. Data stays in %LOCALAPPDATA%\BHServe.
+
+#ifndef MyAppVersion
+  #error Pass /DMyAppVersion=<version>
+#endif
+#ifndef Stage
+  #error Pass /DStage=<folder with BHServe.App.exe, bhserve.exe, bhserve-elevate.exe>
+#endif
+#define MyAppName "BHServe"
+#define MyAppPublisher "BiswasHost"
+#define MyAppExe "BHServe.App.exe"
+#define MyAppURL "https://www.biswashost.com"
+
+[Setup]
+AppId={{8F3A1C2E-9B4D-4E6F-A1B2-C3D4E5F60718}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL=https://github.com/wpexpertinbd/BHServe
+AppUpdatesURL=https://github.com/wpexpertinbd/BHServe/releases
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+; Inno 6 hides the Welcome page by default - show it so the branded intro + website link appear.
+DisableWelcomePage=no
+OutputDir={#Stage}\..\dist-windows
+OutputBaseFilename=BHServe-Setup-{#MyAppVersion}
+Compression=lzma2
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible arm64
+ArchitecturesInstallIn64BitMode=x64compatible arm64
+WizardStyle=modern
+SetupIconFile=..\..\windows\src\BHServe.Desktop\Assets\AppIcon.ico
+UninstallDisplayIcon={app}\{#MyAppExe}
+; The tray GUI hides-to-tray when asked to close, which fools Windows' Restart Manager (it sees the
+; window vanish, assumes the app closed, but the process is still alive and holding BHServe.App.exe /
+; Core.dll -> install stalls at "Closing applications..."). So we DON'T use the Restart Manager; instead
+; PrepareToInstall (see [Code]) force-kills the processes before the file copy. We relaunch via [Run].
+CloseApplications=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+; Branded intro (mirrors the macOS installer's welcome screen).
+WelcomeLabel1=Welcome to BHServe
+WelcomeLabel2=Your own free local web server for Windows - a clean alternative to XAMPP, Laragon, WAMP and MAMP.%n%nThis installs BHServe into your Program Files. It includes:%n%n      -   Multiple PHP versions (7.4, 8.1-8.6), per site%n      -   nginx & Apache, MariaDB / MySQL / PostgreSQL%n      -   Redis & Memcached, Node.js (multiple versions)%n      -   phpMyAdmin, Adminer, Mailpit, trusted HTTPS + *.test domains%n      -   One-click WordPress / PHP sites with auto database%n      -   Share any site publicly with one click (Cloudflare tunnel)%n%nCompletely free & open-source - built with love by BiswasHost.
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
+Name: "addtopath"; Description: "Add the bhserve CLI to PATH"; GroupDescription: "Command line:"
+
+[Files]
+; The Tauri GUI (renamed to BHServe.App.exe), the engine CLI bhserve.exe and its UAC helper
+; bhserve-elevate.exe (self-contained .NET, published side by side), plus the WebView2 bootstrapper.
+Source: "{#Stage}\*"; DestDir: "{app}"; Excludes: "MicrosoftEdgeWebview2Setup.exe,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Stage}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsWebView2
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
+
+[Registry]
+; Append the install dir to the system PATH so `bhserve` works from any terminal.
+Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; \
+    ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; \
+    Tasks: addtopath; Check: NeedsAddPath('{app}')
+
+[Run]
+; The GUI draws with Microsoft Edge WebView2 (built into Windows 11; most Windows 10 PCs have it too).
+Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing Microsoft Edge WebView2..."; Flags: waituntilterminated; Check: NeedsWebView2
+; Clean up the old BHServeHeal logon task from 1.0.44–46 (it caused a visible CMD popup at login).
+; The reboot-proofing is now done inside the app (warm-delayed PHP start), so no task is needed.
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN BHServeHeal"; Flags: runhidden; Check: FileExists(ExpandConstant('{sys}\schtasks.exe'))
+Filename: "{app}\{#MyAppExe}"; Description: "Launch BHServe"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN BHServeHeal"; Flags: runhidden; RunOnceId: DelHealTask
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN BHServeIonRestart"; Flags: runhidden; RunOnceId: DelIonTask
+
+[Code]
+// Force-close BHServe before installing. The GUI hides-to-tray on close (so the Restart Manager
+// can't reliably close it), so we kill it outright here, just before files are copied. The servers
+// (nginx/php/mariadb/...) run as separate processes and keep your sites up; the GUI relaunches via [Run].
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var rc: Integer;
+begin
+  Result := '';
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BHServe.App.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve.exe',     '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(700);   // let the file handles release before the copy
+end;
+
+procedure OpenWebsite(Sender: TObject);
+var ErrorCode: Integer;
+begin
+  ShellExec('open', '{#MyAppURL}', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+end;
+
+// Add a clickable "www.biswashost.com" link near the bottom of the welcome page.
+procedure InitializeWizard;
+var Link: TNewStaticText;
+begin
+  // Free up a strip at the bottom of the welcome text for the link.
+  WizardForm.WelcomeLabel2.Height := WizardForm.WelcomePage.Height - WizardForm.WelcomeLabel2.Top - ScaleY(34);
+  Link := TNewStaticText.Create(WizardForm);
+  Link.Parent := WizardForm.WelcomePage;
+  Link.Caption := 'www.biswashost.com';
+  Link.Cursor := crHand;
+  Link.Font.Style := [fsUnderline];
+  Link.Font.Color := clBlue;
+  Link.OnClick := @OpenWebsite;
+  Link.Left := WizardForm.WelcomeLabel2.Left;
+  Link.Top := WizardForm.WelcomePage.Height - ScaleY(26);
+end;
+
+// WebView2 Evergreen runtime present? (per-machine 64/32-bit keys, then per-user)
+function NeedsWebView2: Boolean;
+var v: string;
+begin
+  Result := not (
+    (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')) or
+    (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')));
+end;
+
+function NeedsAddPath(Param: string): Boolean;
+var
+  OrigPath: string;
+begin
+  if not RegQueryStringValue(HKLM,
+    'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
+    'Path', OrigPath) then
+  begin
+    Result := True;
+    exit;
+  end;
+  // Only add if our dir isn't already on PATH (case-insensitive, delimited match).
+  Result := Pos(';' + Uppercase(ExpandConstant(Param)) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+end;

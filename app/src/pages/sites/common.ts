@@ -72,7 +72,8 @@ export function siteRequirements(snap: Snapshot | null, type: string, php: strin
   } else {
     // nginx always owns :80/:443; an Apache site is fronted by nginx, so it needs BOTH.
     reqs.push({ key: "nginx", label: "nginx" });
-    if (server === "apache") reqs.push({ key: "httpd", label: "Apache" });
+    // Apache is "httpd" in the macOS/Linux engine and "apache" on Windows.
+    if (server === "apache") reqs.push({ key: snap?.services.some((x) => x.key === "apache") ? "apache" : "httpd", label: "Apache" });
     if (type === "php" || type === "laravel" || type === "wordpress") {
       const db = svcInstalled(snap, "mariadb") ? "mariadb" : svcInstalled(snap, "mysql") ? "mysql" : "mariadb";
       reqs.push({ key: php, label: `PHP ${php.replace("php@", "")}` });

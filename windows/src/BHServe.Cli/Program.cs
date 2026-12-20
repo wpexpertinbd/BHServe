@@ -3,9 +3,18 @@ using BHServe.Core;
 // Transparent CLI over BHServe.Core — the Windows analog of `engine/bhserve`.
 // Usage mirrors the mac verbs so muscle memory + docs carry across.
 
+// UTF-8 out: the GUI decodes stdout as UTF-8 (paths with non-ASCII user names would break on an OEM code page).
+try { Console.OutputEncoding = new System.Text.UTF8Encoding(false); } catch { }
 var engine = new Engine();
 var cmd = args.Length > 0 ? args[0] : "status";
 var rest = args.Skip(1).ToArray();
+// The cross-platform GUI names services the macOS/Linux way (httpd, postgresql@17, dnsmasq).
+if (cmd is "install" or "update" or "uninstall" or "start" or "stop" or "restart" or "enable" or "disable" && rest.Length > 0)
+{
+    var key = BHServe.Cli.Contract.WindowsKey(rest[0]);
+    if (key is null) { Console.WriteLine($"  · {rest[0]}: not used on Windows (names resolve through the hosts file)"); return 0; }
+    rest[0] = key;
+}
 
 try
 {
@@ -24,7 +33,11 @@ try
         case "unsecure":  engine.Unsecure(Arg(rest, 0)); break;
         case "resecure":  engine.Resecure(Arg(rest, 0)); break;
         case "status":    engine.Status(); break;
-        case "api":       Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(engine.Api())); break;
+        case "api":       Console.WriteLine(BHServe.Cli.Contract.Api(engine)); break;
+        case "loginitem": BHServe.Cli.LoginItem.Run(Arg(rest, 0)); break;
+        // macOS-only verbs (privileged helper, dnsmasq, Homebrew bootstrap): nothing to do on Windows.
+        case "helper" or "dns" or "bootstrap":
+            Console.WriteLine($"  · {cmd}: not needed on Windows"); break;
         // Hidden: the GUI delegates php-cgi startup here so the worker is a child of THIS plain
         // console (where ionCube loads) instead of the WinUI app (where it silently doesn't).
         case "__spawn-php": PhpCgi.SpawnWorker(Arg(rest, 0)); break;
@@ -66,7 +79,10 @@ try
         case "enable-ioncube":
         { var (_, summary) = engine.EnableIonCube(); Console.WriteLine(summary); break; }
         // Hidden: single verify-and-heal pass (respawns any php version whose workers lack ionCube).
-        case "__heal-php": engine.PhpHealPass(); break;
+        case "__heal-php": engine.PhpHealPass(); break;
+        // Hidden: the idempotent "localhost → 127.0.0.1" DB-host repair for imported sites (the GUI runs it at launch).
+        case "__dbhost-fix": BHServe.Core.SiteDbHostFix.Run(BHServe.Core.Config.Load().SitesRoot); break;
+
         // Same work the app does when Windows ends the session (see Core/ShutdownGuard):
         // stop the databases cleanly, kill everything else fast. Hidden: it exists so the
         // shutdown path is testable and scriptable, not as everyday UI.
@@ -127,8 +143,9 @@ try
             }
             break;
 
-        case "db":      engine.Db(Arg(rest, 0), rest.Skip(1).ToArray()); break;
+        case "db":      BHServe.Cli.Contract.Db(engine, rest); break;
         case "pg":      engine.Pg(Arg(rest, 0), rest.Skip(1).ToArray()); break;
+        case "node" when Arg(rest, 0) is "list" or "ls" && rest.Contains("--json"): BHServe.Cli.Contract.NodeListJson(engine); break;
         case "node":    engine.Node(Arg(rest, 0), rest.Skip(1).ToArray()); break;
         case "nodesite":
             switch (Arg(rest, 0))
@@ -188,7 +205,10 @@ try
             }
             break;
         case "doctor":  engine.Doctor(); break;
+        case "logs" when Arg(rest, 0) is "--list" or "list": BHServe.Cli.Contract.LogsList(); break;
         case "logs":    engine.Logs(Arg(rest, 0), int.TryParse(Arg(rest, 1), out var ln) ? ln : 200); break;
+        case "config" when Arg(rest, 0) == "set" && Arg(rest, 1) == "autostart":
+            BHServe.Cli.Contract.ConfigAutostart(Arg(rest, 2)); break;
         case "config":
             switch (Arg(rest, 0))
             {

@@ -349,6 +349,31 @@ pub async fn download(a: &Available) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
+#[cfg(windows)]
+fn shell_open_exe(path: &std::path::Path, args: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, file, params) = (wide("open".as_ref()), wide(path.as_os_str()), wide(args.as_ref()));
+    let r = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), SW_SHOWNORMAL)
+    };
+    // > 32 = started; otherwise an error code (5 = the user declined UAC).
+    if r as isize > 32 {
+        Ok(())
+    } else if r as isize == 5 {
+        Err("The update was cancelled (administrator approval is needed to install it).".into())
+    } else {
+        Err(format!("couldn't start the installer (error {})", r as isize))
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_open_exe(_path: &std::path::Path, _args: &str) -> Result<(), String> {
+    Err("not Windows".into())
+}
+
 /// Hand the verified installer to the OS. `Ok(true)` = the app should quit now so the installer can
 /// replace it (macOS .pkg, Windows .exe); `Ok(false)` = installed in place (Linux .deb).
 pub fn install(path: &std::path::Path, version: &str) -> Result<bool, String> {
@@ -358,7 +383,9 @@ pub fn install(path: &std::path::Path, version: &str) -> Result<bool, String> {
         Command::new("/usr/bin/open").arg(path).spawn().map_err(|e| format!("couldn't open the installer ({e})"))?;
         Ok(true)
     } else if cfg!(windows) {
-        Command::new(path).arg("/FORCECLOSEAPPLICATIONS").spawn().map_err(|e| format!("couldn't start the installer ({e})"))?;
+        // Through the shell (like the WinUI updater's UseShellExecute): the installer needs admin,
+        // and a plain CreateProcess of it fails with ERROR_ELEVATION_REQUIRED instead of asking UAC.
+        shell_open_exe(path, "/FORCECLOSEAPPLICATIONS")?;
         Ok(true)
     } else {
         // Same as the GTK app: `dpkg -i` then `apt-get -f install` for new dependencies (apt 2.9+
