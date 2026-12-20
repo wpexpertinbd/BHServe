@@ -99,13 +99,19 @@ cat > "$PKGTMP/res/conclusion.html" <<HTML
 </body></html>
 HTML
 
+# Declare only the CPU types the binary really contains (an arm64-only build must not offer itself to
+# Intel Macs, where it would install and then never launch).
+ARCHS=$(/usr/bin/lipo -archs "$APP/Contents/MacOS/$APP_NAME" | /usr/bin/tr ' ' ',')
+[ -n "$ARCHS" ] || { echo "✗ cannot read the app's CPU types" >&2; exit 1; }
+echo "  host architectures: $ARCHS"
+
 cat > "$PKGTMP/distribution.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="1">
   <title>BHServe</title>
   <welcome file="welcome.html" mime-type="text/html"/>
   <conclusion file="conclusion.html" mime-type="text/html"/>
-  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <options customize="never" require-scripts="false" hostArchitectures="$ARCHS"/>
   <choices-outline><line choice="default"/></choices-outline>
   <choice id="default"><pkg-ref id="$IDENT"/></choice>
   <pkg-ref id="$IDENT" version="$VERSION">component.pkg</pkg-ref>

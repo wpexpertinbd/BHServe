@@ -91,15 +91,7 @@ async fn phpini_write(key: String, content: String) -> Result<RunResult, String>
     let e = eng()?;
     tauri::async_runtime::spawn_blocking(move || {
         let p = phpini_path(e, &key)?;
-        let tmp = p.with_file_name(".php.ini.bhserve-tmp");
-        std::fs::write(&tmp, content.as_bytes()).map_err(|err| format!("{}: {err}", tmp.display()))?;
-        if let Ok(m) = std::fs::metadata(&p) {
-            let _ = std::fs::set_permissions(&tmp, m.permissions());
-        }
-        std::fs::rename(&tmp, &p).map_err(|err| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{}: {err}", p.display())
-        })?;
+        host::atomic_write(&p, content.as_bytes(), 0o644)?;
         e.run(&["php".into(), "ini".into(), "reload".into(), key], &[], false)
     })
     .await
@@ -152,7 +144,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             engine_api, engine_run, engine_info, host_state, phpini_read, phpini_write, app_quit,
-            pick_folder, open_in_editor, open_terminal, env_read, env_write,
+            pick_folder, open_in_editor, open_terminal, open_folder, env_read, env_write,
             update_check, update_install, open_homebrew_installer, shell_path_shadows
         ])
         .build(tauri::generate_context!())
@@ -185,6 +177,11 @@ async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<Str
 #[tauri::command]
 async fn open_in_editor(path: String) -> Result<Option<String>, String> {
     host::open_in_editor(&path)
+}
+
+#[tauri::command]
+async fn open_folder(path: String) -> Result<(), String> {
+    host::open_folder(&path)
 }
 
 #[tauri::command]
@@ -250,7 +247,8 @@ async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
     let _release = Release;
     let a = FOUND.lock().map_err(|e| e.to_string())?.clone().ok_or("check for updates first")?;
     let path = update::download(&a).await?;
-    let quit = tauri::async_runtime::spawn_blocking(move || update::install(&path)).await.map_err(|e| e.to_string())??;
+    let version = a.version.clone();
+    let quit = tauri::async_runtime::spawn_blocking(move || update::install(&path, &version)).await.map_err(|e| e.to_string())??;
     if quit {
         tauri::async_runtime::spawn_blocking(move || {
             std::thread::sleep(std::time::Duration::from_secs(1));

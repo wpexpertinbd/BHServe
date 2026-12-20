@@ -2465,7 +2465,7 @@ config_set(){
     # Written into bhserve.json (a heredoc, no escaping) and nginx vhosts: refuse what breaks either.
     sites_root) [ -n "$val" ] || die "sites_root cannot be empty"
                 case "$val" in /*) ;; *) die "sites_root must be an absolute path" ;; esac
-                case "$val" in *[\"\\\;\{\}\$]*|*$'\n'*) die "sites_root must not contain \" \\ ; { } \$ or a newline" ;; esac ;;
+                case "$val" in *[\"\\\;\{\}\$]*|*[[:cntrl:]]*) die "sites_root must not contain \" \\ ; { } \$ or control characters (newline, tab…)" ;; esac ;;
     default_php) val="$(php_key "$val")"; [[ "$val" =~ ^php(@[0-9]+\.[0-9]+)?$ ]] || die "default_php must look like 8.4 or php@8.4" ;;
     default_web) [[ "$val" =~ ^(nginx|apache)$ ]] || die "default_web must be nginx|apache" ;;
     autostart) [[ "$val" =~ ^(true|false)$ ]] || die "autostart must be true|false" ;;

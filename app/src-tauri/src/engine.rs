@@ -115,7 +115,10 @@ impl Engine {
             return Err("invalid argument".into());
         }
         let elevate = if cfg!(target_os = "linux") {
-            linux_needs_root(args, want_admin) && !is_root()
+            // The page cannot ask for root on Linux: the GTK app never forces it, and a forced
+            // `nodesite start` would run a stored command as root. Only the verb rules decide.
+            let _ = want_admin;
+            linux_needs_root(args, false) && !is_root()
         } else if cfg!(target_os = "macos") {
             if want_admin && !mac_admin_allowed(args) {
                 return Err(format!("an admin prompt is not allowed for: {}", args.join(" ")));

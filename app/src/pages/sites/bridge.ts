@@ -1,7 +1,6 @@
 // Native helpers from the Rust bridge (folder picker, editor, terminal, .env) — the Swift app did
 // these with NSOpenPanel / `open -a` / FileManager (AppState.openInEditor, openTerminal, saveEnv).
 import { invoke } from "@tauri-apps/api/core";
-import { openPath } from "@tauri-apps/plugin-opener";
 
 type OnError = (e: string) => void;
 
@@ -19,7 +18,7 @@ export async function pickFolder(start: string | undefined, onError: OnError): P
 /** Open a folder in the file manager (AppState.openInFinder). */
 export async function openFolder(path: string | undefined, onError: OnError) {
   if (!path) return;
-  try { await openPath(path); } catch (e) { onError(String(e)); }
+  try { await invoke("open_folder", { path }); } catch (e) { onError(String(e)); }
 }
 
 /** VS Code → Cursor → Sublime Text → PhpStorm; no editor installed → reveal the folder instead (as Swift). */
@@ -27,7 +26,7 @@ export async function openInEditor(path: string | undefined, onError: OnError) {
   if (!path) return;
   try {
     const used = await invoke<string | null>("open_in_editor", { path });
-    if (used === null) await openPath(path);
+    if (used === null) await invoke("open_folder", { path });
   } catch (e) {
     onError(String(e));
   }

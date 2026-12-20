@@ -3,5 +3,8 @@
   "identifier": "default",
   "description": "Core permissions for the main window plus opening site URLs/folders. NOTE: this does NOT bound what BHServe's own commands do — engine_run is callable by any script in this webview. What contains that is the strict CSP, no remote content ever loaded, and the verb / env / elevation allow-lists in src/engine.rs.",
   "windows": ["main"],
-  "permissions": ["core:default", "opener:allow-open-url", "opener:allow-open-path"]
+  "permissions": [
+    "core:default",
+    { "identifier": "opener:allow-open-url", "allow": [{ "url": "http://*" }, { "url": "https://*" }] }
+  ]
 }

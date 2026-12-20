@@ -351,7 +351,7 @@ pub async fn download(a: &Available) -> Result<std::path::PathBuf, String> {
 
 /// Hand the verified installer to the OS. `Ok(true)` = the app should quit now so the installer can
 /// replace it (macOS .pkg, Windows .exe); `Ok(false)` = installed in place (Linux .deb).
-pub fn install(path: &std::path::Path) -> Result<bool, String> {
+pub fn install(path: &std::path::Path, version: &str) -> Result<bool, String> {
     use std::process::Command;
     if cfg!(target_os = "macos") {
         // The .pkg's preinstall quits the running app by its exact path; postinstall reopens it.
@@ -369,13 +369,20 @@ pub fn install(path: &std::path::Path) -> Result<bool, String> {
             .output()
             .map_err(|e| format!("couldn't start the installer ({e})"))?;
         let _ = std::fs::remove_dir_all(path.parent().unwrap_or(path));
-        if out.status.success() {
+        // The script's exit code is apt-get's alone: it can succeed after dpkg failed (and even after
+        // removing the half-installed package). Ask dpkg what is really installed now.
+        let now = Command::new("dpkg-query")
+            .args(["-W", "-f=${Status}|${Version}", "bhserve"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        if now == format!("install ok installed|{version}") {
             Ok(false)
         } else if matches!(out.status.code(), Some(126 | 127)) {
             Err("Cancelled — administrator approval is required to install the update.".into())
         } else {
             let msg = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr }).trim().to_string();
-            Err(if msg.is_empty() { "the install failed".into() } else { msg.chars().take(400).collect() })
+            Err(if msg.is_empty() { format!("the install failed (dpkg reports: {now})") } else { msg.chars().take(400).collect() })
         }
     }
 }

@@ -54,6 +54,13 @@ pub fn open_in_editor(path: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// Open an existing folder in the file manager (Finder / Explorer / the desktop's default).
+pub fn open_folder(path: &str) -> Result<(), String> {
+    let dir = existing_dir(path)?;
+    let prog = if cfg!(target_os = "macos") { "/usr/bin/open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    Command::new(prog).arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Open a terminal at the folder (macOS: iTerm if installed, else Terminal).
 pub fn open_terminal(path: &str) -> Result<(), String> {
     let dir = existing_dir(path)?;
@@ -118,15 +125,37 @@ pub fn env_write(e: &Engine, site: &str, part: &str, content: &str) -> Result<()
         return Err(".env is too large".into());
     }
     let file = env_path(e, site, part)?;
-    let tmp = file.with_file_name(".env.bhserve-tmp");
-    std::fs::write(&tmp, content.as_bytes()).map_err(|err| format!("{}: {err}", tmp.display()))?;
+    atomic_write(&file, content.as_bytes(), 0o600)
+}
+
+/// Replace `file` atomically: a new temp file with an unpredictable name in the same folder,
+/// created with `create_new` (never opens an existing path or follows a planted symlink) and with a
+/// private mode from the first byte (the target's own mode when it exists, else `new_mode`), then
+/// renamed over the target.
+pub fn atomic_write(file: &Path, content: &[u8], new_mode: u32) -> Result<(), String> {
+    use std::io::Write;
+    let name = file.file_name().and_then(|n| n.to_str()).ok_or("bad file name")?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = file.with_file_name(format!(".{name}.bhserve-{}-{nanos}", std::process::id()));
+    #[allow(unused_mut)]
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&file).map(|m| m.permissions().mode()).unwrap_or(0o600);
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = std::fs::metadata(file).map(|m| m.permissions().mode() & 0o777).unwrap_or(new_mode);
+        opts.mode(mode);
     }
-    std::fs::rename(&tmp, &file).map_err(|err| {
+    #[cfg(not(unix))]
+    let _ = new_mode;
+    let mut f = opts.open(&tmp).map_err(|err| format!("{}: {err}", tmp.display()))?;
+    let res = f.write_all(content).and_then(|_| f.sync_all());
+    drop(f);
+    if let Err(err) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {err}", tmp.display()));
+    }
+    std::fs::rename(&tmp, file).map_err(|err| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {err}", file.display())
     })
@@ -253,6 +282,24 @@ mod setup_tests {
         let execs = ["/Applications/XAMPP/xamppfiles/bin/git", "/usr/bin/git", "/usr/bin/curl"];
         let s = path_shadows(path, |p| execs.contains(&p));
         assert_eq!(s, vec![Shadow { tool: "git".into(), dir: "/Applications/XAMPP/xamppfiles/bin".into() }]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_the_mode_and_starts_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("bh-aw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let f = d.join(".env");
+        atomic_write(&f, b"A=1\n", 0o600).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&f, b"A=2\n", 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "A=2\n");
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file left behind");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

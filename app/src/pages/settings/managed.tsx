@@ -3,7 +3,7 @@
 // the folder/command/port block (NodeAppFields) and the process-log sheet (Node/PyLogsSheet).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "../../store";
 import type { Site } from "../../types";
 import { Confirm, Dot, Modal } from "../../ui";
@@ -146,7 +146,7 @@ function AppRow({ site }: { site: Site }) {
           {menu && (
             <div className="menu">
               <button onClick={pick(() => setLogs(true))}>{node ? "Process logs" : "Process log"}</button>
-              {dir && <button onClick={pick(() => { openPath(dir).catch((e) => s.setError(String(e))); })}>
+              {dir && <button onClick={pick(() => { invoke("open_folder", { path: dir }).catch((e) => s.setError(String(e))); })}>
                 {node ? "Open frontend folder" : "Open app folder"}</button>}
               {dir && <button onClick={pick(() => openInEditor(dir, s.setError))}>Open in code editor</button>}
               {dir && <button onClick={pick(() => {
@@ -328,7 +328,7 @@ export function NodeAppModal({ edit, onClose }: { edit?: Site; onClose(): void }
 export async function openInEditor(path: string, onError: (e: string) => void) {
   try {
     const label = await invoke<string | null>("open_in_editor", { path });
-    if (label === null) await openPath(path);
+    if (label === null) await invoke("open_folder", { path });
   } catch (e) {
     onError(String(e));
   }
