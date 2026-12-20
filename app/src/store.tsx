@@ -1,6 +1,7 @@
 // App state: a port of the SwiftUI app's AppState (snapshot + busy + error + the run helpers).
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { RunResult, Snapshot } from "./types";
 
 if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
@@ -11,7 +12,7 @@ if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS_
 export interface Step { ok: boolean | null; text: string }
 export interface ActionResult { title: string; ok: boolean; steps: Step[] }
 
-interface Info { path: string; os: string; version: string }
+interface Info { path: string; os: string; version: string; startPage?: string }
 
 interface Store {
   snap: Snapshot | null;
@@ -170,6 +171,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const query = useCallback((args: string[]) => exec(args), []);
+
+  // Menu-bar Start/Stop/Restart All arrive as events (the webview lives on while the window is hidden).
+  const controlRef = useRef(control);
+  controlRef.current = control;
+  useEffect(() => {
+    const un = listen<string>("tray-action", (e) => {
+      if (["start", "stop", "restart"].includes(e.payload)) controlRef.current(e.payload, "all");
+    });
+    return () => { un.then((f) => f()); };
+  }, []);
+
+  // bootAutostart: once the first snapshot is in, start everything if "start services on launch" is on.
+  const booted = useRef(false);
+  useEffect(() => {
+    if (!snap || !info || booted.current) return;
+    booted.current = true;
+    if (snap.config.autostart) controlRef.current("start", "all");
+  }, [snap, info]);
 
   useEffect(() => {
     invoke<Info>("engine_info").then(setInfo).catch((e) => setError(String(e)));

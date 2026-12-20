@@ -1,0 +1,41 @@
+/* Databases + Logs pages. Uses only the shared CSS variables (light + dark). */
+.field {
+  font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+  border-radius: 7px; padding: 6px 10px; min-height: 32px; min-width: 0;
+}
+.field:focus { outline: 2px solid color-mix(in srgb, var(--brand) 55%, transparent); outline-offset: -1px; }
+select.field { padding-right: 6px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.form-row .grow { flex: 1 1 180px; }
+.pw-wrap { display: flex; flex: 1 1 200px; min-width: 0; gap: 4px; }
+.pw-wrap .field { flex: 1; min-width: 0; }
+.form-card { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.warn { color: #d97706; }
+.hint { font-size: 11px; color: var(--muted); }
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
+.db-icon { flex: none; width: 18px; text-align: center; }
+.db-icon.pg { color: var(--brand); }
+.db-icon.mysql { color: #e8833a; }
+.db-icon.root { color: #f5b301; }
+.list-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+.list-tools .field { width: 180px; max-width: 100%; }
+.pagebar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; padding: 8px 0; }
+.pagebar .jump { width: 52px; text-align: center; }
+
+/* Logs */
+.logs { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.logs-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+.logs-bar .log-pick { flex: 1 1 200px; max-width: 360px; }
+.log-box {
+  position: relative; overflow: auto; height: calc(100vh - 190px); min-height: 240px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.log-box pre {
+  margin: 0; padding: 10px; font-size: 12px; line-height: 1.45; white-space: pre; user-select: text;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (max-width: 760px) {
+  .row.wrap { flex-wrap: wrap; }
+  .row.wrap .row-actions { width: 100%; justify-content: flex-start; padding-left: 28px; }
+  .log-box { height: calc(100vh - 220px); }
+}

@@ -1,4 +1,5 @@
 mod engine;
+mod host;
 
 use engine::{Engine, RunResult};
 use std::sync::OnceLock;
@@ -41,7 +42,65 @@ fn engine_info() -> serde_json::Value {
         "path": ENGINE.get().map(|e| e.path.to_string_lossy().into_owned()).unwrap_or_default(),
         "os": std::env::consts::OS,
         "version": env!("CARGO_PKG_VERSION"),
+        // Debug builds only: open on a given page (screenshots without clicking).
+        "startPage": if cfg!(debug_assertions) { std::env::var("BHSERVE_DEV_PAGE").unwrap_or_default() } else { String::new() },
     })
+}
+
+/// php.ini of one PHP version. The PATH always comes from the engine (`php ini path <key>`), never
+/// from the page, so this can only ever touch the file the engine says belongs to that PHP.
+fn phpini_path(e: &Engine, key: &str) -> Result<std::path::PathBuf, String> {
+    let ok_key = key == "php"
+        || key.strip_prefix("php@").is_some_and(|v| {
+            let mut p = v.split('.');
+            matches!((p.next(), p.next(), p.next()), (Some(a), Some(b), None)
+                if !a.is_empty() && !b.is_empty() && a.chars().chain(b.chars()).all(|c| c.is_ascii_digit()))
+        });
+    if !ok_key {
+        return Err(format!("not a PHP version: {key}"));
+    }
+    let r = e.run(&["php".into(), "ini".into(), "path".into(), key.into()], &[], false)?;
+    let p = std::path::PathBuf::from(r.stdout.trim());
+    if !r.ok || !p.is_absolute() || p.file_name().and_then(|n| n.to_str()) != Some("php.ini") {
+        return Err(format!("Couldn't locate php.ini for {key}."));
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+async fn phpini_read(key: String) -> Result<serde_json::Value, String> {
+    let e = eng()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = phpini_path(e, &key)?;
+        let content = std::fs::read_to_string(&p).map_err(|err| format!("{}: {err}", p.display()))?;
+        Ok(serde_json::json!({ "path": p.to_string_lossy(), "content": content }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Save php.ini (temp file + rename in the same folder), then let the engine restart that FPM.
+#[tauri::command]
+async fn phpini_write(key: String, content: String) -> Result<RunResult, String> {
+    if content.len() > 4 * 1024 * 1024 {
+        return Err("php.ini is too large".into());
+    }
+    let e = eng()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = phpini_path(e, &key)?;
+        let tmp = p.with_file_name(".php.ini.bhserve-tmp");
+        std::fs::write(&tmp, content.as_bytes()).map_err(|err| format!("{}: {err}", tmp.display()))?;
+        if let Ok(m) = std::fs::metadata(&p) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
+        std::fs::rename(&tmp, &p).map_err(|err| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {err}", p.display())
+        })?;
+        e.run(&["php".into(), "ini".into(), "reload".into(), key], &[], false)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Host facts the engine snapshot doesn't carry (same checks as the SwiftUI app's AppState).
@@ -63,20 +122,142 @@ fn host_state(tld: String) -> serde_json::Value {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
-        }))
+    let app = tauri::Builder::default()
+        // A second launch (double-click while running) just brings the window back.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let _ = ENGINE.set(Engine::locate(app.path().resource_dir().ok()));
+            build_tray(app.handle())?;
+            // Menu-bar resident like the SwiftUI app: a login launch (`--background`) stays in the
+            // menu bar; a normal launch opens the window.
+            if std::env::args().any(|a| a == "--background") {
+                set_dock(app.handle(), false);
+            } else {
+                show_main(app.handle());
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine_api, engine_run, engine_info, host_state])
-        .run(tauri::generate_context!())
-        .expect("error while running BHServe");
+        .on_window_event(|w, ev| {
+            // Closing the window keeps BHServe running in the menu bar (no Dock icon).
+            if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+                api.prevent_close();
+                let _ = w.hide();
+                set_dock(w.app_handle(), false);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            engine_api, engine_run, engine_info, host_state, phpini_read, phpini_write, app_quit,
+            pick_folder, open_in_editor, open_terminal, env_read, env_write
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building BHServe");
+    app.run(|handle, ev| {
+        // Clicking the Dock / Finder icon while running → open the window.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = ev {
+            show_main(handle);
+        }
+        let _ = (handle, ev);
+    });
+}
+
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut d = app.dialog().file();
+        if let Some(s) = start.filter(|s| std::path::Path::new(s).is_dir()) {
+            d = d.set_directory(s);
+        }
+        d.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+async fn open_in_editor(path: String) -> Result<Option<String>, String> {
+    host::open_in_editor(&path)
+}
+
+#[tauri::command]
+async fn open_terminal(path: String) -> Result<(), String> {
+    host::open_terminal(&path)
+}
+
+#[tauri::command]
+async fn env_read(site: String, part: String) -> Result<serde_json::Value, String> {
+    let e = eng()?;
+    tauri::async_runtime::spawn_blocking(move || host::env_read(e, &site, &part)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn env_write(site: String, part: String, content: String) -> Result<(), String> {
+    let e = eng()?;
+    tauri::async_runtime::spawn_blocking(move || host::env_write(e, &site, &part, &content)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn app_quit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    set_dock(app, true);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// macOS: Dock icon only while the window is open (Regular ↔ Accessory). No-op elsewhere.
+fn set_dock(app: &tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if visible { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+        let _ = app.set_activation_policy(policy);
+    }
+    let _ = (app, visible);
+}
+
+/// Menu-bar / tray menu. Start/Stop/Restart All go through the page (it owns the admin-prompt
+/// rule and the busy guard); the hidden window's webview stays alive, so this works while closed.
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::TrayIconBuilder;
+    use tauri::Emitter;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, "start", "Start All", true, None::<&str>)?,
+            &MenuItem::with_id(app, "stop", "Stop All", true, None::<&str>)?,
+            &MenuItem::with_id(app, "restart", "Restart All", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "open", "Open BHServe", true, None::<&str>)?,
+            &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
+        ],
+    )?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("BHServe")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            id @ ("start" | "stop" | "restart") => {
+                let _ = app.emit_to("main", "tray-action", id.to_string());
+            }
+            _ => {}
+        });
+    if cfg!(target_os = "macos") {
+        tray = tray.icon_templated(tauri::include_image!("icons/tray-template.png"));
+    } else if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }

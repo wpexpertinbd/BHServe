@@ -1,0 +1,91 @@
+/* Node / Python / Settings pages. Prefixed `pg-` so nothing collides with the other pages. */
+.pg-toolbar { display: flex; justify-content: flex-end; margin-bottom: -10px; }
+.pg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.pg-head .group-title { margin: 0; }
+.pg-head-title { flex: 1; min-width: 120px; }
+.pg-note { margin: 4px 0; line-height: 1.4; }
+.pg-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pg-inline { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.pg-inline > * { min-width: 0; }
+.pg-end { justify-content: flex-end; }
+.pg-grow { flex: 1 1 160px; }
+.pg-max { max-width: 320px; }
+.pg-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pg-callout { padding: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.pg-callout p { margin: 0; line-height: 1.4; }
+.pg-warn { color: var(--red); }
+.pg-ok { color: var(--green); font-weight: 600; }
+.pg-seal { color: var(--brand); }
+.pg-hex { color: var(--muted); font-size: 16px; }
+.pg-hex.on { color: var(--green); }
+
+.pg-input {
+  font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+  padding: 6px 9px; min-height: 36px; min-width: 0; max-width: 100%;
+}
+.pg-input:focus { outline: 2px solid color-mix(in srgb, var(--brand) 55%, transparent); outline-offset: 0; }
+.pg-input.mono { font-size: 12px; }
+.pg-narrow { width: auto; }
+.pg-search { width: 170px; flex: 0 1 170px; }
+.pg-port { width: 84px; flex: none; }
+.pg-page { width: 56px; text-align: center; }
+.pg-mid { width: 160px; }
+
+.pg-badge {
+  font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--hover); color: var(--muted);
+  white-space: nowrap; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
+}
+.pg-badge.node { color: var(--green); background: color-mix(in srgb, var(--green) 15%, transparent); font-weight: 600; }
+.pg-badge.py { color: var(--brand); background: color-mix(in srgb, var(--brand) 15%, transparent); font-weight: 600; }
+
+.pg-app-row { flex-wrap: wrap; }
+.pg-app-row .row-main { flex: 1 1 140px; }
+.pg-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pg-pager { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 0 2px; flex-wrap: wrap; }
+
+.pg-fields { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px 10px; margin: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pg-fields legend { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px; }
+.pg-label { display: flex; flex-direction: column; gap: 4px; }
+.pg-check { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+.pg-check input { width: 18px; height: 18px; flex: none; }
+
+.pg-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.pg-seg button { border: 0; background: none; padding: 6px 12px; min-height: 32px; cursor: pointer; }
+.pg-seg button.on { background: var(--brand); color: #fff; }
+.pg-log {
+  margin: 0; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 55vh; min-height: 200px; overflow: auto;
+}
+
+/* Settings form */
+.pg-section { padding: 6px 14px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pg-field, .pg-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; flex-wrap: wrap;
+}
+.pg-section > .pg-field + .pg-field, .pg-section > .pg-toggle + .pg-toggle,
+.pg-section > .pg-field + .pg-toggle, .pg-section > .pg-toggle + .pg-field { border-top: 1px solid var(--line); }
+.pg-field-label { min-width: 0; flex: 1 1 160px; }
+.pg-field-ctl { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; justify-content: flex-end; }
+.pg-field-ctl .pg-grow { flex: 1 1 220px; }
+.pg-toggle { cursor: pointer; }
+.pg-toggle input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; width: 40px; height: 24px; border-radius: 999px; flex: none;
+  background: color-mix(in srgb, var(--muted) 40%, transparent); position: relative; cursor: pointer; margin: 0;
+  transition: background 0.15s;
+}
+.pg-toggle input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; transition: transform 0.15s; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+.pg-toggle input[type="checkbox"]:checked { background: var(--green); }
+.pg-toggle input[type="checkbox"]:checked::after { transform: translateX(16px); }
+.pg-toggle input[type="checkbox"]:disabled { opacity: 0.5; cursor: default; }
+.pg-toggle input[type="checkbox"]:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+@media (max-width: 520px) {
+  .pg-search { flex: 1 1 100%; width: 100%; }
+  .pg-field-ctl { flex: 1 1 100%; justify-content: flex-start; }
+  .pg-mid { flex: 1 1 auto; width: auto; }
+  .pg-badge.mono { display: none; }
+}
+.pg-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 8px; user-select: text; }

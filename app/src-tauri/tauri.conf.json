@@ -17,7 +17,8 @@
         "width": 1100,
         "height": 720,
         "minWidth": 760,
-        "minHeight": 480
+        "minHeight": 480,
+        "visible": false
       }
     ],
     "security": {
@@ -26,8 +27,13 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
-    "resources": { "../../engine/bhserve": "engine/bhserve", "../../engine/platform-linux.sh": "engine/platform-linux.sh" },
+    "targets": [
+      "app"
+    ],
+    "resources": {
+      "../../engine/bhserve": "engine/bhserve",
+      "../../engine/platform-linux.sh": "engine/platform-linux.sh"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,8 +43,11 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "Free local web development stack.",
-    "longDescription": "BHServe runs PHP, Nginx, Apache, MariaDB/MySQL, PostgreSQL, Redis, Node and Python sites on .test domains with HTTPS — a free ServBay / Herd / Laragon alternative.",
+    "longDescription": "BHServe runs PHP, Nginx, Apache, MariaDB/MySQL, PostgreSQL, Redis, Node and Python sites on .test domains with HTTPS \u2014 a free ServBay / Herd / Laragon alternative.",
     "copyright": "Copyright (c) 2026 BiswasHost",
-    "macOS": { "minimumSystemVersion": "14.0" }
-  }
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    }
+  },
+  "mainBinaryName": "BHServe"
 }

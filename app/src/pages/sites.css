@@ -1,0 +1,114 @@
+/* Sites page — uses only the shared CSS variables from styles.css (light + dark). */
+
+/* ── list toolbar ── */
+.sites-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sites-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.sites-toolbar-head { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; flex-wrap: wrap; }
+.sites-toolbar-tools { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.sx-search { width: 200px; max-width: 100%; }
+.sx-show { display: inline-flex; align-items: center; gap: 6px; }
+.sx-select-sm { width: auto; padding: 4px 6px; }
+.sx-pad { padding: 16px 4px; }
+
+.sites-empty { padding: 40px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.sites-empty h3 { margin: 6px 0 0; font-size: 16px; }
+.sites-empty p { margin: 0 0 10px; }
+.sites-empty-icon { font-size: 34px; color: var(--muted); }
+
+/* ── rows ── */
+.site-row { flex-wrap: wrap; row-gap: 6px; }
+.site-name { font-weight: 500; }
+.site-badges { display: flex; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.badge {
+  font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 999px; white-space: nowrap;
+  background: var(--hover); color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis;
+}
+.badge.alias { background: color-mix(in srgb, #f5b301 22%, transparent); color: #c77700; }
+.badge.kind-nginx { background: color-mix(in srgb, var(--brand) 15%, transparent); color: var(--brand); }
+.badge.kind-apache { background: color-mix(in srgb, #ff9500 20%, transparent); color: #d97a00; }
+.badge.kind-node { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+.badge.kind-python { background: color-mix(in srgb, #30b0c7 18%, transparent); color: #1f9bb0; }
+
+.site-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.circle {
+  width: 30px; height: 30px; border-radius: 50%; border: 0; cursor: pointer; flex: none;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1;
+  color: #fff; background: var(--muted);
+}
+.circle:disabled { opacity: 0.45; cursor: default; }
+.circle:not(:disabled):hover { filter: brightness(1.1); }
+.circle.blue { background: var(--brand); }
+.circle.green { background: var(--green); }
+.circle.orange { background: #ff9500; }
+.circle.red { background: var(--red); }
+.circle.gray { background: color-mix(in srgb, var(--muted) 80%, transparent); }
+
+/* menu extras */
+.site-menu { min-width: 230px; max-height: min(70vh, 460px); overflow-y: auto; }
+.site-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+.menu-label { font-size: 11px; font-weight: 600; color: var(--muted); padding: 6px 10px 2px; }
+.site-menu .indent { display: flex; align-items: center; gap: 6px; }
+.site-menu .check { width: 14px; display: inline-block; color: var(--brand); }
+
+/* narrow screens: badges + actions drop to their own line under the name; bigger touch targets */
+@media (max-width: 640px) {
+  .site-row .row-main { flex-basis: calc(100% - 30px); }
+  .site-badges { padding-left: 20px; flex-basis: 100%; }
+  .site-actions { padding-left: 20px; flex-basis: 100%; gap: 8px; }
+  .circle { width: 36px; height: 36px; font-size: 15px; }
+  .site-menu button { min-height: 36px; }
+  .sites-toolbar-tools { width: 100%; }
+  .sx-search { flex: 1; width: auto; }
+}
+
+/* ── paging ── */
+.pagebar { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; padding: 6px 0; }
+.pagebar-jump { display: inline-flex; align-items: center; gap: 6px; }
+.sx-jump { width: 52px; text-align: center; }
+
+/* ── sheets / forms ── */
+.sx-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sx-input {
+  width: 100%; min-width: 0; font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; min-height: 34px;
+}
+.sx-input:focus { outline: 2px solid color-mix(in srgb, var(--brand) 50%, transparent); outline-offset: 0; }
+.sx-input.mono { font-size: 12.5px; }
+.sx-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sx-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sx-name > .sx-input { flex: 1; }
+.sx-gap { margin-top: 10px; }
+.sx-pair { display: flex; gap: 8px; min-width: 0; }
+.sx-pair > .sx-input:first-child { flex: 1; }
+.sx-port { width: 90px; flex: none; }
+.sx-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px 10px; margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; background: var(--hover); }
+.sx-box legend { color: var(--muted); font-weight: 600; padding: 0 4px; }
+.sx-check { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+.sx-check input { width: 16px; height: 16px; flex: none; }
+.sx-err { color: var(--red); }
+.sx-warn { color: #d97a00; }
+.sx-ok { color: var(--green); }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.modal p { margin: 0 0 8px; }
+
+.linkish {
+  border: 0; background: none; padding: 0; color: var(--brand); cursor: pointer; text-align: left;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; min-height: 28px;
+}
+.linkish:hover { text-decoration: underline; }
+
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 6px 12px; cursor: pointer; min-height: 32px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--brand); color: #fff; }
+
+.sx-log {
+  margin: 10px 0 0; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  height: min(320px, 50vh); overflow: auto; font-size: 11.5px; white-space: pre-wrap; word-break: break-word;
+  user-select: text;
+}
+@media (max-width: 480px) {
+  .sx-pair { flex-wrap: wrap; }
+  .sx-pair > .sx-input:first-child { flex-basis: 100%; }
+}
+.sx-env-actions { flex-wrap: wrap; align-items: center; }

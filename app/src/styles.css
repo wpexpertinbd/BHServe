@@ -126,3 +126,7 @@ button { font: inherit; color: inherit; }
   .menu-btn { display: inline-block; }
   .page { padding: 14px; }
 }
+.ini-path { margin: -6px 0 8px; overflow-wrap: anywhere; }
+.ini-editor { width: 100%; min-height: 50vh; resize: vertical; font-size: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.modal:has(.ini-editor) { width: min(820px, 100%); }
+.modal-actions .spacer { flex: 1; align-self: center; }

@@ -1,7 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "./store";
 import Dashboard from "./pages/Dashboard";
 import Services from "./pages/Services";
+import Sites from "./pages/Sites";
+import Databases from "./pages/Databases";
+import Node from "./pages/Node";
+import Python from "./pages/Python";
+import Logs from "./pages/Logs";
+import Settings from "./pages/Settings";
 import { Modal } from "./ui";
 
 const PAGES = [
@@ -20,6 +26,10 @@ export default function App() {
   const s = useStore();
   const [page, setPage] = useState<PageKey>("dashboard");
   const [navOpen, setNavOpen] = useState(false);
+  const startPage = s.info?.startPage;
+  useEffect(() => {
+    if (startPage && PAGES.some((p) => p.key === startPage)) setPage(startPage as PageKey);
+  }, [startPage]);
   const running = s.snap?.services.filter((x) => x.running).length ?? 0;
   const title = PAGES.find((p) => p.key === page)?.title ?? "";
 
@@ -68,8 +78,18 @@ export default function App() {
             <Dashboard go={(p) => setPage(p as PageKey)} />
           ) : page === "services" ? (
             <Services />
+          ) : page === "sites" ? (
+            <Sites />
+          ) : page === "databases" ? (
+            <Databases />
+          ) : page === "node" ? (
+            <Node />
+          ) : page === "python" ? (
+            <Python />
+          ) : page === "logs" ? (
+            <Logs />
           ) : (
-            <div className="empty">This page is being moved to the new app next.</div>
+            <Settings />
           )}
         </div>
       </main>
