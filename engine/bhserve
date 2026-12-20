@@ -34,6 +34,8 @@ php@8.4|php@8.4|opt/php@8.4/bin/php|php
 php@8.3|php@8.3|opt/php@8.3/bin/php|php
 php@8.2|php@8.2|opt/php@8.2/bin/php|php
 php@8.1|php@8.1|opt/php@8.1/bin/php|php
+php@8.0|shivammathur/php/php@8.0|opt/php@8.0/bin/php|php
+php@7.4|shivammathur/php/php@7.4|opt/php@7.4/bin/php|php
 nginx|nginx|bin/nginx|web
 httpd|httpd|bin/httpd|web
 mariadb|mariadb|opt/mariadb/bin/mariadb|db
@@ -132,7 +134,27 @@ php_fpm_bin(){
   # By FORMULA, not key: PHP 8.6 went stable (Dec 2026) and is now homebrew/core's main `php`
   # (alias php@8.6). The shivammathur tap folded its php@8.6 into `php` too, and Homebrew refuses
   # the old tap name ("resolves to shivammathur/php/php … brew trust"), so key php@8.6 = formula php.
-  else echo "$BREW_PREFIX/opt/$(svc_formula "$key")/sbin/php-fpm"; fi
+  # opt/ uses the bare formula name, so drop a tap prefix (shivammathur/php/php@7.4 → php@7.4).
+  else local f; f="$(svc_formula "$key")"; echo "$BREW_PREFIX/opt/${f##*/}/sbin/php-fpm"; fi
+}
+
+# The bare `php` key is "whatever owns Homebrew's bin/php" (e.g. php@7.4 on a Mac that had it
+# first), so it shows up as an unnumbered duplicate of a real version. Prints that numbered key
+# when bare php is just a copy of it AND no site uses the default pool; such a duplicate is hidden
+# from the app and not auto-started. A site still on php-default.sock keeps it fully visible.
+php_bare_dup(){
+  svc_exists php && svc_installed php || return 1
+  site_php_keys | grep -qx php && return 1
+  [ "$(jget default_php 8.4)" = php ] && return 1   # it's the chosen default: keep it in pickers
+  grep -qs 'php-default\.sock' "$BH_HOME"/apache/sites/*.conf && return 1
+  local real k p; real="$(readlink -f "$BREW_PREFIX/bin/php" 2>/dev/null)" || return 1
+  [ -n "$real" ] || return 1
+  while IFS='|' read -r k _ p _; do
+    case "$k" in php@*) ;; *) continue ;; esac
+    svc_installed "$k" || continue
+    [ "$(readlink -f "$BREW_PREFIX/$p" 2>/dev/null)" = "$real" ] && { echo "$k"; return 0; }
+  done < <(services)
+  return 1
 }
 
 # Sanitized socket label for a php key:  php@8.4 -> 8.4 ; php -> default
@@ -2050,6 +2072,7 @@ _start_all_core(){
   while read -r key formula probe role; do
     [ -n "$key" ] || continue
     svc_installed "$key" || continue
+    if [ "$key" = php ] && php_bare_dup >/dev/null; then fpm_stop php >/dev/null 2>&1 || true; continue; fi
     # DNS that was NEVER set up (no /etc/resolver/<tld>) is always configured, starred or not —
     # an older saved enabled-list can lack dnsmasq, and without it no site resolves at all.
     svc_enabled "$key" || { [ "$role" = dns ] && [ "$(uname)" = Darwin ] && [ ! -f "/etc/resolver/$(jget tld test)" ]; } || continue
@@ -3067,10 +3090,12 @@ cmd_api() {
   need_init
   local cfg="$BH_HOME/config/bhserve.json"
   local brewlist; brewlist="$(brew services list 2>/dev/null || true)"
-  local svcs="" first=1
+  local svcs="" first=1 hidephp=""
+  php_bare_dup >/dev/null && hidephp=1
   local IFS='|'
   while read -r key formula probe role; do
     [ -z "$key" ] && continue
+    [ "$key" = php ] && [ -n "$hidephp" ] && continue
     local installed=false running=false version=""
     # Use svc_installed (not a bare -x on $probe) so platform overrides can disambiguate services that
     # share a probe path — e.g. on Linux MariaDB symlinks /usr/sbin/mysqld, so MySQL vs MariaDB must be
