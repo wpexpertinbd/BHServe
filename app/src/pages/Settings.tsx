@@ -14,7 +14,8 @@ import "./settings.css";
 const phpKey = (v: string) => (v.startsWith("php") ? v : `php@${v}`);
 const validTld = (t: string) => /^[a-z][a-z0-9-]*$/.test(t);
 /** The engine writes sites_root into bhserve.json without JSON escaping, so `"` and `\` would corrupt it. */
-const validRoot = (r: string) => r.trim() !== "" && oneLine(r) && !/["\\]/.test(r);
+// Backslashes are path separators on Windows (the engine writes JSON there); the bash engine forbids them.
+const validRoot = (r: string, windows: boolean) => r.trim() !== "" && oneLine(r) && !(windows ? /"/ : /["\\]/).test(r);
 
 export default function Settings() {
   const s = useStore();
@@ -62,7 +63,8 @@ export default function Settings() {
   if (!validPort(httpPort)) problems.push("HTTP port must be a number 1–65535.");
   if (!validPort(httpsPort)) problems.push("HTTPS port must be a number 1–65535.");
   if (httpPort === httpsPort && validPort(httpPort)) problems.push("HTTP and HTTPS ports must differ.");
-  if (!validRoot(sitesRoot)) problems.push("Sites root: a single-line path without quotes or backslashes.");
+  if (!validRoot(sitesRoot, s.info?.os === "windows"))
+    problems.push(s.info?.os === "windows" ? "Sites root: a single-line path without quotes." : "Sites root: a single-line path without quotes or backslashes.");
   if (!["nginx", "apache"].includes(defaultWeb)) problems.push("Web server must be nginx or apache.");
 
   const save = async () => {

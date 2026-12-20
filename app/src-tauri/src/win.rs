@@ -15,12 +15,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static ENGINE_EXE: OnceLock<PathBuf> = OnceLock::new();
 
-/// Run one hidden engine verb, no console window; waits at most `limit`.
-fn run_hidden(verb: &str, limit: Duration) {
-    let Some(exe) = ENGINE_EXE.get() else { return };
-    let Ok(mut child) = Command::new(exe).arg(verb).env("BHSERVE_GUI", "1").creation_flags(CREATE_NO_WINDOW).spawn() else {
-        return;
-    };
+fn spawn_hidden(verb: &str) -> Option<std::process::Child> {
+    let exe = ENGINE_EXE.get()?;
+    Command::new(exe).arg(verb).env("BHSERVE_GUI", "1").creation_flags(CREATE_NO_WINDOW).spawn().ok()
+}
+
+/// Wait for a child at most `limit`; `kill` it after that if asked.
+fn wait_for(child: &mut std::process::Child, limit: Duration, kill: bool) {
     let start = std::time::Instant::now();
     while start.elapsed() < limit {
         if let Ok(Some(_)) = child.try_wait() {
@@ -28,8 +29,20 @@ fn run_hidden(verb: &str, limit: Duration) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
+    if kill {
+        let _ = child.kill();
+    }
 }
+
+/// Run one hidden engine verb, no console window; waits at most `limit`.
+fn run_hidden(verb: &str, limit: Duration) {
+    if let Some(mut c) = spawn_hidden(verb) {
+        wait_for(&mut c, limit, true);
+    }
+}
+
+/// The shutdown stop, started once when Windows first asks (WM_QUERYENDSESSION).
+static SHUTDOWN_STOP: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
 /// `start_services_on_launch` from %LOCALAPPDATA%\BHServe\config\bhserve.json.
 fn starts_services_on_launch() -> bool {
@@ -67,11 +80,27 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_QUERYENDSESSION => 1, // never block shutdown
+        WM_QUERYENDSESSION => {
+            // Start stopping now, without blocking the answer (same moment the WinUI app's
+            // SessionEnding handler ran). The verb stops PHP first, then the rest.
+            if let Ok(mut g) = SHUTDOWN_STOP.lock() {
+                if g.is_none() {
+                    *g = spawn_hidden("__shutdown-stop");
+                }
+            }
+            1 // never block shutdown
+        }
         WM_ENDSESSION => {
+            // Windows ends the process soon after this returns: give the stop a short, bounded
+            // wait (well inside the shutdown budget), and never kill it — it keeps running on its own.
             if wparam != 0 {
-                // Windows gives a few seconds here; the verb stops PHP first, then the rest.
-                run_hidden("__shutdown-stop", Duration::from_secs(20));
+                if let Ok(mut g) = SHUTDOWN_STOP.lock() {
+                    if let Some(c) = g.as_mut() {
+                        wait_for(c, Duration::from_secs(4), false);
+                    }
+                }
+            } else if let Ok(mut g) = SHUTDOWN_STOP.lock() {
+                *g = None; // shutdown was cancelled; a later one may stop again
             }
             0
         }

@@ -135,9 +135,10 @@ try
         case "php":
             switch (Arg(rest, 0))
             {
-                case "ini" when Arg(rest, 1) == "path":   Console.WriteLine(engine.PhpIniPath(Arg(rest, 2))); break;
-                case "ini" when Arg(rest, 1) == "reload": engine.PhpIniReload(Arg(rest, 2)); break;
-                case "ioncube":                           engine.PhpIoncube(Arg(rest, 1)); break;
+                // The GUI names versions php@8.4 (the service key); Core wants 8.4.
+                case "ini" when Arg(rest, 1) == "path":   Console.WriteLine(engine.PhpIniPath(PhpVer(Arg(rest, 2)))); break;
+                case "ini" when Arg(rest, 1) == "reload": engine.PhpIniReload(PhpVer(Arg(rest, 2))); break;
+                case "ioncube":                           engine.PhpIoncube(PhpVer(Arg(rest, 1))); break;
                 case "status" or "":                      engine.PhpStatus(); break;
                 default: Usage(); return 1;
             }
@@ -239,6 +240,7 @@ catch (NotImplementedException)
 }
 
 static string Arg(string[] a, int i) => i < a.Length ? a[i] : "";
+static string PhpVer(string v) => v.StartsWith("php@") ? v["php@".Length..] : v;
 
 // Parse "--php 8.4 --root C:\x" → { php:8.4, root:C:\x }
 static Dictionary<string, string> Flags(IEnumerable<string> a)

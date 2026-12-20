@@ -26,6 +26,8 @@ export default function Databases() {
   const services = s.snap?.services ?? [];
   const svc = (k: string) => services.find((x) => x.key === k);
   const installed = (k: string) => !!svc(k)?.installed;
+  // The Windows engine has no PostgreSQL users (yet): no password controls for pg there.
+  const pgUsers = s.info?.os !== "windows";
   const PG_KEY = services.find((x) => x.key === "postgresql" || x.key.startsWith("postgresql@"))?.key ?? DEFAULT_PG_KEY;
 
   const mysqlRunning = services.some((x) => (x.key === "mariadb" || x.key === "mysql") && x.running);
@@ -108,7 +110,7 @@ export default function Databases() {
   const create = async () => {
     const clean = newName.trim();
     if (!clean) return;
-    const pw = newPassword;
+    const pw = newEngine === "pg" && !pgUsers ? "" : newPassword;
     await s.runUser(["db", "create", clean, "--engine", newEngine], `creating ${clean}…`, pwEnv(pw));
     setNewName(""); setNewPassword(""); setShowNewPw(false);
     await reloadDatabases();
@@ -190,9 +192,11 @@ export default function Databases() {
               </select>
             </div>
             <div className="form-row">
-              <PasswordField value={newPassword} onChange={setNewPassword} shown={showNewPw} setShown={setShowNewPw}
-                placeholder="password (optional)" />
-              <button className="btn small" onClick={() => { setNewPassword(makePassword()); setShowNewPw(true); }}>Generate</button>
+              {(newEngine !== "pg" || pgUsers) && <>
+                <PasswordField value={newPassword} onChange={setNewPassword} shown={showNewPw} setShown={setShowNewPw}
+                  placeholder="password (optional)" />
+                <button className="btn small" onClick={() => { setNewPassword(makePassword()); setShowNewPw(true); }}>Generate</button>
+              </>}
               <button className="btn small primary"
                 disabled={s.busy || !newName.trim() || !selectedEngineRunning} onClick={() => void create()}>
                 Create
@@ -329,9 +333,11 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
         </div>
       </div>
       <div className="row-actions">
-        <button className="btn small" disabled={s.busy} onClick={() => setPwSheet(true)}>
-          {db.hasUser ? "Change password" : "Set password"}
-        </button>
+        {(db.engine !== "pg" || s.info?.os !== "windows") && (
+          <button className="btn small" disabled={s.busy} onClick={() => setPwSheet(true)}>
+            {db.hasUser ? "Change password" : "Set password"}
+          </button>
+        )}
         <button className="btn small icon danger" disabled={s.busy} title={`Drop ${db.name}`} aria-label={`Drop ${db.name}`}
           onClick={() => setConfirming(true)}>🗑</button>
       </div>

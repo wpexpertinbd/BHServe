@@ -195,7 +195,16 @@ internal static class Contract
                     if (pw.Length > 0) throw new BhException("a database user with a password is not supported for PostgreSQL on Windows yet");
                     engine.Pg("create", name);
                 }
-                else engine.Db("create", pw.Length > 0 ? new[] { name, pw } : new[] { name });
+                else
+                {
+                    // Core's own `db create` prints the password back; the GUI shows command output, so
+                    // create through Core directly and report without it.
+                    if (name == "") throw new BhException("usage: bhserve db create <name> [--engine mysql|pg]");
+                    Database.Create(name, pw);
+                    Console.WriteLine(pw.Length > 0
+                        ? $"  ✓ database '{name}' ready (user: {name}, password as entered · 127.0.0.1:{DbServer.Port})"
+                        : $"  ✓ database '{name}' ready (root · 127.0.0.1:{DbServer.Port})");
+                }
                 break;
             case "drop":
                 if (pg) engine.Pg("drop", name); else engine.Db("drop", name);
