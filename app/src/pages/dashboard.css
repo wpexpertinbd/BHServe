@@ -9,6 +9,7 @@
 .tile.orange { --c: var(--orange); }
 .tile.amber { --c: var(--amber); }
 .tile.green { --c: var(--green); }
+.tile.sky { --c: var(--sky); }
 
 .stat-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .stat-top .stat-title { padding-top: 2px; }

@@ -18,7 +18,7 @@ const TOOLS: { name: string; title: string; sub: string; icon: IconName; tint: s
 
 interface Metrics {
   cpu: number; cores: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number;
-  battery: { percent: number; state: string } | null; uptime: number; ready: boolean;
+  battery: { percent: number; state: string } | null; netDown: number; netUp: number; uptime: number; ready: boolean;
 }
 
 /** Latest usage sample from the app's sampler (every 2 s); polled only while the Dashboard is open. */
@@ -36,11 +36,13 @@ function useMetrics(): Metrics | null {
 
 const gb = (b: number) => { const g = b / 1073741824; return g >= 100 ? `${g.toFixed(0)} GB` : `${g.toFixed(1)} GB`; };
 const pct = (u: number, t: number) => (t > 0 ? Math.round((u / t) * 100) : 0);
-const uptime = (s: number) => {
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+/** Bytes/second → "1.2 MB/s" (decimal units, like network tools). */
+const rate = (b: number) => {
+  if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB/s`;
+  if (b >= 1e6) return `${(b / 1e6).toFixed(1)} MB/s`;
+  if (b >= 1e3) return `${Math.round(b / 1e3)} KB/s`;
+  return `${Math.round(b)} B/s`;
 };
-const BAT_STATE: Record<string, string> = { charging: "Charging", discharging: "On battery", full: "Fully charged", plugged: "Plugged in" };
 
 const SIZES = [5, 10] as const;
 const SIZE_KEY = "bhserve.dashboard.pageSize";
@@ -99,12 +101,8 @@ export default function Dashboard({ go }: { go(page: string): void }) {
           <Usage icon="disk" tint="violet" title="Disk" ready={!!m?.ready && m.diskTotal > 0} percent={m ? pct(m.diskUsed, m.diskTotal) : 0}
             value={m?.ready && m.diskTotal > 0 ? `${pct(m.diskUsed, m.diskTotal)}%` : "…"}
             sub={m?.ready && m.diskTotal > 0 ? `${gb(m.diskUsed)} of ${gb(m.diskTotal)} used` : ""} />
-          {m?.battery ? (
-            <Usage icon="battery" tint="amber" title="Battery" ready percent={m.battery.percent} invert
-              value={`${m.battery.percent}%`} sub={BAT_STATE[m.battery.state] ?? "Battery"} />
-          ) : (
-            <Usage icon="clock" tint="amber" title="Uptime" ready={!!m?.ready} value={m?.ready ? uptime(m.uptime) : "…"} sub="Since last restart" />
-          )}
+          <Usage icon="network" tint="sky" title="Network" ready={!!m?.ready}
+            value={m?.ready ? `↓ ${rate(m.netDown)}` : "…"} sub={m?.ready ? `↑ ${rate(m.netUp)} upload` : ""} />
         </div>
       </section>
 

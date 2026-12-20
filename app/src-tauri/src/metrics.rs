@@ -4,7 +4,7 @@
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use sysinfo::{Disks, System};
+use sysinfo::{Disks, Networks, System};
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +24,9 @@ pub struct Metrics {
     pub disk_used: u64,
     pub disk_total: u64,
     pub battery: Option<Battery>,
+    /// Bytes per second over the last sample, all interfaces except loopback.
+    pub net_down: u64,
+    pub net_up: u64,
     pub uptime: u64,
     /// false until the first full sample (CPU % needs two readings).
     pub ready: bool,
@@ -45,10 +48,22 @@ pub fn start(on_sample: impl Fn(&Metrics) + Send + 'static) {
         let mut disk = (0u64, 0u64);
         let mut battery: Option<Battery> = None;
         let mut slow_at: Option<Instant> = None;
+        let mut nets = Networks::new_with_refreshed_list().ok();
+        let mut net_at = Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(2));
             sys.refresh_cpu_usage();
             sys.refresh_memory();
+            let (mut down, mut up) = (0u64, 0u64);
+            if let Some(n) = nets.as_mut() {
+                n.refresh(true);
+                let secs = net_at.elapsed().as_secs_f64().max(0.5);
+                net_at = Instant::now();
+                let (rx, tx) = n.iter().filter(|(name, _)| !name.to_string_lossy().starts_with("lo"))
+                    .fold((0u64, 0u64), |(r, t), (_, d)| (r.saturating_add(d.received()), t.saturating_add(d.transmitted())));
+                down = (rx as f64 / secs) as u64;
+                up = (tx as f64 / secs) as u64;
+            }
             // Disk and battery change slowly; every 30 s is plenty (pmset is a process spawn).
             if slow_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 slow_at = Some(Instant::now());
@@ -70,6 +85,8 @@ pub fn start(on_sample: impl Fn(&Metrics) + Send + 'static) {
                 disk_used: disk.0,
                 disk_total: disk.1,
                 battery: battery.clone(),
+                net_down: down,
+                net_up: up,
                 uptime: System::uptime().unwrap_or(0),
                 ready: true,
             };
