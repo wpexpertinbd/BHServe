@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import { Confirm } from "../ui";
 import { ManagedApps, NodeAppModal, SYSTEM_SITES } from "./settings/managed";
 import "./settings.css";
+import { Icon } from "../icons";
 
 interface NodeVersion { version: string; default: boolean }
 
@@ -47,7 +48,7 @@ export default function Node() {
     <div className="stack">
       <div className="pg-toolbar">
         <button className="btn icon" aria-label="Refresh" title="Refresh" disabled={s.busy}
-          onClick={async () => { await s.reload(); await reloadNode(); }}>↻</button>
+          onClick={async () => { await s.reload(); await reloadNode(); }}><Icon name="restart" /></button>
       </div>
 
       <section>
@@ -78,7 +79,7 @@ export default function Node() {
               <div className="card list">
                 {versions.map((n) => (
                   <div className="row" key={n.version}>
-                    <span className={`pg-hex ${n.default ? "on" : ""}`} aria-hidden>⬢</span>
+                    <span className={`pg-hex ${n.default ? "on" : ""}`} aria-hidden><Icon name="node" /></span>
                     <div className="row-main"><div className="mono">{n.version}</div></div>
                     {n.default && <span className="pg-badge node">default</span>}
                     {!n.default && (
@@ -89,7 +90,7 @@ export default function Node() {
                         }}>Use</button>
                     )}
                     <button className="btn icon danger" disabled={s.busy} title={`Uninstall ${n.version}`}
-                      aria-label={`Uninstall ${n.version}`} onClick={() => setConfirmRemove(n.version)}>🗑</button>
+                      aria-label={`Uninstall ${n.version}`} onClick={() => setConfirmRemove(n.version)}><Icon name="trash" /></button>
                   </div>
                 ))}
               </div>

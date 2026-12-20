@@ -9,6 +9,7 @@ import { Modal } from "../../ui";
 import { useSiteActions } from "./actions";
 import { envRead, envWrite, pickFolder } from "./bridge";
 import "../sites.css";
+import { Icon } from "../../icons";
 import {
   DEFAULT_API_PATHS, cleanName, hasBackend, missingForSite, nameError, nginxRunning, phpChoices,
   rootError, tunnelUrl, validPort, validSubdomain, type Requirement,
@@ -406,17 +407,17 @@ export function ShareSheet({ site, onClose }: { site: Site; onClose(): void }) {
       {!s.snap?.cloudflared ? (
         <>
           <p className="muted">cloudflared isn't installed yet.</p>
-          <button className="btn go" disabled={s.busy} onClick={() => act.installCloudflared()}>⬇ Install cloudflared (Homebrew)</button>
+          <button className="btn go" disabled={s.busy} onClick={() => act.installCloudflared()}><Icon name="download" size={14} /> Install cloudflared (Homebrew)</button>
         </>
       ) : url ? (
         <>
           <p className="sx-ok small">● Live — anyone with this link can reach your site.</p>
           <div className="sx-name">
             <input className="sx-input mono" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
-            <button className="btn icon" title="Copy link" aria-label="Copy link" onClick={() => copy(url)}>{copied ? "✓" : "⧉"}</button>
-            <button className="btn icon" title="Open link" aria-label="Open link" onClick={() => openUrl(url)}>↗</button>
+            <button className="btn icon" title="Copy link" aria-label="Copy link" onClick={() => copy(url)}><Icon name={copied ? "check" : "copy"} /></button>
+            <button className="btn icon" title="Open link" aria-label="Open link" onClick={() => openUrl(url)}><Icon name="external" /></button>
           </div>
-          <button className="btn danger sx-gap" disabled={s.busy} onClick={() => act.stopTunnel(site.name)}>■ Stop sharing</button>
+          <button className="btn danger sx-gap" disabled={s.busy} onClick={() => act.stopTunnel(site.name)}><Icon name="stop" size={13} /> Stop sharing</button>
         </>
       ) : (
         <>
@@ -465,7 +466,7 @@ export function LogsSheet({ site, mode, onClose }: { site: Site; mode: "php" | "
           </div>
         )}
         <span className="spacer" />
-        <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => void load()}>↻</button>
+        <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => void load()}><Icon name="restart" /></button>
       </div>
       <pre className="sx-log mono">{content}</pre>
       <div className="modal-actions"><button className="btn primary" onClick={onClose}>Close</button></div>

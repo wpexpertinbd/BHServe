@@ -8,6 +8,7 @@ import { useStore } from "../../store";
 import type { Site } from "../../types";
 import { Confirm, Dot, Modal } from "../../ui";
 import "../settings.css";
+import { Icon } from "../../icons";
 
 export const SYSTEM_SITES = ["phpmyadmin", "adminer", "mailpit"];
 export const DEFAULT_API_PATHS = "api|storage|sanctum|admin|livewire|vendor|build|up";
@@ -142,7 +143,7 @@ function AppRow({ site }: { site: Site }) {
         <button className="btn small" disabled={s.busy}
           onClick={() => s.runUser([verb, "restart", site.name], `restarting ${site.name}…`)}>Restart</button>
         <div className="menu-wrap" ref={ref}>
-          <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}>⋯</button>
+          <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
           {menu && (
             <div className="menu">
               <button onClick={pick(() => setLogs(true))}>{node ? "Process logs" : "Process log"}</button>

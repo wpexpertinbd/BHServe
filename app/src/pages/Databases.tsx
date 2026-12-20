@@ -8,6 +8,7 @@ import { shortVersion } from "../types";
 import { Confirm, Dot, Modal } from "../ui";
 import { makePassword } from "./db/passwordGen";
 import "./databases.css";
+import { Icon } from "../icons";
 
 interface Database {
   name: string;
@@ -137,7 +138,7 @@ export default function Databases() {
       <section>
         <div className="section-head">
           <h3 className="group-title">Database servers</h3>
-          <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => void reloadDatabases()}>↻</button>
+          <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => void reloadDatabases()}><Icon name="restart" /></button>
         </div>
         <div className="card list">
           <ServerRow label={mysqlLabel} svcKey={mysqlKey} isMysqlFamily rootStatus={rootStatus}
@@ -151,7 +152,7 @@ export default function Databases() {
       {mysqlRunning && (
         <div className="card">
           <div className="row">
-            <span className="db-icon root" aria-hidden>♛</span>
+            <span className="db-icon root" aria-hidden><Icon name="crown" /></span>
             <div className="row-main">
               <div className="mono">root@localhost</div>
               <div className="muted small">
@@ -324,7 +325,7 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
 
   return (
     <div className="row wrap">
-      <span className={`db-icon ${db.engine === "pg" ? "pg" : "mysql"}`} aria-hidden>⛁</span>
+      <span className={`db-icon ${db.engine === "pg" ? "pg" : "mysql"}`} aria-hidden><Icon name="database" /></span>
       <div className="row-main">
         <div className="mono" title={db.name}>{db.name}</div>
         <div className="muted small">
@@ -339,7 +340,7 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
           </button>
         )}
         <button className="btn small icon danger" disabled={s.busy} title={`Drop ${db.name}`} aria-label={`Drop ${db.name}`}
-          onClick={() => setConfirming(true)}>🗑</button>
+          onClick={() => setConfirming(true)}><Icon name="trash" /></button>
       </div>
       {confirming && (
         <Confirm

@@ -11,16 +11,17 @@ import Settings from "./pages/Settings";
 import { Modal } from "./ui";
 import Setup, { needsSetup } from "./pages/Setup";
 import { useUpdater, UpdateConfirm } from "./updater";
+import { Icon } from "./icons";
 
 const PAGES = [
-  { key: "dashboard", title: "Dashboard", icon: "◎" },
-  { key: "services", title: "Services", icon: "▤" },
-  { key: "sites", title: "Sites", icon: "◍" },
-  { key: "databases", title: "Databases", icon: "⛁" },
-  { key: "node", title: "Node", icon: "⬡" },
-  { key: "python", title: "Python", icon: "</>" },
-  { key: "logs", title: "Logs", icon: "☰" },
-  { key: "settings", title: "Settings", icon: "⚙" },
+  { key: "dashboard", title: "Dashboard", icon: "dashboard" },
+  { key: "services", title: "Services", icon: "services" },
+  { key: "sites", title: "Sites", icon: "globe" },
+  { key: "databases", title: "Databases", icon: "database" },
+  { key: "node", title: "Node", icon: "node" },
+  { key: "python", title: "Python", icon: "code" },
+  { key: "logs", title: "Logs", icon: "logs" },
+  { key: "settings", title: "Settings", icon: "settings" },
 ] as const;
 type PageKey = (typeof PAGES)[number]["key"];
 
@@ -40,6 +41,10 @@ export default function App() {
   return (
     <div className={`shell ${navOpen ? "nav-open" : ""}`}>
       <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden>BH</div>
+          <div><div className="brand-name">BHServe</div><div className="brand-sub">Local dev server</div></div>
+        </div>
         <nav>
           {PAGES.map((p) => (
             <button
@@ -47,7 +52,7 @@ export default function App() {
               className={`nav-item ${page === p.key ? "active" : ""}`}
               onClick={() => { setPage(p.key); setNavOpen(false); }}
             >
-              <span className="nav-icon">{p.icon}</span>
+              <span className="nav-icon"><Icon name={p.icon} size={17} /></span>
               {p.title}
               {p.key === "settings" && u.available && <span className="nav-badge" title="An update is available" />}
             </button>
@@ -55,20 +60,20 @@ export default function App() {
         </nav>
         <div className="sidebar-foot">
           <div className="running"><span className={`dot ${running ? "on" : ""}`} /> {running} running</div>
-          <button className="btn block" disabled={s.busy} onClick={() => s.control("start", "all")}>▶ Start All</button>
-          <button className="btn block" disabled={s.busy} onClick={() => s.control("stop", "all")}>■ Stop All</button>
-          <button className="btn block" disabled={s.busy} onClick={() => s.control("restart", "all")}>↻ Restart All</button>
+          <button className="btn block foot-start" disabled={s.busy} onClick={() => s.control("start", "all")}><Icon name="play" size={13} /> Start All</button>
+          <button className="btn block foot-stop" disabled={s.busy} onClick={() => s.control("stop", "all")}><Icon name="stop" size={13} /> Stop All</button>
+          <button className="btn block foot-restart" disabled={s.busy} onClick={() => s.control("restart", "all")}><Icon name="restart" size={13} /> Restart All</button>
           <div className="ver">BHServe v{s.info?.version ?? "…"}</div>
         </div>
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} />
       <main className="content">
         <header className="topbar">
-          <button className="btn icon menu-btn" aria-label="Menu" onClick={() => setNavOpen(true)}>☰</button>
+          <button className="btn icon menu-btn" aria-label="Menu" onClick={() => setNavOpen(true)}><Icon name="menu" /></button>
           <h1>{title}</h1>
           <div className="spacer" />
           {s.note && <span className="busy-note"><span className="spinner" /> {s.note}</span>}
-          <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => s.reload()}>↻</button>
+          <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => s.reload()}><Icon name="restart" /></button>
         </header>
         {s.error && (
           <div className="banner error">

@@ -8,14 +8,15 @@ import { useSiteActions } from "./actions";
 import { EditNodeSheet, EnvEditorSheet, LogsSheet, Menu, RemoveSiteSheet, ShareSheet, SubdomainsSheet } from "./Sheets";
 import { openFolder, openInEditor, openTerminal, pickFolder } from "./bridge";
 import "../sites.css";
+import { Icon, type IconName } from "../../icons";
 import { hasBackend, nodeRunning, phpChoices, rootError, runDot, serverKind, siteUrl, tunnelUrl } from "./common";
 
 type Sheet = null | "logs" | "share" | "remove" | "subdomains" | "editNode" | "envFe" | "envBe" | "confirmDelete" | "confirmUnsecure";
 
-function Circle({ icon, tint, label, onClick, disabled }: { icon: string; tint: string; label: string; onClick(): void; disabled?: boolean }) {
+function Circle({ icon, tint, label, onClick, disabled }: { icon: IconName; tint: string; label: string; onClick(): void; disabled?: boolean }) {
   return (
     <button className={`circle ${tint}`} title={label} aria-label={label} disabled={disabled} onClick={onClick}>
-      {icon}
+      <Icon name={icon} />
     </button>
   );
 }
@@ -60,16 +61,16 @@ export function WebsiteRow({ site }: { site: Site }) {
         {versionBadge && <span className="badge mono">{versionBadge}</span>}
       </div>
       <div className="site-actions">
-        <Circle icon="↗" tint="blue" label="Open in browser" disabled={busy} onClick={() => open(() => openUrl(siteUrl(site)))} />
+        <Circle icon="external" tint="blue" label="Open in browser" disabled={busy} onClick={() => open(() => openUrl(siteUrl(site)))} />
         {site.node ? (
           <>
-            <Circle icon="📁" tint="gray" label="Open frontend folder" disabled={busy} onClick={() => openFolder(site.feDir, err)} />
+            <Circle icon="folder" tint="amber" label="Open frontend folder" disabled={busy} onClick={() => openFolder(site.feDir, err)} />
             {nodeRunning(site)
-              ? <Circle icon="⏸" tint="orange" label="Stop" disabled={busy} onClick={() => act.nodeStop(site.name)} />
-              : <Circle icon="▶" tint="green" label="Start" disabled={busy} onClick={() => act.nodeStart(site.name)} />}
-            <Circle icon="↻" tint="blue" label="Restart" disabled={busy} onClick={() => act.nodeRestart(site.name)} />
-            <Circle icon="≣" tint="gray" label="Process logs" disabled={busy} onClick={() => setSheet("logs")} />
-            <Menu label="⋯" disabled={busy}>
+              ? <Circle icon="pause" tint="orange" label="Stop" disabled={busy} onClick={() => act.nodeStop(site.name)} />
+              : <Circle icon="play" tint="green" label="Start" disabled={busy} onClick={() => act.nodeStart(site.name)} />}
+            <Circle icon="restart" tint="violet" label="Restart" disabled={busy} onClick={() => act.nodeRestart(site.name)} />
+            <Circle icon="list" tint="slate" label="Process logs" disabled={busy} onClick={() => setSheet("logs")} />
+            <Menu label={<Icon name="more" />} disabled={busy}>
               {(c) => (
                 <>
                   <button onClick={() => { c(); void openInEditor(site.feDir, err); }}>‹/› Open in code editor</button>
@@ -91,17 +92,17 @@ export function WebsiteRow({ site }: { site: Site }) {
                 </>
               )}
             </Menu>
-            <Circle icon="🗑" tint="red" label="Delete" disabled={busy} onClick={() => setSheet("confirmDelete")} />
+            <Circle icon="trash" tint="red" label="Delete" disabled={busy} onClick={() => setSheet("confirmDelete")} />
           </>
         ) : site.python ? (
           <>
-            <Circle icon="📁" tint="gray" label="Open app folder" disabled={busy} onClick={() => openFolder(site.pyDir, err)} />
+            <Circle icon="folder" tint="amber" label="Open app folder" disabled={busy} onClick={() => openFolder(site.pyDir, err)} />
             {site.pyRunning
-              ? <Circle icon="⏸" tint="orange" label="Stop" disabled={busy} onClick={() => act.pyStop(site.name)} />
-              : <Circle icon="▶" tint="green" label="Start" disabled={busy} onClick={() => act.pyStart(site.name)} />}
-            <Circle icon="↻" tint="blue" label="Restart" disabled={busy} onClick={() => act.pyRestart(site.name)} />
-            <Circle icon="≣" tint="gray" label="Process log" disabled={busy} onClick={() => setSheet("logs")} />
-            <Menu label="⋯" disabled={busy}>
+              ? <Circle icon="pause" tint="orange" label="Stop" disabled={busy} onClick={() => act.pyStop(site.name)} />
+              : <Circle icon="play" tint="green" label="Start" disabled={busy} onClick={() => act.pyStart(site.name)} />}
+            <Circle icon="restart" tint="violet" label="Restart" disabled={busy} onClick={() => act.pyRestart(site.name)} />
+            <Circle icon="list" tint="slate" label="Process log" disabled={busy} onClick={() => setSheet("logs")} />
+            <Menu label={<Icon name="more" />} disabled={busy}>
               {(c) => (
                 <>
                   <button onClick={() => { c(); void openInEditor(site.pyDir, err); }}>‹/› Open in code editor</button>
@@ -122,14 +123,14 @@ export function WebsiteRow({ site }: { site: Site }) {
           </>
         ) : (
           <>
-            <Circle icon="📁" tint="gray" label="Open folder" disabled={busy} onClick={() => openFolder(site.root, err)} />
-            <Circle icon="≣" tint="gray" label="Logs" disabled={busy} onClick={() => setSheet("logs")} />
-            <Circle icon="📡" tint={live ? "green" : "gray"} label={live ? "Sharing publicly — manage" : "Share publicly (Cloudflare)"}
+            <Circle icon="folder" tint="amber" label="Open folder" disabled={busy} onClick={() => openFolder(site.root, err)} />
+            <Circle icon="list" tint="slate" label="Logs" disabled={busy} onClick={() => setSheet("logs")} />
+            <Circle icon="cloud" tint={live ? "green" : "sky"} label={live ? "Sharing publicly — manage" : "Share publicly (Cloudflare)"}
               disabled={busy} onClick={() => setSheet("share")} />
             {site.enabled !== false
-              ? <Circle icon="⏸" tint="orange" label="Stop" disabled={busy} onClick={() => act.setSiteEnabled(site.name, false)} />
-              : <Circle icon="▶" tint="green" label="Start" disabled={busy} onClick={() => act.setSiteEnabled(site.name, true)} />}
-            <Menu label="⋯" disabled={busy}>
+              ? <Circle icon="pause" tint="orange" label="Stop" disabled={busy} onClick={() => act.setSiteEnabled(site.name, false)} />
+              : <Circle icon="play" tint="green" label="Start" disabled={busy} onClick={() => act.setSiteEnabled(site.name, true)} />}
+            <Menu label={<Icon name="more" />} disabled={busy}>
               {(c) => (
                 <>
                   <button onClick={() => { c(); void openInEditor(site.root, err); }}>‹/› Open in code editor</button>

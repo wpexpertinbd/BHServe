@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import "./databases.css";
+import { Icon } from "../icons";
 
 const MAX_RENDER_LINES = 2000; // never put more than this into the DOM
 const LINE_CHOICES = [400, 1000, 2000]; // 400 = AppState.readLog default
@@ -76,7 +77,7 @@ export default function Logs() {
         </select>
         <span className="spacer" />
         {loading && <span className="spinner" aria-label="Loading" />}
-        <button className="btn icon" title="Reload" aria-label="Reload" onClick={() => void refresh(selected, lines)}>↻</button>
+        <button className="btn icon" title="Reload" aria-label="Reload" onClick={() => void refresh(selected, lines)}><Icon name="restart" /></button>
       </div>
 
       {listed && files.length === 0 ? (

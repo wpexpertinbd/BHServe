@@ -6,6 +6,7 @@ import { AddSiteSheet } from "./sites/Sheets";
 import { WebsitesList } from "./sites/WebsitesList";
 import { perPageDefault, realSites } from "./sites/common";
 import "./sites.css";
+import { Icon } from "../icons";
 
 export { WebsiteRow } from "./sites/WebsiteRow";
 export { WebsitesList, PageBar, PerPagePicker } from "./sites/WebsitesList";
@@ -21,7 +22,7 @@ export default function Sites() {
     <div className="stack">
       {sites.length === 0 ? (
         <div className="card sites-empty">
-          <div className="sites-empty-icon" aria-hidden>◍</div>
+          <div className="sites-empty-icon" aria-hidden><Icon name="globe" size={34} /></div>
           <h3>No sites yet</h3>
           <p className="muted">Add a site to serve it at name.{tld}.</p>
           <button className="btn primary" disabled={s.busy} onClick={() => setAdding(true)}>Add Site</button>
@@ -35,7 +36,7 @@ export default function Sites() {
             <>
               <span className="muted small">{sites.length} site{sites.length === 1 ? "" : "s"}</span>
               <button className="btn small primary" disabled={s.busy} onClick={() => setAdding(true)} title="Add site">＋ Add Site</button>
-              <button className="btn icon" disabled={s.busy} onClick={() => s.reload()} title="Refresh" aria-label="Refresh">↻</button>
+              <button className="btn icon" disabled={s.busy} onClick={() => s.reload()} title="Refresh" aria-label="Refresh"><Icon name="restart" /></button>
             </>
           }
         />

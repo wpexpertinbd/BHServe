@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { MANAGEABLE, ROLES, shortVersion, type Service } from "../types";
 import { Confirm, Dot, Modal } from "../ui";
+import { Icon } from "../icons";
 
 export default function Services() {
   const s = useStore();
@@ -48,7 +49,7 @@ function Row({ svc }: { svc: Service }) {
           aria-label="Auto-start"
           onClick={() => s.runUser([auto ? "disable" : "enable", svc.key], `${auto ? "disabling" : "enabling"} auto-start for ${svc.key}…`)}
         >
-          {auto ? "★" : "☆"}
+          <Icon name="star" fill={auto} size={17} />
         </button>
       )}
       {!svc.installed ? (
@@ -65,7 +66,7 @@ function Row({ svc }: { svc: Service }) {
       ) : null}
       {svc.installed && (
         <div className="menu-wrap">
-          <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}>⋯</button>
+          <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
           {menu && (
             <div className="menu" onMouseLeave={() => setMenu(false)}>
               <button onClick={() => { setMenu(false); s.runUser(["update", svc.key], `updating ${svc.key}…`); }}>Update to latest</button>

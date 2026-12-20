@@ -1,9 +1,9 @@
 /* Databases + Logs pages. Uses only the shared CSS variables (light + dark). */
 .field {
-  font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
-  border-radius: 7px; padding: 6px 10px; min-height: 32px; min-width: 0;
+  font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line-strong);
+  border-radius: 8px; padding: 6px 10px; min-height: 32px; min-width: 0; box-shadow: var(--shadow-xs);
 }
-.field:focus { outline: 2px solid color-mix(in srgb, var(--brand) 55%, transparent); outline-offset: -1px; }
+.field:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 20%, transparent); }
 select.field { padding-right: 6px; }
 .form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .form-row .grow { flex: 1 1 180px; }
@@ -13,12 +13,14 @@ select.field { padding-right: 6px; }
 .warn { color: #d97706; }
 .hint { font-size: 11px; color: var(--muted); }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
-.db-icon { flex: none; width: 18px; text-align: center; }
-.db-icon.pg { color: var(--brand); }
-.db-icon.mysql { color: #e8833a; }
-.db-icon.root { color: #f5b301; }
+.db-icon { --c: var(--slate); flex: none; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center;
+  color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+.db-icon.pg { --c: var(--brand); }
+.db-icon.mysql { --c: var(--orange); }
+.db-icon.root { --c: var(--amber); }
 .list-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
 .list-tools .field { width: 180px; max-width: 100%; }
+.list-tools select.field { width: auto; }
 .pagebar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; padding: 8px 0; }
 .pagebar .jump { width: 52px; text-align: center; }
 

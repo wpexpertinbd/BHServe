@@ -18,14 +18,15 @@
 .pg-err { color: var(--red); word-break: break-word; min-width: 0; }
 .pg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
 .pg-seal { color: var(--brand); }
-.pg-hex { color: var(--muted); font-size: 16px; }
-.pg-hex.on { color: var(--green); }
+.pg-hex { --c: var(--slate); width: 32px; height: 32px; border-radius: 9px; flex: none; display: grid; place-items: center;
+  color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
+.pg-hex.on { --c: var(--green); }
 
 .pg-input {
-  font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
-  padding: 6px 9px; min-height: 36px; min-width: 0; max-width: 100%;
+  font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line-strong); border-radius: 8px;
+  padding: 6px 10px; min-height: 36px; min-width: 0; max-width: 100%; box-shadow: var(--shadow-xs);
 }
-.pg-input:focus { outline: 2px solid color-mix(in srgb, var(--brand) 55%, transparent); outline-offset: 0; }
+.pg-input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 20%, transparent); }
 .pg-input.mono { font-size: 12px; }
 .pg-narrow { width: auto; }
 .pg-search { width: 170px; flex: 0 1 170px; }

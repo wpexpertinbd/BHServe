@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import { Modal } from "../ui";
 import { AppFields, ManagedApps, SYSTEM_SITES, cleanName, oneLine, validName, validPort } from "./settings/managed";
 import "./settings.css";
+import { Icon } from "../icons";
 
 export default function Python() {
   const s = useStore();
@@ -16,7 +17,7 @@ export default function Python() {
   return (
     <div className="stack">
       <div className="pg-toolbar">
-        <button className="btn icon" aria-label="Refresh" title="Refresh" disabled={s.busy} onClick={() => s.reload()}>↻</button>
+        <button className="btn icon" aria-label="Refresh" title="Refresh" disabled={s.busy} onClick={() => s.reload()}><Icon name="restart" /></button>
       </div>
 
       <section>

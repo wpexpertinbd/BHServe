@@ -1,0 +1,35 @@
+/* Dashboard — shared variables from styles.css (light + dark). */
+.tile {
+  --c: var(--slate);
+  width: 36px; height: 36px; border-radius: 10px; flex: none; display: grid; place-items: center;
+  color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent);
+}
+.tile.blue { --c: var(--brand); }
+.tile.violet { --c: var(--violet); }
+.tile.orange { --c: var(--orange); }
+.tile.amber { --c: var(--amber); }
+.tile.green { --c: var(--green); }
+
+.stat-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.stat-top .stat-title { padding-top: 2px; }
+
+.tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.tool {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; text-align: left; cursor: pointer; min-width: 0;
+  transition: border-color 0.12s, box-shadow 0.12s, transform 0.08s;
+}
+.tool:hover:not(:disabled) { border-color: color-mix(in srgb, var(--brand) 40%, transparent); box-shadow: var(--shadow-lg); }
+.tool:active:not(:disabled) { transform: scale(0.98); }
+.tool:disabled { opacity: 0.55; cursor: default; }
+.tool-text { display: flex; flex-direction: column; min-width: 0; }
+.tool-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-name { font-weight: 600; }
+
+.count {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+  background: var(--hover); color: var(--muted); letter-spacing: 0; text-transform: none;
+}
+.dash-head-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.dash-head-tools .seg button { padding: 3px 10px; min-height: 28px; font-size: 12.5px; }
+.dash-pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 10px 0 0; }
+.site-name { font-weight: 600; }
