@@ -140,16 +140,23 @@ pub fn atomic_write(file: &Path, content: &[u8], new_mode: u32) -> Result<(), St
     #[allow(unused_mut)]
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
+    // Owner-only while being written; the final mode (the target's own, else `new_mode`) is set
+    // exactly afterwards with chmod, which the umask cannot narrow.
     #[cfg(unix)]
-    {
+    let final_mode = {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mode = std::fs::metadata(file).map(|m| m.permissions().mode() & 0o777).unwrap_or(new_mode);
-        opts.mode(mode);
-    }
+        opts.mode(0o600);
+        std::fs::metadata(file).map(|m| m.permissions().mode() & 0o777).unwrap_or(new_mode)
+    };
     #[cfg(not(unix))]
     let _ = new_mode;
     let mut f = opts.open(&tmp).map_err(|err| format!("{}: {err}", tmp.display()))?;
     let res = f.write_all(content).and_then(|_| f.sync_all());
+    #[cfg(unix)]
+    let res = res.and_then(|_| {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(final_mode))
+    });
     drop(f);
     if let Err(err) = res {
         let _ = std::fs::remove_file(&tmp);
