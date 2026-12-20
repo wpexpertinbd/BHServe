@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "./store";
 import Dashboard from "./pages/Dashboard";
 import Services from "./pages/Services";
@@ -34,6 +35,21 @@ export default function App() {
   useEffect(() => {
     if (startPage && PAGES.some((p) => p.key === startPage)) setPage(startPage as PageKey);
   }, [startPage]);
+  // Menu-bar links: the tools that are set up + up to 10 running sites (Rust rebuilds only on change).
+  useEffect(() => {
+    if (!s.snap) return;
+    const url = (x: { secure?: boolean; domain: string }) => `${x.secure ? "https" : "http"}://${x.domain}`;
+    const tools = [["phpmyadmin", "phpMyAdmin"], ["adminer", "Adminer"], ["mailpit", "Mailpit"]]
+      .map(([k, title]) => ({ site: s.snap!.sites.find((x) => x.name === k), title }))
+      .filter((t) => t.site)
+      .map((t) => ({ title: t.title, url: url(t.site!), kind: "tool" }));
+    const sites = s.snap.sites
+      .filter((x) => !["phpmyadmin", "adminer", "mailpit"].includes(x.name))
+      .filter((x) => (x.node ? !!x.feRunning : x.python ? !!x.pyRunning : x.enabled !== false))
+      .slice(0, 10)
+      .map((x) => ({ title: x.domain, url: url(x), kind: "site" }));
+    invoke("tray_links", { links: [...tools, ...sites] }).catch(() => undefined);
+  }, [s.snap]);
   const running = s.snap?.services.filter((x) => x.running).length ?? 0;
   const setup = needsSetup(s.info?.os, s.snap) || s.info?.startPage === "setup";
   const title = setup ? "Setup" : PAGES.find((p) => p.key === page)?.title ?? "";

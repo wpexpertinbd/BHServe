@@ -33,3 +33,8 @@
 .dash-head-tools .seg button { padding: 3px 10px; min-height: 28px; font-size: 12.5px; }
 .dash-pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 10px 0 0; }
 .site-name { font-weight: 600; }
+
+.meter { height: 6px; border-radius: 999px; background: var(--hover); overflow: hidden; margin: 8px 0 6px; }
+.meter span { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width 0.6s ease; }
+.meter.warn span { background: var(--amber); }
+.meter.bad span { background: var(--red); }

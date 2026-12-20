@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { shortVersion, type Site } from "../types";
 import { Dot } from "../ui";
@@ -15,6 +16,32 @@ const TOOLS: { name: string; title: string; sub: string; icon: IconName; tint: s
   { name: "mailpit", title: "Mailpit", sub: "Catch test emails", icon: "mail", tint: "violet" },
 ];
 
+interface Metrics {
+  cpu: number; cores: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number;
+  battery: { percent: number; state: string } | null; uptime: number; ready: boolean;
+}
+
+/** Latest usage sample from the app's sampler (every 2 s); polled only while the Dashboard is open. */
+function useMetrics(): Metrics | null {
+  const [m, setM] = useState<Metrics | null>(null);
+  useEffect(() => {
+    let live = true;
+    const tick = () => invoke<Metrics>("system_metrics").then((x) => live && setM(x)).catch(() => undefined);
+    void tick();
+    const t = window.setInterval(tick, 2000);
+    return () => { live = false; window.clearInterval(t); };
+  }, []);
+  return m;
+}
+
+const gb = (b: number) => { const g = b / 1073741824; return g >= 100 ? `${g.toFixed(0)} GB` : `${g.toFixed(1)} GB`; };
+const pct = (u: number, t: number) => (t > 0 ? Math.round((u / t) * 100) : 0);
+const uptime = (s: number) => {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+};
+const BAT_STATE: Record<string, string> = { charging: "Charging", discharging: "On battery", full: "Fully charged", plugged: "Plugged in" };
+
 const SIZES = [5, 10] as const;
 const SIZE_KEY = "bhserve.dashboard.pageSize";
 const url = (s: Site) => `${s.secure ? "https" : "http"}://${s.domain}`;
@@ -22,6 +49,9 @@ const url = (s: Site) => `${s.secure ? "https" : "http"}://${s.domain}`;
 export default function Dashboard({ go }: { go(page: string): void }) {
   const s = useStore();
   const snap = s.snap!;
+  const m = useMetrics();
+  const os = s.info?.os;
+  const machine = os === "macos" ? "This Mac" : "This computer";
   const svc = (k: string) => snap.services.find((x) => x.key === k);
   const web = svc("nginx");
   const php = snap.services.filter((x) => x.role === "php");
@@ -56,23 +86,25 @@ export default function Dashboard({ go }: { go(page: string): void }) {
           sub={`${caches.length} installed`} />
       </div>
 
+
       <section>
         <div className="section-head">
-          <h3 className="group-title">Quick access</h3>
+          <h3 className="group-title">{machine}</h3>
         </div>
-        <div className="tools">
-          {tools.map((t) => (
-            <button key={t.name} className="card tool" disabled={!t.site}
-              title={t.site ? `Open ${t.site.domain}` : `${t.title} is not set up — turn it on in Settings`}
-              onClick={() => t.site && openUrl(url(t.site)).catch(() => undefined)}>
-              <span className={`tile ${t.tint}`}><Icon name={t.icon} size={18} /></span>
-              <span className="tool-text"><span className="tool-name">{t.title}</span><span className="muted small">{t.site ? t.sub : "Not set up"}</span></span>
-            </button>
-          ))}
-          <button className="card tool" onClick={() => void openFolder(snap.config.sites_root, s.setError)} title={snap.config.sites_root}>
-            <span className="tile amber"><Icon name="folder" size={18} /></span>
-            <span className="tool-text"><span className="tool-name">Sites folder</span><span className="muted small">Open in file manager</span></span>
-          </button>
+        <div className="cards">
+          <Usage icon="cpu" tint="green" title="CPU" ready={!!m?.ready} percent={m?.cpu ?? 0}
+            value={m?.ready ? `${Math.round(m.cpu)}%` : "…"} sub={m?.cores ? `${m.cores} cores` : ""} />
+          <Usage icon="memory" tint="blue" title="Memory" ready={!!m?.ready} percent={m ? pct(m.memUsed, m.memTotal) : 0}
+            value={m?.ready ? `${pct(m.memUsed, m.memTotal)}%` : "…"} sub={m?.ready ? `${gb(m.memUsed)} of ${gb(m.memTotal)}` : ""} />
+          <Usage icon="disk" tint="violet" title="Disk" ready={!!m?.ready && m.diskTotal > 0} percent={m ? pct(m.diskUsed, m.diskTotal) : 0}
+            value={m?.ready && m.diskTotal > 0 ? `${pct(m.diskUsed, m.diskTotal)}%` : "…"}
+            sub={m?.ready && m.diskTotal > 0 ? `${gb(m.diskUsed)} of ${gb(m.diskTotal)} used` : ""} />
+          {m?.battery ? (
+            <Usage icon="battery" tint="amber" title="Battery" ready percent={m.battery.percent} invert
+              value={`${m.battery.percent}%`} sub={BAT_STATE[m.battery.state] ?? "Battery"} />
+          ) : (
+            <Usage icon="clock" tint="amber" title="Uptime" ready={!!m?.ready} value={m?.ready ? uptime(m.uptime) : "…"} sub="Since last restart" />
+          )}
         </div>
       </section>
 
@@ -121,6 +153,49 @@ export default function Dashboard({ go }: { go(page: string): void }) {
           </div>
         )}
       </section>
+
+      <section>
+        <div className="section-head">
+          <h3 className="group-title">Quick access</h3>
+        </div>
+        <div className="tools">
+          {tools.map((t) => (
+            <button key={t.name} className="card tool" disabled={!t.site}
+              title={t.site ? `Open ${t.site.domain}` : `${t.title} is not set up — turn it on in Settings`}
+              onClick={() => t.site && openUrl(url(t.site)).catch(() => undefined)}>
+              <span className={`tile ${t.tint}`}><Icon name={t.icon} size={18} /></span>
+              <span className="tool-text"><span className="tool-name">{t.title}</span><span className="muted small">{t.site ? t.sub : "Not set up"}</span></span>
+            </button>
+          ))}
+          <button className="card tool" onClick={() => void openFolder(snap.config.sites_root, s.setError)} title={snap.config.sites_root}>
+            <span className="tile amber"><Icon name="folder" size={18} /></span>
+            <span className="tool-text"><span className="tool-name">Sites folder</span><span className="muted small">Open in file manager</span></span>
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Usage({ title, value, sub, icon, tint, percent, ready, invert }: {
+  title: string; value: string; sub: string; icon: IconName; tint: string; percent?: number; ready: boolean; invert?: boolean;
+}) {
+  const p = Math.max(0, Math.min(100, percent ?? 0));
+  // High use is bad for CPU/RAM/disk; for the battery a LOW charge is the warning.
+  const level = invert ? (p <= 15 ? "bad" : p <= 30 ? "warn" : "ok") : p >= 90 ? "bad" : p >= 75 ? "warn" : "ok";
+  return (
+    <div className="card stat">
+      <div className="stat-top">
+        <div className="stat-title">{title}</div>
+        <span className={`tile ${tint}`}><Icon name={icon} size={18} /></span>
+      </div>
+      <div className="stat-value">{value}</div>
+      {percent !== undefined && (
+        <div className={`meter ${ready ? level : ""}`} role="progressbar" aria-label={title} aria-valuenow={Math.round(p)} aria-valuemin={0} aria-valuemax={100}>
+          <span style={{ width: `${ready ? p : 0}%` }} />
+        </div>
+      )}
+      <div className="muted small">{sub || "\u00a0"}</div>
     </div>
   );
 }
