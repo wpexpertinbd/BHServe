@@ -19,5 +19,6 @@ linux/packaging/bhserve.png
 # Tauri app (Phase 1)
 app/node_modules/
 app/dist/
+app/dist-linux/
 target.noindex/
 app/src-tauri/gen/schemas/

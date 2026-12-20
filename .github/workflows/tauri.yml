@@ -1,0 +1,108 @@
+# Tauri app (app/): tests + one build per OS on its own runner. A Rust/Tauri app is ONE source, but
+# every OS and CPU still needs its own compiled binary — this workflow makes them all from one push.
+#
+# Release signing stays on the publisher's Mac (the update key never goes to GitHub): download the
+# artifacts, check them against SHA256SUMS, sign with `cargo run -p bhserve --example release_sign`.
+name: tauri app
+
+on:
+  push:
+    branches: [tauri-phase1]
+    paths: ["app/**", "engine/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: tauri-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests (Rust + TypeScript)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci && npx tsc --noEmit -p . && npm run build
+        working-directory: app
+      - run: cargo test -p bhserve
+      - name: engine parses
+        run: bash -n engine/bhserve && bash -n engine/platform-linux.sh
+
+  linux:
+    name: Linux .deb (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: amd64 }       # oldest supported base → widest glibc reach
+          - { os: ubuntu-22.04-arm, arch: arm64 }   # Linux VMs on Apple-silicon Macs are arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf build-essential file
+      - run: app/scripts/build-linux.sh
+      - name: package checks
+        run: |
+          deb=$(ls app/dist-linux/*.deb)
+          dpkg-deb -c "$deb" | grep -E ' ./usr/lib/bhserve/engine/bhserve$| ./usr/bin/bhserve-gui -> | ./usr/lib/bhserve/BHServe$'
+          [ "$(dpkg-deb -f "$deb" Package)" = bhserve ]
+          # install it on the runner: dependencies resolve and the binary starts far enough to link
+          sudo dpkg -i "$deb" || sudo apt-get -f install -y
+          dpkg-query -W -f='${Status} ${Version}\n' bhserve
+          ldd /usr/lib/bhserve/BHServe | grep -q 'not found' && { ldd /usr/lib/bhserve/BHServe; exit 1; } || true
+          bhserve help >/dev/null || true
+          cd app/dist-linux && sha256sum *.deb > SHA256SUMS-linux-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: app/dist-linux/
+          retention-days: 14
+
+  windows:
+    name: Windows (compile check)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci && npm run build
+        working-directory: app
+      # The Windows engine (bhserve.exe, C#) does not speak the bash engine's JSON contract yet, so
+      # no installer is made here — only proof that the app compiles and its tests pass on Windows.
+      - run: cargo build --release -p bhserve
+      - run: cargo test -p bhserve
+
+  macos:
+    name: macOS (build check)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci && npx tauri build --bundles app
+        working-directory: app
