@@ -15,6 +15,8 @@
 .pg-callout p { margin: 0; line-height: 1.4; }
 .pg-warn { color: var(--red); }
 .pg-ok { color: var(--green); font-weight: 600; }
+.pg-err { color: var(--red); word-break: break-word; min-width: 0; }
+.pg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
 .pg-seal { color: var(--brand); }
 .pg-hex { color: var(--muted); font-size: 16px; }
 .pg-hex.on { color: var(--green); }

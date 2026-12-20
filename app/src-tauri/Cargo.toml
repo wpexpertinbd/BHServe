@@ -21,3 +21,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 serde.workspace = true
 serde_json.workspace = true
+# Updater: HTTPS to GitHub (rustls + ring: no C toolchain surprises on any runner), Ed25519 check.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
+base64 = "0.22"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }

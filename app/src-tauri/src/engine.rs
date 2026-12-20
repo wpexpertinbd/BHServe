@@ -58,7 +58,9 @@ impl Engine {
         if let Some(h) = home() {
             cands.push(h.join(".bhserve/engine/bhserve"));
         }
-        // dev: app/src-tauri → ../../engine/bhserve
+        // dev: app/src-tauri → ../../engine/bhserve (debug builds only: a release must not carry,
+        // or fall back to, the build machine's checkout path)
+        #[cfg(debug_assertions)]
         cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine").join(exe_name));
         for c in &cands {
             if c.is_file() {

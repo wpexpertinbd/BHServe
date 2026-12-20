@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import type { RunResult } from "../types";
 import { Confirm } from "../ui";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { useUpdater, UpdateConfirm, RELEASES_PAGE } from "../updater";
 import { oneLine, validPort } from "./settings/managed";
 import "./settings.css";
 
@@ -16,6 +18,8 @@ const validRoot = (r: string) => r.trim() !== "" && oneLine(r) && !/["\\]/.test(
 
 export default function Settings() {
   const s = useStore();
+  const u = useUpdater();
+  const [askInstall, setAskInstall] = useState(false);
   const c = s.snap?.config;
   const mac = s.info?.os === "macos";
   const [tld, setTld] = useState("");
@@ -110,9 +114,26 @@ export default function Settings() {
 
       <Section title="Updates">
         <Field label="Current version"><span className="mono">v{s.info?.version ?? "?"}</span></Field>
-        {/* TODO(bridge): "Automatically check for updates", "Check for updates" and "Download & Install vX"
-            (with its confirm sheet) need native updater commands — see the report. */}
-        <Help>Update checks for this app are not wired up yet.</Help>
+        <Toggle label="Automatically check for updates" on={u.auto} onChange={u.setAuto} />
+        <div className="pg-row">
+          <button className="btn" disabled={u.status.kind === "checking" || u.status.kind === "working"} onClick={() => u.check(false)}>
+            Check for updates
+          </button>
+          {u.status.kind === "checking" && <span className="busy-note"><span className="spinner" /> checking…</span>}
+          {u.status.kind === "upToDate" && <span className="pg-ok">✔ You're up to date</span>}
+          {u.status.kind === "available" && (u.status.a.assetName ? (
+            <button className="btn primary" onClick={() => setAskInstall(true)}>Download &amp; Install v{u.status.a.version}</button>
+          ) : (
+            <>
+              <span className="muted small">v{u.status.a.version} is out, but it has no signed installer for this computer.</span>
+              <button className="btn small" onClick={() => void openUrl(RELEASES_PAGE)}>Open release page</button>
+            </>
+          ))}
+          {u.status.kind === "working" && <span className="busy-note"><span className="spinner" /> downloading and checking v{u.status.a.version}…</span>}
+          {u.status.kind === "installed" && <span className="pg-ok">✔ v{u.status.version} installed — quit and reopen BHServe to use it.</span>}
+          {u.status.kind === "failed" && <span className="pg-err">{u.status.message}</span>}
+        </div>
+        <Help>Updates come from BHServe's GitHub releases and are installed only when BiswasHost's signature checks out.</Help>
       </Section>
 
       <Section title="Startup">
@@ -181,6 +202,7 @@ export default function Settings() {
         {dirty && <Help>Changing TLD or ports re-renders all site vhosts and restarts nginx (admin prompt). TLD changes also need HTTPS re-issued per site.</Help>}
       </div>
 
+      {askInstall && <UpdateConfirm onClose={() => setAskInstall(false)} />}
       {askRemoveHelper && (
         <Confirm
           title="Remove password-less control?"

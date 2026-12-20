@@ -1,0 +1,19 @@
+.setup { max-width: 520px; margin: 0 auto; padding: 28px 16px; display: flex; flex-direction: column; gap: 20px; align-items: stretch; }
+.setup-head { text-align: center; }
+.setup-head h1 { margin: 6px 0; font-size: 26px; }
+.setup-logo { font-size: 44px; color: var(--brand); line-height: 1; }
+.setup-steps { display: flex; flex-direction: column; gap: 14px; }
+.setup-step { display: flex; gap: 14px; padding: 14px; align-items: flex-start; min-width: 0; }
+.setup-num { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  font-weight: 700; background: color-mix(in srgb, var(--muted) 25%, transparent); color: var(--muted); }
+.setup-num.done { background: var(--green); color: #fff; }
+.setup-body { min-width: 0; flex: 1; }
+.setup-body h3 { margin: 4px 0 6px; font-size: 15px; }
+.setup-body p { margin: 0; }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.setup-actions .btn { min-height: 36px; }
+.setup-warn { padding: 14px; border-radius: var(--radius); min-width: 0;
+  background: color-mix(in srgb, orange 12%, transparent); border: 1px solid color-mix(in srgb, orange 35%, transparent); }
+.setup-warn p { margin: 6px 0; }
+.setup-warn code { display: block; word-break: break-all; font-size: 13px; }
+.setup > p.small { text-align: center; }

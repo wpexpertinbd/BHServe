@@ -23,8 +23,10 @@ interface Store {
   result: ActionResult | null;
   setError(e: string | null): void;
   setResult(r: ActionResult | null): void;
-  reload(): Promise<void>;
-  control(action: string, target: string): Promise<void>;
+  /** Refresh; resolves to the fresh snapshot (null when it could not be read). */
+  reload(): Promise<Snapshot | null>;
+  /** `fresh`: a snapshot just read, when the caller's render is older (e.g. right after an install). */
+  control(action: string, target: string, fresh?: Snapshot | null): Promise<void>;
   runUser(args: string[], note: string, env?: Record<string, string>): Promise<boolean>;
   runCapturing(args: string[], note: string, title: string, env?: Record<string, string>): Promise<boolean>;
   query(args: string[]): Promise<RunResult>;
@@ -83,8 +85,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setSnap(s);
       }
       setError(null);
+      return s;
     } catch (e) {
       setError(String(e));
+      return null;
     }
   }, []);
 
@@ -110,17 +114,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     invoke<RunResult>("engine_run", { args, env: envList(env), admin });
 
   const control = useCallback(
-    async (action: string, target: string) => {
+    async (action: string, target: string, fresh?: Snapshot | null) => {
+      const cur = fresh ?? snap;
       await guarded(`${action} ${target}…`, async () => {
         // Same rule as AppState.control: DNS runs as the user, only its one-time setup needs admin;
         // nginx/all need root for :80/:443 until the password-less helper is installed.
         let needsPrompt = false;
         if (info?.os === "macos") {
-          const hs = await invoke<{ dnsNeedsAdmin: boolean }>("host_state", { tld: snap?.config.tld ?? "test" });
+          const hs = await invoke<{ dnsNeedsAdmin: boolean }>("host_state", { tld: cur?.config.tld ?? "test" });
           const dnsLike = target === "dnsmasq" || target === "dns";
           needsPrompt =
             (dnsLike && hs.dnsNeedsAdmin) ||
-            ((target === "nginx" || target === "all") && !snap?.helper) ||
+            ((target === "nginx" || target === "all") && !cur?.helper) ||
             (target === "all" && action === "start" && hs.dnsNeedsAdmin);
         }
         try {

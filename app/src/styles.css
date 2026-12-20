@@ -46,6 +46,7 @@ button { font: inherit; color: inherit; }
 }
 .nav-item:hover { background: var(--hover); }
 .nav-item.active { background: var(--brand); color: #fff; }
+.nav-badge { width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-left: auto; flex: none; }
 .nav-icon { width: 20px; text-align: center; opacity: 0.85; font-size: 13px; }
 .sidebar-foot { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
 .running { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; padding: 0 4px 4px; }

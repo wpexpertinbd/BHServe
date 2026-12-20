@@ -1,0 +1,48 @@
+#!/bin/bash
+# Build the Tauri BHServe.app for a macOS release into macos/dist/BHServe.app (same place and
+# identity as the SwiftUI build, so macos/make-dist.sh packages it into the same branded .pkg/.dmg).
+# Run from anywhere: app/scripts/build-mac.sh   (macos/make-dist.sh --tauri calls it)
+set -euo pipefail
+cd "$(dirname "$0")/.."            # app/
+ROOT="$(cd .. && pwd)"
+DIST="$ROOT/macos/dist"
+APP="$DIST/BHServe.app"
+
+# Never publish this Mac's folder paths: rustc records source paths (panics, debug info) for this
+# crate AND for every dependency in ~/.cargo. Remap both before anything is compiled.
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$ROOT=/src"
+export CARGO_TARGET_DIR="$ROOT/target.noindex/release-dist"
+
+echo "▶ npm ci + tauri build (release)…"
+npm ci --silent </dev/null
+npx tauri build --bundles app </dev/null >/dev/null
+SRC="$CARGO_TARGET_DIR/release/bundle/macos/BHServe.app"
+[ -d "$SRC" ] || { echo "✗ Tauri bundle not found at $SRC" >&2; exit 1; }
+
+echo "▶ checking the bundle…"
+ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SRC/Contents/Info.plist")
+EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Contents/Info.plist")
+# Same identity as the SwiftUI app: existing users upgrade in place (a new id = two apps).
+[ "$ID" = "com.biswashost.bhserve" ] || { echo "✗ bundle id is $ID" >&2; exit 1; }
+# The .pkg preinstall quits the running app by this exact path.
+[ "$EXE" = "BHServe" ] && [ -x "$SRC/Contents/MacOS/BHServe" ] || { echo "✗ executable is $EXE" >&2; exit 1; }
+[ -x "$SRC/Contents/Resources/engine/bhserve" ] || chmod +x "$SRC/Contents/Resources/engine/bhserve"
+cmp -s "$SRC/Contents/Resources/engine/bhserve" "$ROOT/engine/bhserve" || { echo "✗ bundled engine differs from engine/bhserve" >&2; exit 1; }
+
+mkdir -p "$DIST"; : > "$DIST/.metadata_never_index"
+rm -rf "$APP"
+/usr/bin/ditto "$SRC" "$APP"
+/usr/bin/strip -S -x "$APP/Contents/MacOS/BHServe"
+
+# Release gate: nothing in the bundle may carry this Mac's home folder, user name or checkout path.
+LEAKS=$(/usr/bin/grep -rlaF -e "$HOME" -e "/Users/$(/usr/bin/id -un)/" -e "$ROOT" "$APP" || true)
+if [ -n "$LEAKS" ]; then
+  echo "refusing to package: these files contain $HOME or $ROOT:" >&2
+  echo "$LEAKS" >&2
+  exit 1
+fi
+
+# Sign LAST — any edit after signing invalidates it ("damaged" on Apple Silicon).
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep "$APP"
+echo "✓ $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"

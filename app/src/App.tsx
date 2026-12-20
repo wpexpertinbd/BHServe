@@ -9,6 +9,8 @@ import Python from "./pages/Python";
 import Logs from "./pages/Logs";
 import Settings from "./pages/Settings";
 import { Modal } from "./ui";
+import Setup, { needsSetup } from "./pages/Setup";
+import { useUpdater, UpdateConfirm } from "./updater";
 
 const PAGES = [
   { key: "dashboard", title: "Dashboard", icon: "◎" },
@@ -24,6 +26,7 @@ type PageKey = (typeof PAGES)[number]["key"];
 
 export default function App() {
   const s = useStore();
+  const u = useUpdater();
   const [page, setPage] = useState<PageKey>("dashboard");
   const [navOpen, setNavOpen] = useState(false);
   const startPage = s.info?.startPage;
@@ -31,7 +34,8 @@ export default function App() {
     if (startPage && PAGES.some((p) => p.key === startPage)) setPage(startPage as PageKey);
   }, [startPage]);
   const running = s.snap?.services.filter((x) => x.running).length ?? 0;
-  const title = PAGES.find((p) => p.key === page)?.title ?? "";
+  const setup = needsSetup(s.info?.os, s.snap) || s.info?.startPage === "setup";
+  const title = setup ? "Setup" : PAGES.find((p) => p.key === page)?.title ?? "";
 
   return (
     <div className={`shell ${navOpen ? "nav-open" : ""}`}>
@@ -45,6 +49,7 @@ export default function App() {
             >
               <span className="nav-icon">{p.icon}</span>
               {p.title}
+              {p.key === "settings" && u.available && <span className="nav-badge" title="An update is available" />}
             </button>
           ))}
         </nav>
@@ -74,6 +79,8 @@ export default function App() {
         <div className="page">
           {!s.snap ? (
             <div className="empty">{s.error ? "Couldn't read BHServe's state." : "Loading…"}</div>
+          ) : setup ? (
+            <Setup />
           ) : page === "dashboard" ? (
             <Dashboard go={(p) => setPage(p as PageKey)} />
           ) : page === "services" ? (
@@ -93,6 +100,7 @@ export default function App() {
           )}
         </div>
       </main>
+      {u.prompt && !s.result && <UpdateConfirm onClose={u.dismissPrompt} />}
       {s.result && (
         <Modal title={s.result.title} onClose={() => s.setResult(null)}>
           <ul className="steps">

@@ -20,3 +20,8 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Proc-macro dylibs must not be stripped: on this macOS toolchain a stripped proc-macro fails to load
+# ("mis-aligned LINKEDIT string pool") and the build dies with E0463. Only the app binary ships.
+[profile.release.build-override]
+strip = false

@@ -1,11 +1,14 @@
 mod engine;
 mod host;
+pub mod update;
 
 use engine::{Engine, RunResult};
 use std::sync::OnceLock;
 use tauri::Manager;
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+/// The release the last check found. Install acts only on this, never on anything the page sends.
+static FOUND: std::sync::Mutex<Option<update::Available>> = std::sync::Mutex::new(None);
 
 fn eng() -> Result<&'static Engine, String> {
     ENGINE.get().ok_or_else(|| "engine not ready".to_string())
@@ -149,7 +152,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             engine_api, engine_run, engine_info, host_state, phpini_read, phpini_write, app_quit,
-            pick_folder, open_in_editor, open_terminal, env_read, env_write
+            pick_folder, open_in_editor, open_terminal, env_read, env_write,
+            update_check, update_install, open_homebrew_installer, shell_path_shadows
         ])
         .build(tauri::generate_context!())
         .expect("error while building BHServe");
@@ -198,6 +202,76 @@ async fn env_read(site: String, part: String) -> Result<serde_json::Value, Strin
 async fn env_write(site: String, part: String, content: String) -> Result<(), String> {
     let e = eng()?;
     tauri::async_runtime::spawn_blocking(move || host::env_write(e, &site, &part, &content)).await.map_err(|e| e.to_string())?
+}
+
+/// Check GitHub for a newer release of this OS's channel. `auto` checks (launch, poll, window open)
+/// are throttled to one per 30 min across restarts; a manual check always runs.
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle, auto: bool) -> Result<serde_json::Value, String> {
+    if auto {
+        let stamp = app.path().app_data_dir().map_err(|e| e.to_string())?.join("update-check.txt");
+        let due = std::fs::metadata(&stamp)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_none_or(|age| age.as_secs() >= update::AUTO_CHECK_MIN_SECS);
+        if !due {
+            return Ok(serde_json::json!({ "status": "throttled" }));
+        }
+        // Stamp first, so a failed (e.g. rate-limited) check also backs off.
+        if let Some(d) = stamp.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&stamp, b"");
+    }
+    let found = update::fetch(env!("CARGO_PKG_VERSION")).await?;
+    *FOUND.lock().map_err(|e| e.to_string())? = found.clone();
+    Ok(match found {
+        Some(a) => serde_json::json!({ "status": "available", "available": a }),
+        None => serde_json::json!({ "status": "upToDate" }),
+    })
+}
+
+/// Download the release the last check found, verify its signature, then hand it to the OS
+/// installer. Returns "quitting" (the app exits so the installer can replace it) or "installed".
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static INSTALLING: AtomicBool = AtomicBool::new(false);
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            INSTALLING.store(false, Ordering::SeqCst);
+        }
+    }
+    if INSTALLING.swap(true, Ordering::SeqCst) {
+        return Err("the update is already being installed".into());
+    }
+    let _release = Release;
+    let a = FOUND.lock().map_err(|e| e.to_string())?.clone().ok_or("check for updates first")?;
+    let path = update::download(&a).await?;
+    let quit = tauri::async_runtime::spawn_blocking(move || update::install(&path)).await.map_err(|e| e.to_string())??;
+    if quit {
+        tauri::async_runtime::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            app.exit(0);
+        });
+        Ok("quitting".into())
+    } else {
+        Ok("installed".into())
+    }
+}
+
+#[tauri::command]
+fn open_homebrew_installer() -> Result<(), String> {
+    host::open_homebrew_installer()
+}
+
+#[tauri::command]
+async fn shell_path_shadows() -> Vec<host::Shadow> {
+    tauri::async_runtime::spawn_blocking(|| host::login_shell_path().map(|p| host::path_shadows(&p, host::is_exec)).unwrap_or_default())
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]

@@ -9,9 +9,24 @@ VERSION="1.7.29"          # keep in sync with build-app.sh
 IDENT="com.biswashost.bhserve"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
+# --tauri: package the Tauri app (app/) instead of the SwiftUI one. Same bundle id, path and .pkg
+# scripts, so existing users upgrade in place. Its version comes from the Cargo workspace.
+GUI="swift"
+[ "${1:-}" = "--tauri" ] && GUI="tauri"
+SIGN_KEY="$HOME/.bh-release/update-signing.key"
 
-echo "▶ building app..."
-./build-app.sh >/dev/null
+echo "▶ building app ($GUI)..."
+if [ "$GUI" = "tauri" ]; then
+  VERSION=$(/usr/bin/sed -n 's/^version = "\([0-9.]*\)"$/\1/p' ../Cargo.toml | /usr/bin/head -1)
+  [ -n "$VERSION" ] || { echo "✗ no version in ../Cargo.toml" >&2; exit 1; }
+  CONF=$(/usr/bin/sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' ../app/src-tauri/tauri.conf.json)
+  [ "$CONF" = "$VERSION" ] || { echo "✗ tauri.conf.json version $CONF != Cargo $VERSION" >&2; exit 1; }
+  # The in-app updater refuses unsigned installers: no key = no release.
+  [ -f "$SIGN_KEY" ] || { echo "✗ update-signing key missing: $SIGN_KEY" >&2; exit 1; }
+  ../app/scripts/build-mac.sh
+else
+  ./build-app.sh >/dev/null
+fi
 echo "✓ $APP"
 
 # ── DMG (drag BHServe.app → Applications) ────────────────────────────────────
@@ -104,6 +119,15 @@ productbuild --distribution "$PKGTMP/distribution.xml" \
 rm -rf "$PKGROOT" "$PKGTMP"
 echo "✓ $PKG ($(du -h "$PKG" | cut -f1))  (branded installer)"
 
+# Signature for the in-app updater (<pkg>.sig, BH family key, BHServe label). Signed and then
+# re-verified with the app's own verifier; upload BOTH files to the release.
+if [ -f "$SIGN_KEY" ]; then
+  (cd .. && cargo run -q -p bhserve --example release_sign -- sign "$SIGN_KEY" "macos/$PKG" </dev/null)
+  echo "✓ $PKG.sig"
+elif [ "$GUI" = "tauri" ]; then
+  echo "✗ cannot sign $PKG" >&2; exit 1
+fi
+
 # Drop the build artifact so it doesn't show up as a second BHServe.app in
 # Spotlight/Launchpad — the .dmg and .pkg already contain it.
 rm -rf "$APP"
@@ -112,5 +136,6 @@ echo
 echo "Distributables in $PWD/$DIST:"
 echo "  • $APP_NAME-$VERSION.dmg   — open, drag BHServe to Applications"
 echo "  • $APP_NAME-$VERSION.pkg   — double-click to install to /Applications"
+[ -f "$PKG.sig" ] && echo "  • $APP_NAME-$VERSION.pkg.sig — upload with the .pkg (the in-app updater checks it)"
 echo "Note: ad-hoc signed (no Developer ID) — on another Mac, right-click → Open"
 echo "      (or System Settings ▸ Privacy & Security ▸ Open Anyway) the first time."

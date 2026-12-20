@@ -131,3 +131,134 @@ pub fn env_write(e: &Engine, site: &str, part: &str, content: &str) -> Result<()
         format!("{}: {err}", file.display())
     })
 }
+
+// ── first-run setup (macOS): Homebrew + "another local server's tools come first in PATH" ──
+
+/// Open Terminal and run the official Homebrew installer (interactive: it handles sudo and the
+/// Command Line Tools in plain view). Clean PATH for this one command: Homebrew's installer takes the
+/// FIRST git/curl in PATH, and XAMPP/MAMP's old copies broke it. The command is a fixed string.
+pub fn open_homebrew_installer() -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Homebrew setup is only needed on macOS.".into());
+    }
+    let cmd = r#"PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash -c "$(/usr/bin/curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)""#;
+    let osa = format!("tell application \"Terminal\"\nactivate\ndo script \"{}\"\nend tell", crate::engine::as_escape(cmd));
+    Command::new("/usr/bin/osascript").args(["-e", &osa]).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+pub struct Shadow {
+    pub tool: String,
+    pub dir: String,
+}
+
+/// Bundled-stack servers whose own old git/curl break other tools. Deliberately NOT an allow-list
+/// of trusted folders: MacPorts, Nix, asdf, mise… are legitimate and must never be told to leave PATH.
+fn is_local_server(path: &str) -> bool {
+    let p = format!("{}/", path.to_lowercase());
+    ["/xampp/", "/mamp/", "/ampps/", "/lampp/", "/bitnami"].iter().any(|m| p.contains(m))
+}
+
+pub fn is_exec(p: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        Path::new(p).is_file()
+    }
+}
+
+/// For git and curl: the FIRST folder in `path` holding an executable copy, reported when that copy
+/// (or what its symlink points to) belongs to another local server stack. Port of ShellPathCheck.swift.
+pub fn path_shadows(path: &str, is_exec: impl Fn(&str) -> bool) -> Vec<Shadow> {
+    let dirs: Vec<&str> = path.split(':').filter(|d| !d.is_empty()).collect();
+    let mut out = Vec::new();
+    for tool in ["git", "curl"] {
+        let Some(first) = dirs.iter().find(|d| is_exec(&format!("{d}/{tool}"))) else { continue };
+        let clean = if first.len() > 1 { first.trim_end_matches('/') } else { first };
+        let target = std::fs::canonicalize(format!("{clean}/{tool}")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        if is_local_server(clean) || is_local_server(&target) {
+            out.push(Shadow { tool: tool.into(), dir: clean.into() });
+        }
+    }
+    out
+}
+
+/// The PATH the user's Terminal really has (a GUI app gets launchd's minimal one): ask the user's
+/// shell as an INTERACTIVE login shell. Bounded: output is read as it arrives and we stop at the end
+/// marker or after 5 s — never wait for EOF, since a background job started by the shell config can
+/// hold the pipe open for ever. None on any trouble = simply no warning.
+pub fn login_shell_path() -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let sh = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
+    let mut child = Command::new(sh)
+        .args(["-l", "-i", "-c", "printf '__BHPATH__%s__END__' \"$PATH\""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // The reader may block past our deadline (pipe held open); it ends when the pipe closes.
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut data: Vec<u8> = Vec::new();
+    let mut result = None;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(chunk) => {
+                data.extend_from_slice(&chunk);
+                if data.len() > 1_048_576 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&data);
+                if let Some(a) = text.find("__BHPATH__") {
+                    if let Some(b) = text[a + 10..].find("__END__") {
+                        result = Some(text[a + 10..a + 10 + b].to_string());
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn xampp_git_ahead_of_usr_bin_is_reported() {
+        let path = "/Applications/XAMPP/xamppfiles/bin:/usr/bin:/bin";
+        let execs = ["/Applications/XAMPP/xamppfiles/bin/git", "/usr/bin/git", "/usr/bin/curl"];
+        let s = path_shadows(path, |p| execs.contains(&p));
+        assert_eq!(s, vec![Shadow { tool: "git".into(), dir: "/Applications/XAMPP/xamppfiles/bin".into() }]);
+    }
+
+    #[test]
+    fn macports_and_homebrew_are_never_reported() {
+        let path = "/opt/local/bin:/opt/homebrew/bin:/usr/bin";
+        let s = path_shadows(path, |p| p.starts_with("/opt/local/bin/") || p.starts_with("/usr/bin/"));
+        assert!(s.is_empty());
+    }
+}
