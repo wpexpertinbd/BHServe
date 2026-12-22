@@ -92,6 +92,42 @@ public static class DbServer
     /// <summary>Start a specific engine on :3306. Refuses if the OTHER engine already holds the port.</summary>
     public static (bool ok, string msg) Start(string engine)
     {
+        var res = StartOnce(engine);
+        // Some machines (Windows on ARM, where the x64 server is emulated) can't set up MariaDB's TLS and
+        // it refuses to start at all. The server listens on 127.0.0.1 only, so go without TLS there.
+        return !res.ok && engine == "mariadb" && TlsBroken() && DisableTls() ? StartOnce(engine) : res;
+    }
+
+    private static bool TlsBroken()
+    {
+        try
+        {
+            var err = new DirectoryInfo(DataDirFor("mariadb")).GetFiles("*.err").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+            if (err is null) return false;
+            using var fs = new FileStream(err.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            fs.Seek(-Math.Min(fs.Length, 2000), SeekOrigin.End);   // the end = this start
+            return new StreamReader(fs).ReadToEnd().Contains("Failed to setup SSL");
+        }
+        catch { return false; }
+    }
+
+    /// <summary>skip-ssl for the server AND its tools (they demand TLS by default) in the my.ini both read
+    /// from this MariaDB version's own folder. False = already there, or not writable.</summary>
+    private static bool DisableTls()
+    {
+        try
+        {
+            var bin = Path.GetDirectoryName(Tools.MysqldExe("mariadb")!)!;
+            var ini = Path.Combine(Path.GetDirectoryName(bin)!, "my.ini");
+            if (File.Exists(ini)) return false;
+            File.WriteAllText(ini, "# BHServe: TLS does not work on this computer; the server is local only.\r\n[client]\r\nskip-ssl\r\n[mysqld]\r\nskip-ssl\r\n");
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static (bool ok, string msg) StartOnce(string engine)
+    {
         // Windows is ending the session — never start a server into a machine that is shutting
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
@@ -130,6 +166,7 @@ public static class DbServer
         for (var i = 0; i < 30; i++)
         {
             if (Running()) return (true, $"{engine} started on :{Port} (root · no password)");
+            if (proc.HasExited) return (false, $"{engine} stopped right after starting (see {DataDirFor(engine)}\\*.err)");
             System.Threading.Thread.Sleep(500);
         }
         return (false, $"{engine} started but port never opened (see {DataDirFor(engine)}\\*.err)");

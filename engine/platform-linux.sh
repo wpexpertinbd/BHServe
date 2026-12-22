@@ -877,7 +877,8 @@ _bh_stop_web(){
   if pgrep -f "$pat" >/dev/null 2>&1; then pkill -KILL -f "$pat" 2>/dev/null || true; sleep 0.5; fi
   rm -f "$BH_HOME"/run/nginx.pid "$BH_HOME"/run/httpd.pid "$BH_HOME"/run/php-*.pid 2>/dev/null || true
 }
-_bh_port_owner(){ sed -n 's/^# bhserve-user-uid=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1; }
+_bh_port_previous(){ [ -r "$BH_PORT_CONF" ] || return 0; sed -n 's/^# previous=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" | head -1; }
+_bh_port_owner(){ [ -r "$BH_PORT_CONF" ] || return 0; sed -n 's/^# bhserve-user-uid=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1; }
 helper_install(){
   [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper install"
   local u="${USER_NAME:-}" uid tmp unit cmds="" was=0
@@ -896,7 +897,7 @@ helper_install(){
   printf '# BHServe — let %s start/stop only these services without a password.\n# Remove with: sudo bhserve helper uninstall\n%s ALL=(root) NOPASSWD: %s\n' "$u" "$u" "$cmds" > "$tmp"
   visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "sudoers validation failed — not installed"; }
   if nginx_running; then was=1; fi
-  local floor; floor="$(sed -n 's/^# previous=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1)"; floor="${floor:-$(_bh_port_floor)}"
+  local floor; floor="$(_bh_port_previous)"; floor="${floor:-$(_bh_port_floor)}"
   printf '# BHServe — lets nginx run as your own user on ports 80/443 (no root, no password).\n# Remove with: sudo bhserve helper uninstall\n# bhserve-user-uid=%s\n# previous=%s\nnet.ipv4.ip_unprivileged_port_start = 80\n' "$uid" "$floor" > "$BH_PORT_CONF"
   chmod 0644 "$BH_PORT_CONF"
   sysctl -q -p "$BH_PORT_CONF" >/dev/null 2>&1 || true
@@ -915,7 +916,7 @@ helper_uninstall(){
   [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper uninstall"
   local owner floor; owner="$(_bh_port_owner)"
   [ -z "$owner" ] || [ "$(_bh_target_uid)" = 0 ] || [ "$owner" = "$(_bh_target_uid)" ] || die "password-less control belongs to another user of this computer"
-  floor="$(sed -n 's/^# previous=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1)"
+  floor="$(_bh_port_previous)"
   _bh_stop_web
   rm -f "$SUDOERS_FILE" "$BH_PORT_CONF" || die "remove failed"
   sysctl -q -w "net.ipv4.ip_unprivileged_port_start=${floor:-1024}" >/dev/null 2>&1 || true

@@ -14,7 +14,10 @@ usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E"
 owner(){ ps -o user= -p "$(cat "$1" 2>/dev/null || echo 0)" | grep -qx "$U"; }
 web(){ ( exec 3<>/dev/tcp/127.0.0.1/80 ) 2>/dev/null; }
 https(){ local out; out="$(curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/")" && grep -qi "$2" <<<"$out"; }
-chrome(){ runuser -u "$U" -- env HOME="$1" timeout 60 google-chrome --headless --no-sandbox --disable-gpu --user-data-dir="$1/chrome-e2e" --dump-dom "https://demo.test/" 2>/dev/null | grep -q "Your website is live now"; }
+# $1 = home folder, $2 = text expected in the page or in Chrome's own log. No pipe: `grep -q` ends early, and
+# with pipefail the program it cuts off would count as a failure.
+chrome(){ local out; out="$(runuser -u "$U" -- env HOME="$1" timeout 60 google-chrome --headless --no-sandbox --disable-gpu --user-data-dir="$1/chrome-e2e" --dump-dom "https://demo.test/" 2>&1)" || true
+  grep -q -- "$2" <<<"$out" || { tail -c 1500 <<<"$out"; return 1; }; }
 
 # a Firefox profile that exists before setup
 FF="$H/.mozilla/firefox/abc.default"; runuser -u "$U" -- mkdir -p "$FF"; runuser -u "$U" -- certutil -N --empty-password -d "sql:$FF"
@@ -39,9 +42,9 @@ t "https on the apache site" https ap.test "website is live"
 t "phpMyAdmin over https" https phpmyadmin.test phpmyadmin
 t "certificate CA in the Firefox profile" bash -c "certutil -L -d sql:$FF | grep -E 'BHServe local CA .*C,,'"
 if command -v google-chrome >/dev/null; then
-  t "Chrome opens the site without a warning" chrome "$H"
+  t "Chrome opens the site without a warning" chrome "$H" "Your website is live now"
   runuser -u "$U" -- mkdir -p "$H/untrusted"
-  t "(control) Chrome without our CA refuses it" not chrome "$H/untrusted"
+  t "(control) Chrome without our CA refuses it" chrome "$H/untrusted" "net_error -202"
 fi
 
 t "(control) the probe sees the web server" web
@@ -81,5 +84,9 @@ t "remove password-less control" adm helper uninstall
 t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
 t "admin start works again without it" adm start all
 t "site served in the old mode too" https demo.test "website is live"
+t "turning it on from the Dashboard (outside setup)" adm helper install
+t "nginx is the user's again" owner "$B/run/nginx.pid"
+t "site served, now as the user" https demo.test "website is live"
+t "turning it on twice is fine" adm helper install
 t "polkit action is valid" bash -c "pkaction --verbose --action-id com.biswashost.bhserve | grep -q auth_admin_keep"   # its exit code is 1 on old polkit even when found
 [ $FAIL = 0 ] && echo "ALL OK"; exit $FAIL

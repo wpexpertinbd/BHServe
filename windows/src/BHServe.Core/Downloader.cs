@@ -219,13 +219,10 @@ public static class Downloader
 
     public static async Task<string> InstallMkcert()
     {
-        // Latest mkcert release asset for windows amd64.
-        var rel = await Http.GetStringAsync("https://api.github.com/repos/FiloSottile/mkcert/releases/latest");
-        using var doc = JsonDocument.Parse(rel);
-        var asset = doc.RootElement.GetProperty("assets").EnumerateArray()
-            .FirstOrDefault(a => (a.GetProperty("name").GetString() ?? "").Contains("windows-amd64"));
-        var url = asset.GetProperty("browser_download_url").GetString()
-                  ?? throw new InvalidOperationException("mkcert windows asset not found");
+        // Latest mkcert release asset for windows amd64; the pin covers GitHub's lookup being unavailable.
+        string url;
+        try { url = await GithubAsset("FiloSottile/mkcert", n => n.Contains("windows-amd64")); }
+        catch { url = "https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-windows-amd64.exe"; }
         var dir = Path.Combine(Paths.Bin, "mkcert");
         var dest = Path.Combine(dir, "mkcert.exe");
         await CurlTo(url, dest);
@@ -233,6 +230,35 @@ public static class Downloader
     }
 
     private static async Task<string> GithubAsset(string repo, Func<string, bool> match)
+    {
+        try { return await GithubAssetApi(repo, match); }
+        catch (HttpRequestException) { return await GithubAssetWeb(repo, match); }
+    }
+
+    /// <summary>The same lookup through github.com's own release pages. The API allows only 60 requests an
+    /// hour per network, so behind a shared address it can be used up before BHServe asks once.</summary>
+    private static async Task<string> GithubAssetWeb(string repo, Func<string, bool> match)
+    {
+        var tags = new List<string>();
+        using (var latest = await Http.GetAsync($"https://github.com/{repo}/releases/latest"))   // redirects to /releases/tag/<tag>
+            if (latest.RequestMessage?.RequestUri?.AbsolutePath is { } path && path.Contains("/releases/tag/"))
+                tags.Add(path[(path.IndexOf("/releases/tag/") + 14)..]);
+        if (tags.Count == 0)   // only pre-releases
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                         await Http.GetStringAsync($"https://github.com/{repo}/releases"), "/releases/tag/([^\"?#&]+)\""))
+                if (!tags.Contains(m.Groups[1].Value)) tags.Add(m.Groups[1].Value);
+        foreach (var tag in tags.Take(5))
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                         await Http.GetStringAsync($"https://github.com/{repo}/releases/expanded_assets/{tag}"),
+                         $"href=\"(/{System.Text.RegularExpressions.Regex.Escape(repo)}/releases/download/[^\"]+)\""))
+            {
+                var href = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value);
+                if (match(Uri.UnescapeDataString(href[(href.LastIndexOf('/') + 1)..]))) return "https://github.com" + href;
+            }
+        throw new InvalidOperationException($"no matching download in {repo} releases");
+    }
+
+    private static async Task<string> GithubAssetApi(string repo, Func<string, bool> match)
     {
         // /releases/latest 404s when every release is marked pre-release (e.g. nono303/memcached),
         // so fall back to the full releases list and scan newest-first.

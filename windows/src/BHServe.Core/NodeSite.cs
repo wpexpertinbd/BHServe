@@ -208,15 +208,15 @@ public static class NodeSite
         var cert = Path.Combine(Paths.Certs, $"{domain}.pem");
         var key  = Path.Combine(Paths.Certs, $"{domain}-key.pem");
         if (File.Exists(cert) && File.Exists(key))
-            listen += $"\n    listen 127.0.0.1:{appCfg.HttpsPort} ssl;\n    ssl_certificate {NginxConfig.Fwd(cert)};\n    ssl_certificate_key {NginxConfig.Fwd(key)};";
+            listen += $"\n    listen 127.0.0.1:{appCfg.HttpsPort} ssl;\n    ssl_certificate {NginxConfig.Q(cert)};\n    ssl_certificate_key {NginxConfig.Q(key)};";
 
         var body = $$"""
         # BHServe site: {{cfg.Name}}  ({{domain}})  php=- server=node
         server {
         {{listen}}
             server_name {{string.Join(" ", new[] { domain }.Concat(aliases ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))}};
-            access_log {{home}}/logs/{{cfg.Name}}-access.log;
-            error_log  {{home}}/logs/{{cfg.Name}}-error.log;
+            access_log "{{home}}/logs/{{cfg.Name}}-access.log";
+            error_log  "{{home}}/logs/{{cfg.Name}}-error.log";
         {{apiBlock}}
             location / {
                 proxy_pass http://127.0.0.1:{{cfg.Frontend.Port}};
