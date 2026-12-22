@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { MANAGEABLE, ROLES, serviceState, shortVersion, type Service } from "../types";
 import { Confirm, Dot, Modal, MenuPanel } from "../ui";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../icons";
 
 export default function Services() {
@@ -22,6 +23,82 @@ export default function Services() {
           </section>
         );
       })}
+      <section>
+        <h3 className="group-title">Web tools</h3>
+        <div className="card list">
+          {WEB_TOOLS.map((t) => <ToolRow key={t.name} tool={t} />)}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+const WEB_TOOLS = [
+  { name: "phpmyadmin", verb: "pma", title: "phpMyAdmin", sub: "MySQL and MariaDB in the browser" },
+  { name: "adminer", verb: "adminer", title: "Adminer", sub: "All databases in the browser" },
+];
+
+/** A tool is a site of its own: change it, then let nginx load the new address (macOS: that may ask
+ *  for the password; Windows and Linux engines reload nginx themselves). */
+function useToolRun() {
+  const s = useStore();
+  return async (run: () => Promise<boolean>) => {
+    if (!(await run())) return;
+    const snap = await s.reload();
+    if (s.info?.os === "macos" && snap?.services.some((x) => x.key === "nginx" && x.running)) await s.control("restart", "nginx", snap);
+  };
+}
+
+/** phpMyAdmin / Adminer: install, open and uninstall at any time, not only in the first setup. */
+function ToolRow({ tool }: { tool: (typeof WEB_TOOLS)[number] }) {
+  const s = useStore();
+  const toolRun = useToolRun();
+  const [menu, setMenu] = useState(false);
+  const [askUninstall, setAskUninstall] = useState(false);
+  const svcs = s.snap?.services ?? [];
+  const site = s.snap?.sites.find((x) => x.name === tool.name);
+  const up = !!site && site.enabled !== false && svcs.some((x) => x.key === "nginx" && x.running);
+  const needs = [
+    svcs.some((x) => x.key === "nginx" && x.installed) ? "" : "nginx",
+    svcs.some((x) => x.role === "php" && x.installed) ? "" : "PHP",
+  ].filter(Boolean).join(" and ");
+  const install = () => toolRun(() => s.runCapturing([tool.verb, "install"], `installing ${tool.title}…`, `Install ${tool.title}`));
+  const update = () => toolRun(() => s.runCapturing([tool.verb, "update"], `updating ${tool.title}…`, `Update ${tool.title}`));
+
+  return (
+    <div className="row">
+      <Dot on={up} idle={!!site} />
+      <div className="row-main">
+        <div>{tool.title}</div>
+        <div className="muted small">
+          {site ? `${up ? "Ready" : "Stopped"} · ${site.domain}` : needs ? `Not installed · install ${needs} first` : `Not installed · ${tool.sub}`}
+        </div>
+      </div>
+      {!site ? (
+        <button className="btn small" disabled={s.busy || !!needs} onClick={() => void install()}>Install</button>
+      ) : (
+        <>
+          <button className="btn small" disabled={!up} onClick={() => void openUrl(`${site.secure ? "https" : "http"}://${site.domain}`).catch(() => undefined)}>Open</button>
+          <div className="menu-wrap">
+            <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
+            {menu && (
+              <MenuPanel onMouseLeave={() => setMenu(false)}>
+                <button onClick={() => { setMenu(false); void update(); }}>Update / reinstall</button>
+                <button className="danger" onClick={() => { setMenu(false); setAskUninstall(true); }}>Uninstall</button>
+              </MenuPanel>
+            )}
+          </div>
+        </>
+      )}
+      {askUninstall && (
+        <Confirm
+          title={`Uninstall ${tool.title}?`}
+          body="Only the tool is removed. Your databases stay."
+          action={`Uninstall ${tool.title}`}
+          onNo={() => setAskUninstall(false)}
+          onYes={() => void toolRun(() => s.runUser([tool.verb, "uninstall"], `uninstalling ${tool.title}…`))}
+        />
+      )}
     </div>
   );
 }
@@ -34,6 +111,13 @@ function Row({ svc }: { svc: Service }) {
   const manageable = MANAGEABLE.includes(svc.role) && svc.installed;
   const auto = !!svc.enabled;
   const state = serviceState(svc);
+  const toolRun = useToolRun();
+  const setUpMail = () => toolRun(() => s.runUser(["mailpit", "setup"], "setting up Mailpit…"));
+  const noMailSite = svc.key === "mailpit" && !s.snap?.sites.some((x) => x.name === "mailpit");
+  const install = async () => {
+    const done = await s.runCapturing(["install", svc.key], `installing ${svc.key}…`, `Install ${svc.key}`);
+    if (done && svc.key === "mailpit") await setUpMail(); // its web address, as in the first setup
+  };
 
   return (
     <div className="row">
@@ -55,7 +139,7 @@ function Row({ svc }: { svc: Service }) {
       )}
       {!svc.installed ? (
         <button className="btn small" disabled={s.busy}
-          onClick={() => s.runCapturing(["install", svc.key], `installing ${svc.key}…`, `Install ${svc.key}`)}>
+          onClick={() => void install()}>
           Install
         </button>
       ) : manageable ? (
@@ -71,6 +155,7 @@ function Row({ svc }: { svc: Service }) {
           {menu && (
             <MenuPanel onMouseLeave={() => setMenu(false)}>
               <button onClick={() => { setMenu(false); s.runUser(["update", svc.key], `updating ${svc.key}…`); }}>Update to latest</button>
+              {noMailSite && <button onClick={() => { setMenu(false); void setUpMail(); }}>Set up its web address</button>}
               {svc.role === "php" && <button onClick={() => { setMenu(false); setIni(true); }}>Edit php.ini</button>}
               <button className="danger" onClick={() => { setMenu(false); setAskUninstall(true); }}>Uninstall</button>
             </MenuPanel>

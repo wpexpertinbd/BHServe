@@ -1745,6 +1745,8 @@ site_subdomain(){
   return $rc
 }
 
+_rm_app_dir(){ _bh_own_home; _bh_as_owner rm -rf "${BH_HOME:?}/apps/${1:?}"; }
+
 # site rm: also drop the OLS vhost + resync when the removed site was OLS-backed.
 eval "$(declare -f site_rm | sed '1s/^site_rm/_bh_shared_site_rm/')"
 site_rm(){

@@ -218,8 +218,8 @@ try
                 default: Usage(); return 1;
             }
             break;
-        case "adminer": engine.Adminer(); break;
-        case "pma" or "phpmyadmin": engine.PhpMyAdmin(); break;
+        case "adminer": engine.ToolCommand("adminer", Arg(rest, 0)); break;
+        case "pma" or "phpmyadmin": engine.ToolCommand("phpmyadmin", Arg(rest, 0)); break;
         case "mailpit": engine.Mailpit(); break;
         case "tunnel":  engine.Tunnel(Arg(rest, 0), rest.Skip(1).ToArray()); break;
 
@@ -272,7 +272,8 @@ static void Usage() => Console.WriteLine("""
       bhserve db {list|create|drop} [name]
       bhserve node {list|install|use|uninstall} [version]
       bhserve php {ioncube <ver>|status|ini path|reload <ver>}
-      bhserve pma | adminer | mailpit            (DB UIs + mail catcher)
+      bhserve pma | adminer [install|update|uninstall]  (DB UIs)
+      bhserve mailpit                            (mail catcher)
       bhserve tunnel {install|start|stop|url|list} [site]
       bhserve logs [--list | <file> [lines]]
       bhserve config {show | set <key> <value>}

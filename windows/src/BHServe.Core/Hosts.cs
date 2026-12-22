@@ -31,14 +31,17 @@ public static class Hosts
         catch { return false; }
     }
 
+    /// <summary>Our tagged line for exactly this name (adminer.test must not match myadminer.test).</summary>
+    private static bool IsOurLine(string l, string domain) =>
+        l.Contains(Tag) && l.Split('#')[0].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(domain);
+
     public static bool Has(string domain)
     {
         try
         {
             return File.Exists(Paths.HostsFile) &&
                    File.ReadLines(Paths.HostsFile)
-                       .Any(l => l.Contains(Tag) && l.Split('#')[0].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-                                                     .Contains(domain));
+                       .Any(l => IsOurLine(l, domain));
         }
         catch { return false; }
     }
@@ -66,7 +69,7 @@ public static class Hosts
         try
         {
             var kept = File.ReadAllLines(Paths.HostsFile)
-                           .Where(l => !(l.Contains(Tag) && l.Contains(domain)));
+                           .Where(l => !IsOurLine(l, domain));
             File.WriteAllLines(Paths.HostsFile, kept);
             return true;
         }

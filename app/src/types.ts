@@ -86,6 +86,9 @@ export function shortVersion(v: string): string {
   for (const p of ["nginx version: ", "Server version: ", "mariadb from ", "mysql from "]) {
     if (v.startsWith(p)) v = v.slice(p.length);
   }
+  // "mariadbd Ver 11.8.6-MariaDB-5ubuntu0.1 from U…", "nginx/1.31.11", "postgres (PostgreSQL) 17.2" → the number.
+  const n = v.match(/(?:Distrib )(\d+(?:\.\d+)+)/) ?? v.match(/(\d+(?:\.\d+)+)/);
+  if (n) return n[1];
   const i = v.search(/[(,]/);
   if (i >= 0) v = v.slice(0, i);
   return v.trim();

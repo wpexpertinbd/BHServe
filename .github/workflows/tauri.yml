@@ -132,6 +132,18 @@ jobs:
             $p.WaitForExit(); "$($o.Result) $($e.Result)"; if ($p.ExitCode -ne 0) { throw "start $k failed" }
           }
           foreach ($port in 80, 3306, 8080, 6379, 11211, 8025, 5432) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port" } }
+          # the web tools: install, update, uninstall — and only their own files and address go
+          $h = "C:\Windows\System32\drivers\etc\hosts"; Add-Content $h "127.0.0.1 myadminer.test # BHServe"
+          foreach ($t in @("pma", "phpmyadmin"), @("adminer", "adminer")) {
+            foreach ($v in "install", "update") {
+              & $cli $t[0] $v; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) $v" }
+              $code = curl.exe -skL -o NUL -w "%{http_code}" "https://$($t[1]).test/"; if ($code -ne "200") { throw "$($t[1]) after ${v}: $code" }
+            }
+            & $cli $t[0] uninstall; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) uninstall" }
+            if (Test-Path "$env:USERPROFILE\BHServe\www\$($t[1])") { throw "$($t[1]) files left" }
+            if (Select-String $h -Pattern " $($t[1])\.test" -Quiet) { throw "$($t[1]) address left" }
+          }
+          if (-not (Select-String $h -Pattern "myadminer" -Quiet)) { throw "another site's address was removed" }
           & $cli stop all
       - name: checksums
         shell: pwsh

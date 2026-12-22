@@ -69,6 +69,7 @@ export default function Dashboard({ go }: { go(page: string): void }) {
   });
   const [page, setPage] = useState(0);
   const pages = Math.max(1, Math.ceil(sites.length / size));
+  const siteCount = `${sites.length} site${sites.length === 1 ? "" : "s"}`;
   useEffect(() => { if (page > pages - 1) setPage(pages - 1); }, [page, pages]);
   const shown = sites.slice(page * size, page * size + size);
   const pickSize = (n: number) => { setSize(n); setPage(0); localStorage.setItem(SIZE_KEY, String(n)); };
@@ -77,7 +78,7 @@ export default function Dashboard({ go }: { go(page: string): void }) {
     <div className="stack">
       <div className="cards">
         <Card icon="globe" tint="blue" title="Web Server" on={!!web?.running} idle={!!web?.installed} value={web?.running ? "nginx" : web?.installed ? "Stopped" : "Not installed"}
-          sub={web?.running ? `${shortVersion(web.version)} · ${sites.length} sites` : `${sites.length} sites`} />
+          sub={web?.running ? `${shortVersion(web.version)} · ${siteCount}` : siteCount} />
         <Card icon="code" tint="violet" title="PHP" on={phpRunning.length > 0} idle={php.some((x) => x.installed)}
           value={phpRunning.length ? phpRunning.join(", ") : php.some((x) => x.installed) ? "Stopped" : "Not installed"}
           sub={`${php.filter((x) => x.installed).length} installed`} />
@@ -160,11 +161,11 @@ export default function Dashboard({ go }: { go(page: string): void }) {
         </div>
         <div className="tools">
           {tools.map((t) => (
-            <button key={t.name} className="card tool" disabled={!t.site}
-              title={t.site ? `Open ${t.site.domain}` : `${t.title} is not set up — turn it on in Settings`}
-              onClick={() => t.site && openUrl(url(t.site)).catch(() => undefined)}>
+            <button key={t.name} className={`card tool ${t.site ? "" : "unset"}`}
+              title={t.site ? `Open ${t.site.domain}` : `Set up ${t.title} on the Services page`}
+              onClick={() => (t.site ? void openUrl(url(t.site)).catch(() => undefined) : go("services"))}>
               <span className={`tile ${t.tint}`}><Icon name={t.icon} size={18} /></span>
-              <span className="tool-text"><span className="tool-name">{t.title}</span><span className="muted small">{t.site ? t.sub : "Not set up"}</span></span>
+              <span className="tool-text"><span className="tool-name">{t.title}</span><span className="muted small">{t.site ? t.sub : "Not set up · Install"}</span></span>
             </button>
           ))}
           <button className="card tool" onClick={() => void openFolder(snap.config.sites_root, s.setError)} title={snap.config.sites_root}>

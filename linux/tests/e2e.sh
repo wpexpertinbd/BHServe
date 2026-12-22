@@ -81,6 +81,16 @@ rm -f "$B/logs/setup.log"; ln -s /etc/bhserve-canary "$B/logs/setup.log"; chown 
 t "setup can run again" adm bootstrap --web nginx --php auto --db mariadb --tools phpmyadmin
 t "root did not write through the user's link" test ! -e /etc/bhserve-canary
 t "nginx is the default now" grep -q '"default_web": *"nginx"' "$B/config/bhserve.json"
+t "Adminer can be added later" adm adminer install
+t "Adminer over https" https adminer.test adminer
+t "Adminer updates" adm adminer update
+t "Adminer uninstalls" adm adminer uninstall
+t "its files and address are gone" bash -c "[ ! -e '$B/apps/adminer' ] && [ ! -e '$B/nginx/sites/adminer.conf' ]"
+t "phpMyAdmin updates" adm pma update
+t "phpMyAdmin still opens" https phpmyadmin.test phpmyadmin
+t "phpMyAdmin uninstalls" adm pma uninstall
+t "a tool name the user's own site has is refused" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; mkdir -p $B/apps && sed 's#demo#adminer#g' $B/nginx/sites/demo.conf > $B/nginx/sites/adminer.conf; ! adm adminer uninstall && [ -f $B/nginx/sites/adminer.conf ]"
+rm -f "$B/nginx/sites/adminer.conf"
 t "remove password-less control" adm helper uninstall
 t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
 t "admin start works again without it" adm start all

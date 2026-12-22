@@ -21,7 +21,7 @@
 }
 .tool:hover:not(:disabled) { border-color: color-mix(in srgb, var(--brand) 40%, transparent); box-shadow: var(--shadow-lg); }
 .tool:active:not(:disabled) { transform: scale(0.98); }
-.tool:disabled { opacity: 0.55; cursor: default; }
+.tool.unset .tile { opacity: 0.55; }
 .tool-text { display: flex; flex-direction: column; min-width: 0; }
 .tool-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-name { font-weight: 600; }

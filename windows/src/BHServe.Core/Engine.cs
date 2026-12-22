@@ -1816,6 +1816,77 @@ public sealed class Engine
         SiteAdd("adminer", root: root, type: "others");
     }
 
+    /// <summary>pma / adminer: install (HTTPS when mkcert is there) or uninstall.</summary>
+    public void ToolCommand(string tool, string? verb)
+    {
+        if (verb is null or "" or "install" or "update")
+        {
+            if (verb == "update") ToolRefresh(tool);
+            if (Tools.MkcertExe() is not null) ToolSet(tool, true);
+            else if (tool == "adminer") Adminer(); else PhpMyAdmin();
+        }
+        else if (verb is "uninstall" or "rm") ToolUninstall(tool);
+        else throw new BhException($"usage: bhserve {tool} [install|update|uninstall]");
+    }
+
+    private void RequireOurTool(string tool, string ours)
+    {
+        if (SiteConfPath(tool) is { } conf && !string.Equals(Path.GetFullPath(ParseVhost(conf).root), ours, StringComparison.OrdinalIgnoreCase))
+            throw new BhException($"the site '{tool}' is your own — change it under Sites");
+    }
+
+    /// <summary>"Update / reinstall": always a fresh copy of the newest version. The copy in use is replaced
+    /// only after the download worked.</summary>
+    private void ToolRefresh(string tool)
+    {
+        NeedInit();
+        var root = Path.GetFullPath(Path.Combine(Config.Load().SitesRoot, tool));
+        RequireOurTool(tool, root);
+        Hdr($"Downloading {tool} (latest)");
+        if (tool == "phpmyadmin")
+        {
+            if (Directory.Exists(root) && !File.Exists(Path.Combine(root, "config.sample.inc.php")) && Directory.EnumerateFileSystemEntries(root).Any())
+                throw new BhException($"{root} is not BHServe's phpMyAdmin — nothing was changed");
+            Downloader.InstallPhpMyAdmin(root).GetAwaiter().GetResult();
+        }
+        else
+        {
+            Directory.CreateDirectory(root);
+            var index = Path.Combine(root, "index.php");
+            var fresh = Path.Combine(root, "index.php.new");
+            try
+            {
+                Downloader.InstallAdminer(fresh).GetAwaiter().GetResult();
+                if (!File.ReadAllText(fresh).Contains("adminer.org")) throw new BhException("the Adminer download is not valid — nothing was changed");
+                File.Move(fresh, index, true);
+            }
+            finally { try { File.Delete(fresh); } catch { } }
+        }
+        Ok($"{tool} is up to date");
+    }
+
+    /// <summary>Remove phpMyAdmin / Adminer: the site plus the files we downloaded. Databases are never
+    /// touched, and the folder is deleted only when it holds our download, not a project of the user's.</summary>
+    private void ToolUninstall(string tool)
+    {
+        NeedInit();
+        var ours = Path.GetFullPath(Path.Combine(Config.Load().SitesRoot, tool));
+        RequireOurTool(tool, ours);
+        ToolSet(tool, false);
+        var index = Path.Combine(ours, "index.php");
+        if (tool == "phpmyadmin")
+        {
+            if (Directory.Exists(ours) && File.Exists(Path.Combine(ours, "config.sample.inc.php")) && SafeToDelete(ours)) Directory.Delete(ours, true);
+        }
+        else if (File.Exists(index) && File.ReadAllText(index).Contains("adminer.org"))
+        {
+            File.Delete(index);
+            if (!Directory.EnumerateFileSystemEntries(ours).Any()) Directory.Delete(ours);
+        }
+        if (Directory.Exists(ours)) Warn($"left your other files in {ours}");
+        Ok($"{tool} uninstalled (your databases are untouched)");
+    }
+
     /// <summary>Install + run Mailpit and front its web UI at mailpit.&lt;tld&gt;.</summary>
     public void Mailpit()
     {

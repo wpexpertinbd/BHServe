@@ -2752,12 +2752,28 @@ db_socket(){
 }
 pma_socket(){ db_socket; }   # back-compat alias
 
+# Remove phpMyAdmin / Adminer: the site plus our own copy under apps/. Databases are never touched,
+# and a site of the user's that merely has the same name is refused.
+_rm_app_dir(){ rm -rf "${BH_HOME:?}/apps/${1:?}"; }   # Linux: as the user, not as root
+web_tool_uninstall(){
+  local name="$1" title="$2" dir="$BH_HOME/apps/$1" conf root
+  if conf="$(site_conf_path "$name")"; then
+    root="$(vhost_root_read "$conf")"
+    [ "$root" = "$dir" ] || die "the site '$name' is your own ($root) — remove it under Sites"
+    site_rm "$name" >/dev/null || die "couldn't remove $title's site"
+  fi
+  _rm_app_dir "$name" && [ ! -e "$dir" ] || die "couldn't delete $dir"
+  ok "$title uninstalled (your databases are untouched)"
+}
+
 cmd_pma(){
   need_init
   local sub="${1:-install}"; shift || true
   case "$sub" in
     install) pma_install ;;
-    *) die "usage: bhserve pma install" ;;
+    update) pma_update ;;
+    uninstall|rm) web_tool_uninstall phpmyadmin phpMyAdmin ;;
+    *) die "usage: bhserve pma {install|update|uninstall}" ;;
   esac
 }
 
@@ -2901,13 +2917,34 @@ pma_heal_config(){
   fi
 }
 
+# Download one phpMyAdmin version and put it in place. The copy in use is only replaced once the new one
+# is complete, and its config (cookie secret, login) moves along.
+pma_fetch(){
+  local ver="$1" apps="$BH_HOME/apps" dir="$BH_HOME/apps/phpmyadmin" new="$BH_HOME/apps/phpMyAdmin-$1-all-languages" old="$BH_HOME/apps/phpmyadmin.old"
+  curl -fsSL "https://files.phpmyadmin.net/phpMyAdmin/$ver/phpMyAdmin-$ver-all-languages.zip" -o "$apps/pma.zip" || die "download failed"
+  ( cd "$apps" && rm -rf "$new" && unzip -oq pma.zip ) && [ -f "$new/index.php" ] || { rm -rf "$new" "$apps/pma.zip"; die "extract failed"; }
+  rm -f "$apps/pma.zip"
+  if [ -f "$dir/config.inc.php" ]; then cp -p "$dir/config.inc.php" "$new/" || die "couldn't keep phpMyAdmin's config"; fi
+  rm -rf "$old"
+  if [ -e "$dir" ]; then mv "$dir" "$old" || die "couldn't replace $dir"; fi
+  if ! mv "$new" "$dir"; then [ ! -e "$old" ] || mv "$old" "$dir"; die "couldn't replace $dir"; fi
+  rm -rf "$old"
+}
+# "Update / reinstall": always a fresh copy of the newest version.
+pma_update(){
+  local ver; ver="$(curl -fsSL -m 20 https://www.phpmyadmin.net/home_page/version.json 2>/dev/null | sed -n 's/.*"version": *"\([0-9][0-9.]*\)".*/\1/p' | head -1)" || true
+  mkdir -p "$BH_HOME/apps"
+  hdr "Downloading phpMyAdmin ${ver:=$PMA_VER}"
+  pma_fetch "$ver"
+  pma_install
+}
+
 pma_install(){
   local apps="$BH_HOME/apps" dir="$BH_HOME/apps/phpmyadmin"
   mkdir -p "$apps"
   if [ ! -f "$dir/index.php" ]; then
     hdr "Downloading phpMyAdmin $PMA_VER"
-    curl -fsSL "https://files.phpmyadmin.net/phpMyAdmin/$PMA_VER/phpMyAdmin-$PMA_VER-all-languages.zip" -o "$apps/pma.zip" || die "download failed"
-    ( cd "$apps" && unzip -oq pma.zip && rm -rf phpmyadmin && mv "phpMyAdmin-$PMA_VER-all-languages" phpmyadmin && rm -f pma.zip ) || die "extract failed"
+    pma_fetch "$PMA_VER"
     ok "phpMyAdmin in $dir"
   else
     ok "phpMyAdmin already present ($dir)"
@@ -2927,7 +2964,15 @@ pma_install(){
 }
 
 # ── Adminer (single-file DB admin) ───────────────────────────────────────────
-cmd_adminer(){ need_init; case "${1:-install}" in install) adminer_install ;; *) die "usage: bhserve adminer install" ;; esac; }
+cmd_adminer(){ need_init; case "${1:-install}" in install) adminer_install ;; update) adminer_update ;; uninstall|rm) web_tool_uninstall adminer Adminer ;; *) die "usage: bhserve adminer {install|update|uninstall}" ;; esac; }
+adminer_update(){
+  local dir="$BH_HOME/apps/adminer"; mkdir -p "$dir"
+  hdr "Downloading Adminer"
+  curl -fsSL "https://www.adminer.org/latest.php" -o "$dir/index.php.new" && grep -q 'adminer.org' "$dir/index.php.new" \
+    || { rm -f "$dir/index.php.new"; die "download failed"; }
+  mv -f "$dir/index.php.new" "$dir/index.php"
+  adminer_install
+}
 adminer_install(){
   local dir="$BH_HOME/apps/adminer"; mkdir -p "$dir"
   if [ ! -f "$dir/index.php" ]; then
@@ -3239,8 +3284,8 @@ BHServe — usage:
   bhserve pysite {list|start|stop|restart|status|rm|pip} <name>   (managed Python web app: Flask/Django/FastAPI/…)
   bhserve php {ioncube [version|all]|status|ini {path|reload} <ver>}   (ionCube + status + edit php.ini)
   bhserve site server <name> <nginx|apache>                   (switch a site's web server)
-  bhserve pma install                                          (phpMyAdmin at phpmyadmin.test, 2GB uploads)
-  bhserve adminer install                                      (Adminer at adminer.test)
+  bhserve pma install|update|uninstall                         (phpMyAdmin at phpmyadmin.test, 2GB uploads)
+  bhserve adminer install|update|uninstall                     (Adminer at adminer.test)
   bhserve mailpit setup                                        (Mailpit catcher at mailpit.test; routes PHP mail())
   bhserve secure <domain>        trusted HTTPS via mkcert
   bhserve dns                    set up *.test (dnsmasq + resolver)
