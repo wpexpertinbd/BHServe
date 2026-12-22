@@ -138,8 +138,10 @@ svc_installed(){
 NGINX_BIN(){ _bh_drop_bin nginx; }
 # Root + password-less mode: hand out the wrapper that runs the program as the desktop user (as-user.sh).
 # If the wrapper is missing, fail closed: the path does not exist, so nothing is started as root.
+# Exported here, not in the function: callers run it in $( ), where an export would be lost.
+if [ "$(id -u)" = 0 ]; then export BH_DROP_USER="${USER_NAME:-}"; fi
 _bh_drop_bin(){
-  if [ -x "/usr/sbin/$1" ] && _bh_must_drop; then export BH_DROP_USER="$USER_NAME"; echo "$_bh_engine_dir/$1-as-user"
+  if [ -x "/usr/sbin/$1" ] && _bh_must_drop; then echo "$_bh_engine_dir/$1-as-user"
   else echo "/usr/sbin/$1"; fi
 }
 # fnm installs to /usr/local/bin (not on the merged-/usr path) — the engine's $BREW_PREFIX/bin
@@ -898,8 +900,9 @@ helper_install(){
   chmod 0644 "$BH_PORT_CONF"
   sysctl -q -p "$BH_PORT_CONF" >/dev/null 2>&1 || true
   # Checked before anything is stopped, so a refusal leaves the running sites alone.
-  _bh_rootless || { rm -f "$BH_PORT_CONF" "$tmp"; die "this system refused the port setting — password-less control is not available here"; }
-  install -m 0440 -o root -g root "$tmp" "$SUDOERS_FILE" || { rm -f "$tmp" "$BH_PORT_CONF"; die "couldn't write the sudo rule"; }
+  _undo(){ rm -f "$BH_PORT_CONF" "$tmp"; sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$floor" >/dev/null 2>&1 || true; }
+  _bh_rootless || { _undo; die "this system refused the port setting — password-less control is not available here"; }
+  install -m 0440 -o root -g root "$tmp" "$SUDOERS_FILE" || { _undo; die "couldn't write the sudo rule"; }
   rm -f "$tmp"
   _bh_stop_web
   _bh_own_home
@@ -1019,18 +1022,20 @@ cmd_bootstrap(){
   if [ "$php" = auto ]; then php="$(_bh_php_auto)"; fi
   _do_web(){ if [ "$web" = apache ]; then cmd_install nginx httpd && enable_svc httpd && cmd_config set default_web apache; else cmd_install nginx && cmd_config set default_web nginx; fi; }
   _do_php(){ cmd_install "$php" && enable_svc "$php" && cmd_config set default_php "$php"; }
+  _do_db(){ cmd_install "$db" && enable_svc "$db"; }   # MySQL is not started by "start all" unless enabled
   _do_https(){ cmd_install mkcert && _bh_ca_trust; }
   _do_start(){
     start_all
     # Only "does it accept connections": the default server drops requests for unknown names on purpose.
     nginx_running && ( exec 3<>"/dev/tcp/127.0.0.1/$(jget http_port 80)" ) 2>/dev/null || { echo "the web server is not answering"; return 1; }
+    [ "$web" != apache ] || apache_running || { echo "Apache is not running"; return 1; }
     fpm_running "$php" || { echo "$php is not running"; return 1; }
     [ "$db" = none ] || brew_svc_running "$db" || { echo "$db is not running"; return 1; }
   }
   _do_boot(){ cmd_loginitem enable && cmd_config set autostart true && loginitem_enabled; }
   _step web _do_web
   _step php _do_php
-  if [ "$db" != none ]; then _step db cmd_install "$db"; fi
+  if [ "$db" != none ]; then _step db _do_db; fi
   _step https _do_https
   _step nopassword helper_install
   _step start _do_start

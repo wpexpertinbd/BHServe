@@ -115,12 +115,12 @@ export default function Setup({ onDone }: { onDone(): void }) {
         return (await install(key)) && (await s.runUser(["enable", key], "saving…")) && (await s.runUser(["config", "set", "default_web", "apache"], "saving…"));
       },
       php: async () => (await install(php)) && (await s.runUser(["enable", php], "saving…")) && (await s.runUser(["config", "set", "default_php", php], "saving…")),
-      db: () => install(db),
+      db: async () => (await install(db)) && (await s.runUser(["enable", db], "saving…")),
       https: async () => (await install("mkcert")) && (!mac || (await install("dnsmasq"))),
       nopassword: async () => !!s.snap?.helper || adminHelper(),
       start: async () => { const snap = await s.reload(); await s.control("start", "all", snap);
         const now = await s.reload();
-        return up(now, "nginx") && up(now, php) && (db === "none" || up(now, db));
+        return up(now, "nginx") && (web !== "apache" || up(now, "httpd") || up(now, "apache")) && up(now, php) && (db === "none" || up(now, db));
       },
       phpmyadmin: () => toolSite("phpmyadmin", ["pma", "install"]),
       adminer: () => toolSite("adminer", ["adminer", "install"]),

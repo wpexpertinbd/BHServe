@@ -64,6 +64,8 @@ t "nginx after boot is the user's" owner "$B/run/nginx.pid"
 t "user can stop what boot started" usr stop all
 t "really stopped" not web
 
+# must be able to fail: a changed site is served only if root's reload really reached nginx
+t "root's config test runs through the wrapper" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; out=\$(adm site add rl --type php --server nginx 2>&1); echo \"\$out\"; ! grep -qi 'invalid\|no desktop user\|not running' <<<\"\$out\" && grep -q 'nginx reloaded' <<<\"\$out\""
 t "wrapper refuses without a user" not env -u BH_DROP_USER /usr/lib/bhserve/engine/nginx-as-user -v
 t "apache was remembered as the default" grep -q '"default_web": *"apache"' "$B/config/bhserve.json"
 t "asking for MySQL keeps MariaDB" adm bootstrap --web apache --php auto --db mysql --tools phpmyadmin
