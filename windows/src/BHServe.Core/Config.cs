@@ -13,7 +13,7 @@ public sealed class Config
     [JsonPropertyName("tld")]          public string Tld { get; set; } = "test";
     [JsonPropertyName("http_port")]    public int HttpPort { get; set; } = 80;
     [JsonPropertyName("https_port")]   public int HttpsPort { get; set; } = 443;
-    [JsonPropertyName("default_php")]  public string DefaultPhp { get; set; } = "8.4";
+    [JsonPropertyName("default_php")]  public string DefaultPhp { get; set; } = "8.5";
     [JsonPropertyName("default_web")]  public string DefaultWeb { get; set; } = "nginx";
     [JsonPropertyName("sites_root")]   public string SitesRoot { get; set; } =
         System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "BHServe", "www");

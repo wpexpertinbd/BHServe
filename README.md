@@ -185,7 +185,7 @@ the core set for you) and make sure each shows **running / active**, or just cli
 | Service | Why | Needed for |
 |---------|-----|-----------|
 | **nginx** | the web server | every site |
-| **PHP** (≥ one version, e.g. 8.4) | runs your PHP code | every PHP/WordPress site |
+| **PHP** (≥ one version, e.g. 8.5) | runs your PHP code | every PHP/WordPress site |
 | **MariaDB / MySQL** | the database | WordPress + any DB-backed site *(skip for static "Others")* |
 | **DNS** (dnsmasq) | makes `*.test` resolve | every site *(macOS — Windows handles this via the hosts file automatically)* |
 | **mkcert** *(optional)* | trusted local HTTPS | only if you want `https://` |

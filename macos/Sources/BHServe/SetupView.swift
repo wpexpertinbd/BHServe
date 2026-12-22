@@ -40,7 +40,7 @@ struct SetupView: View {
                           done: state.coreInstalled,
                           detail: state.coreInstalled
                             ? "nginx, PHP, MariaDB, mkcert and dnsmasq are installed."
-                            : "Install the core stack: nginx, PHP 8.4, MariaDB, mkcert, dnsmasq, Mailpit.") {
+                            : "Install the core stack: nginx, PHP 8.5, MariaDB, mkcert, dnsmasq, Mailpit.") {
                     if state.brewInstalled && !state.coreInstalled {
                         Button {
                             Task { await state.installCoreServices() }

@@ -97,7 +97,7 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
   const snap = s.snap;
   const tld = snap?.config.tld ?? "test";
   const choices = phpChoices(snap);
-  const defPhp = snap?.config.default_php?.startsWith("php") ? snap.config.default_php : choices[0] ?? "php@8.4";
+  const defPhp = snap?.config.default_php?.startsWith("php") ? snap.config.default_php : choices[0] ?? "php@8.5";
 
   const [name, setName] = useState("");
   const [type, setType] = useState("php");

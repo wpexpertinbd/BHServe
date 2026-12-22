@@ -39,7 +39,7 @@ export default function Setup({ onDone }: { onDone(): void }) {
   const brew = s.snap?.brew !== false;
 
   const phps = (s.snap?.services ?? []).filter((x) => x.role === "php" && x.key.startsWith("php@")).map((x) => x.key);
-  const raw = s.snap?.config.default_php ?? "8.4";
+  const raw = s.snap?.config.default_php ?? "8.5";
   const defPhp = raw.startsWith("php@") ? raw : `php@${raw}`;
   const [php, setPhp] = useState(linux ? "auto" : defPhp);
   const [web, setWeb] = useState(s.snap?.config.default_web === "apache" ? "apache" : "nginx");

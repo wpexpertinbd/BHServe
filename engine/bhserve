@@ -118,7 +118,7 @@ probe_version(){
 php_key(){
   local v="${1:-}"
   case "$v" in
-    ""|default) v="$(jget default_php 8.4)" ;;
+    ""|default) v="$(jget default_php 8.5)" ;;
   esac
   case "$v" in
     php) echo php ;;
@@ -145,7 +145,7 @@ php_fpm_bin(){
 php_bare_dup(){
   svc_exists php && svc_installed php || return 1
   site_php_keys | grep -qx php && return 1
-  [ "$(jget default_php 8.4)" = php ] && return 1   # it's the chosen default: keep it in pickers
+  [ "$(jget default_php 8.5)" = php ] && return 1   # it's the chosen default: keep it in pickers
   grep -qs 'php-default\.sock' "$BH_HOME"/apache/sites/*.conf && return 1
   local real k p; real="$(readlink -f "$BREW_PREFIX/bin/php" 2>/dev/null)" || return 1
   [ -n "$real" ] || return 1
@@ -187,7 +187,7 @@ cmd_init() {
   "tld": "test",
   "http_port": 80,
   "https_port": 443,
-  "default_php": "8.4",
+  "default_php": "8.5",
   "default_web": "nginx",
   "brew_prefix": "$BREW_PREFIX",
   "sites_root": "$HOME/BHServe/www",
@@ -589,7 +589,7 @@ node_proc_running(){ local pidf="$BH_HOME/run/node-$1-$2.pid"; [ -f "$pidf" ] &&
 # PATH used to launch node-site processes: BHServe node (fnm) + the default PHP + brew.
 # default_php may be stored as "php@8.4" or "8.4" — normalize to the version label so
 # the php@<ver> keg path resolves (else php falls through to brew's 7.4 and Laravel dies).
-node_runpath(){ local d; d="$(jget default_php 8.4)"; d="${d#php@}"; echo "$BH_HOME/bin:$BREW_PREFIX/opt/php@$d/bin:$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin"; }
+node_runpath(){ local d; d="$(jget default_php 8.5)"; d="${d#php@}"; echo "$BH_HOME/bin:$BREW_PREFIX/opt/php@$d/bin:$BREW_PREFIX/bin:/usr/bin:/bin:/usr/sbin:/sbin"; }
 
 node_start_proc(){ # name part dir cmd port
   local name="$1" part="$2" dir="$3" cmd="$4" port="$5"
@@ -2432,7 +2432,7 @@ json_set(){
   local k="$1" v="$2"
   local tld httpp httpsp dphp dweb bp sroot autostart
   tld="$(jget tld test)"; httpp="$(jget http_port 80)"; httpsp="$(jget https_port 443)"
-  dphp="$(jget default_php 8.4)"; dweb="$(jget default_web nginx)"
+  dphp="$(jget default_php 8.5)"; dweb="$(jget default_web nginx)"
   bp="$(jget brew_prefix "$BREW_PREFIX")"; sroot="$(jget sites_root "$HOME/BHServe/www")"
   autostart="$(jget autostart false)"
   case "$k" in
@@ -3178,7 +3178,7 @@ cmd_bootstrap(){
   [ -n "$BREW" ] || die "Homebrew required first — install from https://brew.sh"
   cmd_init
   hdr "Installing core services"
-  cmd_install nginx php@8.4 mariadb mkcert dnsmasq mailpit
+  cmd_install nginx php@8.5 mariadb mkcert dnsmasq mailpit
   ok "core stack installed — add a site, then 'bhserve dns' + Start All"
 }
 

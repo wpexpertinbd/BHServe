@@ -155,7 +155,7 @@ APACHE_BIN(){ _bh_drop_bin apache2; }
 # to the configured default version.
 php_fpm_bin(){
   local key="$1" v
-  if [ "$key" = "php" ]; then v="$(jget default_php 8.4)"; v="${v#php@}"; else v="${key#php@}"; fi
+  if [ "$key" = "php" ]; then v="$(jget default_php 8.5)"; v="${v#php@}"; else v="${key#php@}"; fi
   echo "/usr/sbin/php-fpm$v"
 }
 
@@ -165,7 +165,7 @@ php_fpm_bin(){
 # version is honoured as-is (so a deliberate choice isn't silently changed).
 php_key(){
   local v="${1:-}" was_default=0
-  case "$v" in ""|default) v="$(jget default_php 8.4)"; was_default=1 ;; esac
+  case "$v" in ""|default) v="$(jget default_php 8.5)"; was_default=1 ;; esac
   case "$v" in php) echo php; return ;; php@*) v="${v#php@}" ;; esac
   if [ "$was_default" = 1 ] && [ ! -x "/usr/sbin/php-fpm$v" ]; then
     local nf; nf="$(ls /usr/sbin/php-fpm* 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | sort -rV | head -1)"
@@ -344,7 +344,7 @@ cmd_install() {
         # default_php may be stored bare (8.4) or prefixed (php@8.4, as `config set` writes it) — strip
         # any prefix so the check doesn't become svc_installed "php@php@8.4" (always false → hijacks default).
         if svc_installed "$key"; then
-          local _dp; _dp="$(jget default_php 8.4)"; _dp="${_dp#php@}"
+          local _dp; _dp="$(jget default_php 8.5)"; _dp="${_dp#php@}"
           svc_installed "php@$_dp" 2>/dev/null \
             || { json_set default_php "$v" 2>/dev/null && info "default PHP set to $v"; }
         fi ;;
@@ -534,7 +534,7 @@ _php_has_mysqli(){ local b; b="$(_php_bin_for "$1")"; [ -n "$b" ] && "$b" -m 2>/
 # only the php key is printed on stdout.
 db_ext_ensure(){
   local want="${1:-default}"
-  case "$want" in default|"") want="$(jget default_php 8.4)";; esac
+  case "$want" in default|"") want="$(jget default_php 8.5)";; esac
   want="${want#php@}"
   # $want reaches "$SUDO rm /usr/sbin/php-fpm$want" below — accept only a bare major.minor.
   [[ "$want" =~ ^[0-9]+\.[0-9]+$ ]] || { printf 'php@%s\n' "$want"; return 0; }
@@ -984,11 +984,11 @@ site_autosecure(){ _bh_ca_trust >/dev/null || true; _bh_shared_site_autosecure "
 _bh_php_auto(){
   local v k; k="$(php_key default)"
   if svc_installed "$k"; then echo "$k"; return; fi
-  for v in "$(jget default_php 8.4)" 8.4 8.5 8.3 8.2; do
+  for v in "$(jget default_php 8.5)" 8.5 8.4 8.3 8.2; do
     v="${v#php@}"
     apt-cache policy "php$v-fpm" 2>/dev/null | grep -q 'Candidate: [0-9]' && { echo "php@$v"; return; }
   done
-  echo "php@8.4"   # portable build
+  echo "php@8.5"   # portable build
 }
 cmd_bootstrap(){
   local web=nginx php=auto db=mariadb tools="phpmyadmin" boot=1
