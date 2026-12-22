@@ -1823,6 +1823,8 @@ public sealed class Engine
     {
         if (verb is null or "" or "install" or "update")
         {
+            NeedInit();
+            RequireOurTool(tool, Path.GetFullPath(Path.Combine(Config.Load().SitesRoot, tool)));
             if (verb == "update") ToolRefresh(tool);
             if (Tools.MkcertExe() is not null) ToolSet(tool, true);
             else if (tool == "adminer") Adminer(); else PhpMyAdmin();
@@ -1862,7 +1864,10 @@ public sealed class Engine
         {
             if (Directory.Exists(root) && !File.Exists(Path.Combine(root, "config.sample.inc.php")) && Directory.EnumerateFileSystemEntries(root).Any())
                 throw new BhException($"{root} is not BHServe's phpMyAdmin — nothing was changed");
+            var config = Path.Combine(root, "config.inc.php");
+            var keep = File.Exists(config) ? File.ReadAllText(config) : null;   // the user may have changed it
             Downloader.InstallPhpMyAdmin(root).GetAwaiter().GetResult();
+            if (keep is not null) File.WriteAllText(config, keep);
         }
         else
         {

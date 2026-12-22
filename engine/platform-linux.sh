@@ -1072,7 +1072,7 @@ _pg_user_role(){
   [ "$(runuser -u postgres -- psql -qAtc "select 1 from pg_roles where rolname='$(pg_esc "$USER_NAME")'" postgres 2>/dev/null)" = 1 ] && return 0
   runuser -u postgres -- createuser --superuser -- "$USER_NAME" && ok "PostgreSQL: $USER_NAME can log in without a password (this computer only)" || warn "couldn't add $USER_NAME to PostgreSQL"
 }
-adminer_pg_login(){ _pg_user_role >&2 || true; printf "'user' => '%s', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'" "$USER_NAME"; }
+adminer_pg_login(){ printf "'user' => '%s', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'" "$USER_NAME"; }
 PG_BIN(){ echo "/usr/lib/postgresql/$(_pg_ver)/bin/$1"; }
 
 # Ubuntu MariaDB root@localhost defaults to unix_socket auth → only the OS root user
@@ -1765,6 +1765,21 @@ site_subdomain(){
   return $rc
 }
 
+# The web tools' files lie in the user's own folder, where a planted link would make root write somewhere else:
+# download and write them as the user.
+_bh_other_user(){ [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ]; }
+eval "$(declare -f pma_files | sed '1s/^pma_files/_bh_shared_pma_files/')"
+pma_files(){ if _bh_other_user; then _bh_run_user pma _files "$1"; else _bh_shared_pma_files "$1"; fi; }
+eval "$(declare -f pma_write_config | sed '1s/^pma_write_config/_bh_shared_pma_write_config/')"
+pma_write_config(){ if _bh_other_user; then _bh_run_user pma _login; else _bh_shared_pma_write_config; fi; }
+eval "$(declare -f adminer_files | sed '1s/^adminer_files/_bh_shared_adminer_files/')"
+adminer_files(){ if _bh_other_user; then _pg_user_role || true; _bh_run_user adminer _files "$1"; else _bh_shared_adminer_files "$1"; fi; }
+eval "$(declare -f adminer_write_login | sed '1s/^adminer_write_login/_bh_shared_adminer_write_login/')"
+adminer_write_login(){
+  if ! _bh_other_user; then _bh_shared_adminer_write_login; return; fi
+  [ -d "$BH_HOME/apps/adminer" ] || return 0
+  _pg_user_role || true; _bh_run_user adminer _login
+}
 _rm_app_dir(){ _bh_own_home; _bh_as_owner rm -rf "${BH_HOME:?}/apps/${1:?}"; }
 
 # site rm: also drop the OLS vhost + resync when the removed site was OLS-backed.

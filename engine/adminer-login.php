@@ -4,12 +4,27 @@
 // Adminer refuses, so it could open none of them. "Another user" is Adminer's normal login form.
 $bhs = (array) @include __DIR__ . '/bhserve-login.php';
 
+// BH-LOCAL (phpMyAdmin's bhserve-signon.php gets a copy of this part)
 // Automatic login only for this computer's browser on this site's own address. Without the address check a web page
 // whose name is pointed at 127.0.0.1 (DNS rebinding) could read the databases through nginx' first site.
+// A tunnel (cloudflared) keeps the site's address but adds its own headers. On Linux another account on this
+// computer is refused too: the kernel's connection list says who owns the browser's end.
 $bhsHost = strtolower((string) preg_replace('~:\d+$~D', '', $_SERVER['HTTP_HOST'] ?? ''));
 $bhsLocal = in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)
     && $bhsHost !== '' && $bhsHost === strtolower($_SERVER['SERVER_NAME'] ?? '')
-    && !isset($_SERVER['HTTP_X_FORWARDED_FOR']) && !isset($_SERVER['HTTP_CF_CONNECTING_IP']);
+    && !isset($_SERVER['HTTP_X_FORWARDED_FOR']) && !isset($_SERVER['HTTP_CF_CONNECTING_IP']) && !isset($_SERVER['HTTP_CF_RAY']);
+if ($bhsLocal && is_readable('/proc/net/tcp')) {
+    $bhsFrom = sprintf('0100007F:%04X', (int) ($_SERVER['REMOTE_PORT'] ?? 0));
+    $bhsLocal = false;
+    foreach (file('/proc/net/tcp') as $line) {
+        $f = preg_split('~\s+~', trim($line));
+        if (($f[1] ?? '') === $bhsFrom && in_array((int) $f[7], [0, fileowner(__FILE__)], true)) {
+            $bhsLocal = true;
+            break;
+        }
+    }
+}
+// END BH-LOCAL
 
 // After Log out show the choice instead of logging straight in again.
 $bhsCookie = ['path' => '/', 'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off', 'httponly' => true, 'samesite' => 'Lax'];

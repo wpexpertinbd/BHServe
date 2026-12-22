@@ -91,6 +91,13 @@ t "PostgreSQL starts" adm start "$PG"
 t "Adminer logs in to PostgreSQL by itself" "$L" https://adminer.test pgsql "$U"
 t "the user can create a PostgreSQL database" usr db create e2epg --engine pg
 t "another address gets no automatic login" "$L" https://127.0.0.1 server root evil.example
+t "another Linux user gets no automatic login" bash -c "runuser -u nobody -- bash -s -- https://adminer.test server root adminer.test < '$L'"
+signon(){ curl -sk -o /dev/null -w '%{http_code}' "$@" https://phpmyadmin.test/bhserve-signon.php; }
+t "phpMyAdmin's automatic login works here" [ "$(signon)" = 302 ]
+t "and not through a tunnel" [ "$(signon -H 'CF-Connecting-IP: 203.0.113.5')" = 403 ]
+t "nor for another Linux user" [ "$(runuser -u nobody -- curl -sk -o /dev/null -w '%{http_code}' https://phpmyadmin.test/bhserve-signon.php)" = 403 ]
+ln -sfn /etc/bhserve-canary "$B/run/adminer-login.new"; rm -f "$B/apps/adminer/bhserve-login.php"; adm adminer install >/dev/null 2>&1
+t "root did not write through a link in the user's folder" test ! -e /etc/bhserve-canary
 t "a local user without a role stays out" not runuser -u nobody -- psql -d postgres -c 'select 1'
 t "Adminer updates" adm adminer update
 t "automatic login after the update" "$L" https://adminer.test server root
@@ -100,7 +107,7 @@ t "its files and address are gone" bash -c "[ ! -e '$B/apps/adminer' ] && [ ! -e
 t "phpMyAdmin updates" adm pma update
 t "phpMyAdmin still opens" https phpmyadmin.test phpmyadmin
 t "phpMyAdmin uninstalls" adm pma uninstall
-t "a tool name the user's own site has is refused" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; mkdir -p $B/apps && sed 's#demo#adminer#g' $B/nginx/sites/demo.conf > $B/nginx/sites/adminer.conf; ! adm adminer uninstall && [ -f $B/nginx/sites/adminer.conf ]"
+t "a tool name the user's own site has is refused" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; mkdir -p $B/apps && sed 's#demo#adminer#g' $B/nginx/sites/demo.conf > $B/nginx/sites/adminer.conf; ! adm adminer uninstall && ! adm adminer install && ! grep -q apps/adminer $B/nginx/sites/adminer.conf"
 rm -f "$B/nginx/sites/adminer.conf"
 t "remove password-less control" adm helper uninstall
 t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
