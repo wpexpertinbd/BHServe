@@ -13,7 +13,7 @@ adm(){ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$UIDN" "
 usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E" "$@" </dev/null; }
 owner(){ ps -o user= -p "$(cat "$1" 2>/dev/null || echo 0)" | grep -qx "$U"; }
 web(){ ( exec 3<>/dev/tcp/127.0.0.1/80 ) 2>/dev/null; }
-https(){ curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/" | grep -qi "$2"; }
+https(){ local out; out="$(curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/")" && grep -qi "$2" <<<"$out"; }
 chrome(){ runuser -u "$U" -- env HOME="$1" timeout 60 google-chrome --headless --no-sandbox --disable-gpu --user-data-dir="$1/chrome-e2e" --dump-dom "https://demo.test/" 2>/dev/null | grep -q "Your website is live now"; }
 
 # a Firefox profile that exists before setup
@@ -65,6 +65,7 @@ t "user can stop what boot started" usr stop all
 t "really stopped" not web
 
 # must be able to fail: a changed site is served only if root's reload really reached nginx
+t "user starts everything again" usr start all
 t "root's config test runs through the wrapper" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; out=\$(adm site add rl --type php --server nginx 2>&1); echo \"\$out\"; ! grep -qi 'invalid\|no desktop user\|not running' <<<\"\$out\" && grep -q 'nginx reloaded' <<<\"\$out\""
 t "wrapper refuses without a user" not env -u BH_DROP_USER /usr/lib/bhserve/engine/nginx-as-user -v
 t "apache was remembered as the default" grep -q '"default_web": *"apache"' "$B/config/bhserve.json"

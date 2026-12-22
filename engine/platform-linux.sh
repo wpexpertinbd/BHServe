@@ -141,7 +141,8 @@ NGINX_BIN(){ _bh_drop_bin nginx; }
 # Exported here, not in the function: callers run it in $( ), where an export would be lost.
 if [ "$(id -u)" = 0 ]; then export BH_DROP_USER="${USER_NAME:-}"; fi
 _bh_drop_bin(){
-  if [ -x "/usr/sbin/$1" ] && _bh_must_drop; then echo "$_bh_engine_dir/$1-as-user"
+  # What root just wrote (a new site's certificate key) must be the user's before the user's nginx reads it.
+  if [ -x "/usr/sbin/$1" ] && _bh_must_drop; then _bh_own_home; echo "$_bh_engine_dir/$1-as-user"
   else echo "/usr/sbin/$1"; fi
 }
 # fnm installs to /usr/local/bin (not on the merged-/usr path) — the engine's $BREW_PREFIX/bin
