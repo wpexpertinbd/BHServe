@@ -314,7 +314,7 @@ cmd_install() {
   local key pkg v failed=0
   for key in "${targets[@]}"; do
     svc_exists "$key" || { warn "unknown service: $key (skipped)"; continue; }
-    if svc_installed "$key"; then ok "$key already installed"; continue; fi
+    if svc_installed "$key"; then ok "$key already installed"; case "$key" in postgresql@*) _pg_user_role start ;; esac; continue; fi
     pkg="$(svc_formula "$key")"
     case "$key" in
       php@*)
@@ -396,7 +396,7 @@ cmd_install() {
            && [ -x /usr/local/bin/mailpit ]; then ok "mailpit installed"; _mailpit_unit; else no "install mailpit failed (download blocked?)"; failed=1; fi ;;
       postgresql@*)
         hdr "Installing $pkg  (apt)"
-        if _apt install -y "$pkg"; then ok "$key installed"; systemctl start postgresql >/dev/null 2>&1 || true; _pg_user_role; _disable_system_unit postgresql; else no "install $key failed"; failed=1; fi ;;
+        if _apt install -y "$pkg"; then ok "$key installed"; _pg_user_role start; _disable_system_unit postgresql; else no "install $key failed"; failed=1; fi ;;
       mkcert)
         hdr "Installing mkcert + NSS tools  (apt)"
         if _apt install -y mkcert libnss3-tools; then ok "mkcert installed"; _bh_ca_trust || true; else no "install mkcert failed"; failed=1; fi ;;
@@ -1065,12 +1065,20 @@ MYSQL_CLI(){ local c; for c in /usr/bin/mariadb /usr/bin/mysql; do [ -x "$c" ] &
 PSQL_CLI(){ echo /usr/bin/psql; }
 # Ubuntu's PostgreSQL knows only its own "postgres" user, but BHServe (and the user's sites and Adminer) connect as
 # the desktop user over the local socket, where PostgreSQL checks the Linux account. Give that user a role once.
+# $1 = start: if the server is stopped, start it just for this.
 _pg_user_role(){
-  [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ] && [ -x /usr/bin/psql ] || return 0
-  systemctl is-active --quiet postgresql || return 0
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do runuser -u postgres -- psql -qAtc 'select 1' postgres >/dev/null 2>&1 && break; sleep 0.5; done
-  [ "$(runuser -u postgres -- psql -qAtc "select 1 from pg_roles where rolname='$(pg_esc "$USER_NAME")'" postgres 2>/dev/null)" = 1 ] && return 0
-  runuser -u postgres -- createuser --superuser -- "$USER_NAME" && ok "PostgreSQL: $USER_NAME can log in without a password (this computer only)" || warn "couldn't add $USER_NAME to PostgreSQL"
+  [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ] && [ -x /usr/bin/psql ] && svc_installed "postgresql@$_PG_VER" || return 0
+  local i was=1
+  if ! systemctl is-active --quiet postgresql; then
+    [ "${1:-}" = start ] || return 0
+    was=0; systemctl start postgresql >/dev/null 2>&1 || true
+  fi
+  for i in 1 2 3 4 5 6 7 8 9 10; do ( cd / && runuser -u postgres -- psql -qAtc 'select 1' postgres ) >/dev/null 2>&1 && break; sleep 0.5; done
+  if [ "$(cd / && runuser -u postgres -- psql -qAtc "select 1 from pg_roles where rolname='$(pg_esc "$USER_NAME")'" postgres 2>/dev/null)" != 1 ]; then
+    if ( cd / && runuser -u postgres -- createuser --superuser -- "$USER_NAME" ); then ok "PostgreSQL: $USER_NAME can log in without a password (this computer only)"
+    else warn "couldn't add $USER_NAME to PostgreSQL"; fi
+  fi
+  if [ "$was" = 0 ]; then systemctl stop postgresql >/dev/null 2>&1 || true; fi
 }
 adminer_pg_login(){ printf "'user' => '%s', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'" "$USER_NAME"; }
 PG_BIN(){ echo "/usr/lib/postgresql/$(_pg_ver)/bin/$1"; }
@@ -1773,7 +1781,7 @@ pma_files(){ if _bh_other_user; then _bh_run_user pma _files "$1"; else _bh_shar
 eval "$(declare -f pma_write_config | sed '1s/^pma_write_config/_bh_shared_pma_write_config/')"
 pma_write_config(){ if _bh_other_user; then _bh_run_user pma _login; else _bh_shared_pma_write_config; fi; }
 eval "$(declare -f adminer_files | sed '1s/^adminer_files/_bh_shared_adminer_files/')"
-adminer_files(){ if _bh_other_user; then _pg_user_role || true; _bh_run_user adminer _files "$1"; else _bh_shared_adminer_files "$1"; fi; }
+adminer_files(){ if _bh_other_user; then _pg_user_role start || true; _bh_run_user adminer _files "$1"; else _bh_shared_adminer_files "$1"; fi; }
 eval "$(declare -f adminer_write_login | sed '1s/^adminer_write_login/_bh_shared_adminer_write_login/')"
 adminer_write_login(){
   if ! _bh_other_user; then _bh_shared_adminer_write_login; return; fi
