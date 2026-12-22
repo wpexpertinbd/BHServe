@@ -31,9 +31,12 @@ public static class PgServer
             RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(exe)!,
         };
         var p = ChildProc.Start(psi)!;
-        var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+        // Wait for the program, not for the end of its output: `pg_ctl start` hands our pipes to the server
+        // it leaves running, so reading to the end would wait until PostgreSQL stops.
+        var o = p.StandardOutput.ReadToEndAsync(); var e = p.StandardError.ReadToEndAsync();
         p.WaitForExit();
-        return (p.ExitCode, outp);
+        Task.WaitAll(new Task[] { o, e }, 2000);
+        return (p.ExitCode, (o.IsCompletedSuccessfully ? o.Result : "") + (e.IsCompletedSuccessfully ? e.Result : ""));
     }
 
     public static (bool ok, string msg) EnsureInitialized()

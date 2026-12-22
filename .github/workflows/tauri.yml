@@ -120,7 +120,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 12
         run: |
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "bhs data"
+          $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # a real user folder: initdb needs the user's own rights
           $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path
           Stop-Service W3SVC, MySQL* -Force -ErrorAction SilentlyContinue
           foreach ($k in "nginx", "mariadb", "mkcert", "php@8.5", "apache", "redis", "memcached", "mailpit", "postgresql") { & $cli install $k; if ($LASTEXITCODE -ne 0) { throw "install $k" } }
