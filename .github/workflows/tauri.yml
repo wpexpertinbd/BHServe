@@ -122,6 +122,7 @@ jobs:
         run: |
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # a real user folder: initdb needs the user's own rights
           $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path
+          & $cli init; if ($LASTEXITCODE -ne 0) { throw "init" }
           Stop-Service W3SVC, MySQL* -Force -ErrorAction SilentlyContinue
           foreach ($k in "nginx", "mariadb", "mkcert", "php@8.5", "apache", "redis", "memcached", "mailpit", "postgresql") { & $cli install $k; if ($LASTEXITCODE -ne 0) { throw "install $k" } }
           foreach ($k in "nginx", "mariadb", "php@8.5", "apache", "redis", "memcached", "mailpit", "postgresql") {
@@ -132,12 +133,16 @@ jobs:
             $p.WaitForExit(); "$($o.Result) $($e.Result)"; if ($p.ExitCode -ne 0) { throw "start $k failed" }
           }
           foreach ($port in 80, 3306, 8080, 6379, 11211, 8025, 5432) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port" } }
+          # Nobody can click Windows' certificate prompt here: make mkcert's CA and trust it machine-wide, which has no prompt.
+          $mk = (Get-ChildItem "$env:LOCALAPPDATA\BHServe\bin\mkcert" -Recurse -Filter *.exe | Select-Object -First 1).FullName
+          & $mk -cert-file "$env:RUNNER_TEMP\x.pem" -key-file "$env:RUNNER_TEMP\x-key.pem" x.test
+          Import-Certificate -FilePath (Join-Path (& $mk -CAROOT) "rootCA.pem") -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           # the web tools: install, update, uninstall — and only their own files and address go
           $h = "C:\Windows\System32\drivers\etc\hosts"; Add-Content $h "127.0.0.1 myadminer.test # BHServe"
           foreach ($t in @("pma", "phpmyadmin"), @("adminer", "adminer")) {
             foreach ($v in "install", "update") {
               & $cli $t[0] $v; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) $v" }
-              $code = curl.exe -skL -o NUL -w "%{http_code}" "https://$($t[1]).test/"; if ($code -ne "200") { throw "$($t[1]) after ${v}: $code" }
+              $code = curl.exe -sSL --ssl-no-revoke -m 30 -o NUL -w "%{http_code}" "https://$($t[1]).test/"; if ($code -ne "200") { throw "$($t[1]) after ${v}: $code" }
             }
             & $cli $t[0] uninstall; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) uninstall" }
             if (Test-Path "$env:USERPROFILE\BHServe\www\$($t[1])") { throw "$($t[1]) files left" }
