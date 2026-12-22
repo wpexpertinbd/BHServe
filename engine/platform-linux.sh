@@ -96,8 +96,18 @@ trap _bh_fix_ownership EXIT
 #       "$BREW_PREFIX/$probe" == "/usr/…") | role
 # Note: no bare "php" row — on Debian every PHP is versioned (php-fpmX.Y); the engine's
 # default_php (e.g. 8.4) already resolves to the "php@8.4" key, never bare "php".
+# The PostgreSQL version of this computer: the installed one, else the one its Ubuntu/Debian ships
+# (16 on 24.04, 18 on 26.04 — a fixed 16 could not be installed there).
+_pg_ver(){
+  local d; for d in /usr/lib/postgresql/*/bin/postgres; do [ -x "$d" ] && { d="${d#/usr/lib/postgresql/}"; echo "${d%%/*}"; }; done | sort -rn | head -1 | grep . && return 0
+  case "$(. /etc/os-release 2>/dev/null; echo "${ID:-}${VERSION_ID:-}")" in   # known ones without the slower apt question
+    ubuntu22.04) echo 14; return ;; ubuntu24.04) echo 16; return ;; ubuntu26.04) echo 18; return ;;
+    debian12) echo 15; return ;; debian13) echo 17; return ;; esac
+  apt-cache depends postgresql 2>/dev/null | sed -n 's/.*Depends: postgresql-\([0-9][0-9]*\)$/\1/p' | head -1 | grep . || echo 16
+}
+_PG_VER="$(_pg_ver)"
 services() {
-  cat <<'EOF'
+  sed "s/@PG@/$_PG_VER/g" <<'EOF'
 php@8.6|php8.6-fpm|usr/sbin/php-fpm8.6|php
 php@8.5|php8.5-fpm|usr/sbin/php-fpm8.5|php
 php@8.4|php8.4-fpm|usr/sbin/php-fpm8.4|php
@@ -111,7 +121,7 @@ httpd|apache2|usr/sbin/apache2|web
 openlitespeed|openlitespeed|usr/local/lsws/bin/lswsctrl|web
 mariadb|mariadb-server|usr/sbin/mariadbd|db
 mysql|mysql-server|usr/sbin/mysqld|db
-postgresql@16|postgresql-16|usr/lib/postgresql/16/bin/postgres|db
+postgresql@@PG@|postgresql-@PG@|usr/lib/postgresql/@PG@/bin/postgres|db
 redis|redis-server|usr/bin/redis-server|cache
 memcached|memcached|usr/bin/memcached|cache
 dnsmasq|dnsmasq|usr/sbin/dnsmasq|dns
@@ -386,7 +396,7 @@ cmd_install() {
            && [ -x /usr/local/bin/mailpit ]; then ok "mailpit installed"; _mailpit_unit; else no "install mailpit failed (download blocked?)"; failed=1; fi ;;
       postgresql@*)
         hdr "Installing $pkg  (apt)"
-        if _apt install -y "$pkg"; then _disable_system_unit postgresql; ok "$key installed"; else no "install $key failed"; failed=1; fi ;;
+        if _apt install -y "$pkg"; then ok "$key installed"; systemctl start postgresql >/dev/null 2>&1 || true; _pg_user_role; _disable_system_unit postgresql; else no "install $key failed"; failed=1; fi ;;
       mkcert)
         hdr "Installing mkcert + NSS tools  (apt)"
         if _apt install -y mkcert libnss3-tools; then ok "mkcert installed"; _bh_ca_trust || true; else no "install mkcert failed"; failed=1; fi ;;
@@ -1053,7 +1063,17 @@ cmd_bootstrap(){
 # ── Databases (Ubuntu client / auth / path deltas) ───────────────────────────
 MYSQL_CLI(){ local c; for c in /usr/bin/mariadb /usr/bin/mysql; do [ -x "$c" ] && { echo "$c"; return; }; done; echo /usr/bin/mariadb; }
 PSQL_CLI(){ echo /usr/bin/psql; }
-PG_BIN(){ local v; for v in 17 16 15; do [ -x "/usr/lib/postgresql/$v/bin/$1" ] && { echo "/usr/lib/postgresql/$v/bin/$1"; return; }; done; echo "/usr/lib/postgresql/16/bin/$1"; }
+# Ubuntu's PostgreSQL knows only its own "postgres" user, but BHServe (and the user's sites and Adminer) connect as
+# the desktop user over the local socket, where PostgreSQL checks the Linux account. Give that user a role once.
+_pg_user_role(){
+  [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ] && [ -x /usr/bin/psql ] || return 0
+  systemctl is-active --quiet postgresql || return 0
+  local i; for i in 1 2 3 4 5 6 7 8 9 10; do runuser -u postgres -- psql -qAtc 'select 1' postgres >/dev/null 2>&1 && break; sleep 0.5; done
+  [ "$(runuser -u postgres -- psql -qAtc "select 1 from pg_roles where rolname='$(pg_esc "$USER_NAME")'" postgres 2>/dev/null)" = 1 ] && return 0
+  runuser -u postgres -- createuser --superuser -- "$USER_NAME" && ok "PostgreSQL: $USER_NAME can log in without a password (this computer only)" || warn "couldn't add $USER_NAME to PostgreSQL"
+}
+adminer_pg_login(){ _pg_user_role >&2 || true; printf "'user' => '%s', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'" "$USER_NAME"; }
+PG_BIN(){ echo "/usr/lib/postgresql/$(_pg_ver)/bin/$1"; }
 
 # Ubuntu MariaDB root@localhost defaults to unix_socket auth → only the OS root user
 # connects password-less. Try the user's own socket, then `sudo <client>` (root socket),

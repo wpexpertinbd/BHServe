@@ -32,6 +32,7 @@
     ],
     "resources": {
       "../../engine/bhserve": "engine/bhserve",
+      "../../engine/adminer-login.php": "engine/adminer-login.php",
       "../../engine/platform-linux.sh": "engine/platform-linux.sh"
     },
     "icon": [

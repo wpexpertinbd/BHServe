@@ -36,7 +36,7 @@ jobs:
         working-directory: app
       - run: cargo test -p bhserve
       - name: engine parses
-        run: bash -n engine/bhserve && bash -n engine/platform-linux.sh
+        run: bash -n engine/bhserve && bash -n engine/platform-linux.sh && php -l engine/adminer-login.php
 
   linux:
     name: Linux .deb (${{ matrix.arch }})
@@ -143,6 +143,11 @@ jobs:
             foreach ($v in "install", "update") {
               & $cli $t[0] $v; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) $v" }
               $code = curl.exe -sSL --ssl-no-revoke -m 30 -o NUL -w "%{http_code}" "https://$($t[1]).test/"; if ($code -ne "200") { throw "$($t[1]) after ${v}: $code" }
+              if ($t[0] -eq "adminer") {
+                foreach ($l in @("https://adminer.test", "server", "root"), @("https://adminer.test", "pgsql", "postgres"), @("http://127.0.0.1", "server", "root", "evil.example")) {
+                  & "C:\Program Files\Git\bin\bash.exe" linux/tests/adminer-login.sh @l; if ($LASTEXITCODE -ne 0) { throw "adminer login after ${v}: $l" }
+                }
+              }
             }
             & $cli $t[0] uninstall; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) uninstall" }
             if (Test-Path "$env:USERPROFILE\BHServe\www\$($t[1])") { throw "$($t[1]) files left" }

@@ -6,4 +6,8 @@
     <RootNamespace>BHServe.Core</RootNamespace>
     <AssemblyName>BHServe.Core</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Adminer's automatic login page, shared with the macOS/Linux engine. -->
+    <EmbeddedResource Include="..\..\..\engine\adminer-login.php" LogicalName="adminer-login.php" />
+  </ItemGroup>
 </Project>

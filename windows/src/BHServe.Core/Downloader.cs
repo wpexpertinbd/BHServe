@@ -211,7 +211,7 @@ public static class Downloader
             var text = File.ReadAllText(seed);
             // enable the extensions BHServe sites commonly need
             text = text.Replace(";extension_dir = \"ext\"", "extension_dir = \"ext\"");
-            foreach (var ext in new[] { "curl", "mbstring", "openssl", "mysqli", "pdo_mysql", "gd", "fileinfo", "zip", "intl", "exif" })
+            foreach (var ext in new[] { "curl", "mbstring", "openssl", "mysqli", "pdo_mysql", "pgsql", "pdo_pgsql", "gd", "fileinfo", "zip", "intl", "exif" })
                 text = text.Replace($";extension={ext}", $"extension={ext}");
             File.WriteAllText(ini, text);
         }

@@ -267,6 +267,7 @@ public sealed class Engine
         var cfg = Config.Load();
         if (svc is "all" or "")
         {
+            HealAdminerLogin(cfg);
             // ⚠️ Start the WEB SERVERS FIRST, before php. nginx/apache don't need php up to start (they
             // just 502 until a php port answers), and starting them first means NO php problem can ever
             // leave every site down. php then comes up (and the heal loop warms ionCube) behind them.
@@ -1806,14 +1807,15 @@ public sealed class Engine
         var cfg = Config.Load();
         var root = Path.Combine(cfg.SitesRoot, "adminer");
         Directory.CreateDirectory(root);
-        var index = Path.Combine(root, "index.php");
-        if (!File.Exists(index))
+        if (!AdminerLogin.Present(root))
         {
+            if (File.Exists(Path.Combine(root, "index.php"))) throw new BhException($"{root} holds your own files — nothing was changed");
             Hdr("Downloading Adminer");
-            Downloader.InstallAdminer(index).GetAwaiter().GetResult();
-            Ok($"adminer: {index}");
+            Downloader.InstallAdminer(Path.Combine(root, "adminer.php")).GetAwaiter().GetResult();
+            Ok($"adminer: {root}");
         }
-        SiteAdd("adminer", root: root, type: "others");
+        AdminerLogin.Write(root);
+        SiteAdd("adminer", root: root, type: "others", server: "nginx");
     }
 
     /// <summary>pma / adminer: install (HTTPS when mkcert is there) or uninstall.</summary>
@@ -1827,6 +1829,19 @@ public sealed class Engine
         }
         else if (verb is "uninstall" or "rm") ToolUninstall(tool);
         else throw new BhException($"usage: bhserve {tool} [install|update|uninstall]");
+    }
+
+    /// <summary>Adminer from before 2.0.1 refused every login without a password, BHServe's default.</summary>
+    private void HealAdminerLogin(Config cfg)
+    {
+        try
+        {
+            var root = Path.GetFullPath(Path.Combine(cfg.SitesRoot, "adminer"));
+            if (SiteConfPath("adminer") is null || !AdminerLogin.Present(root)) return;
+            RequireOurTool("adminer", root);
+            AdminerLogin.Write(root);
+        }
+        catch (Exception e) { Warn($"adminer login: {e.Message}"); }
     }
 
     private void RequireOurTool(string tool, string ours)
@@ -1852,13 +1867,15 @@ public sealed class Engine
         else
         {
             Directory.CreateDirectory(root);
-            var index = Path.Combine(root, "index.php");
-            var fresh = Path.Combine(root, "index.php.new");
+            if (File.Exists(Path.Combine(root, "index.php")) && !AdminerLogin.Present(root))
+                throw new BhException($"{root} holds your own files — nothing was changed");
+            var fresh = Path.Combine(root, "adminer.php.new");
             try
             {
                 Downloader.InstallAdminer(fresh).GetAwaiter().GetResult();
                 if (!File.ReadAllText(fresh).Contains("adminer.org")) throw new BhException("the Adminer download is not valid — nothing was changed");
-                File.Move(fresh, index, true);
+                AdminerLogin.Write(root);   // an older layout first gives up its index.php
+                File.Move(fresh, Path.Combine(root, "adminer.php"), true);
             }
             finally { try { File.Delete(fresh); } catch { } }
         }
@@ -1873,14 +1890,13 @@ public sealed class Engine
         var ours = Path.GetFullPath(Path.Combine(Config.Load().SitesRoot, tool));
         RequireOurTool(tool, ours);
         ToolSet(tool, false);
-        var index = Path.Combine(ours, "index.php");
         if (tool == "phpmyadmin")
         {
             if (Directory.Exists(ours) && File.Exists(Path.Combine(ours, "config.sample.inc.php")) && SafeToDelete(ours)) Directory.Delete(ours, true);
         }
-        else if (File.Exists(index) && File.ReadAllText(index).Contains("adminer.org"))
+        else if (AdminerLogin.Present(ours))
         {
-            File.Delete(index);
+            foreach (var f in new[] { "index.php", "adminer.php", "bhserve-login.php" }) File.Delete(Path.Combine(ours, f));
             if (!Directory.EnumerateFileSystemEntries(ours).Any()) Directory.Delete(ours);
         }
         if (Directory.Exists(ours)) Warn($"left your other files in {ours}");

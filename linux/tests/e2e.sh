@@ -83,7 +83,18 @@ t "root did not write through the user's link" test ! -e /etc/bhserve-canary
 t "nginx is the default now" grep -q '"default_web": *"nginx"' "$B/config/bhserve.json"
 t "Adminer can be added later" adm adminer install
 t "Adminer over https" https adminer.test adminer
+L="$(dirname "$(readlink -f "$0")")/adminer-login.sh"
+t "Adminer logs in to MariaDB by itself" "$L" https://adminer.test server root
+PG="$(adm api | grep -o 'postgresql@[0-9]*' | head -1)"
+t "PostgreSQL installs ($PG)" adm install "$PG"
+t "PostgreSQL starts" adm start "$PG"
+t "Adminer logs in to PostgreSQL by itself" "$L" https://adminer.test pgsql "$U"
+t "the user can create a PostgreSQL database" usr db create e2epg --engine pg
+t "another address gets no automatic login" "$L" https://127.0.0.1 server root evil.example
+t "a local user without a role stays out" not runuser -u nobody -- psql -d postgres -c 'select 1'
 t "Adminer updates" adm adminer update
+t "automatic login after the update" "$L" https://adminer.test server root
+adm stop "$PG" >/dev/null 2>&1
 t "Adminer uninstalls" adm adminer uninstall
 t "its files and address are gone" bash -c "[ ! -e '$B/apps/adminer' ] && [ ! -e '$B/nginx/sites/adminer.conf' ]"
 t "phpMyAdmin updates" adm pma update

@@ -33,6 +33,7 @@ cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
     done
 # bundle the engine so the app does not depend on the dev checkout path
 cp ../engine/bhserve "$APP/Contents/Resources/bhserve"
+cp ../engine/adminer-login.php "$APP/Contents/Resources/adminer-login.php"
 chmod +x "$APP/Contents/Resources/bhserve"
 # app icon (regenerate with icon/make-icon.sh if missing)
 if [ -f icon/AppIcon.icns ]; then

@@ -617,6 +617,11 @@ public static class PhpCgi
                 text = Regex.Replace(text, @"(?m)^([ \t]*)(zend_extension[ \t]*=[ \t]*opcache.*)$", "$1;$2");
             }
 
+            // PostgreSQL support ships with PHP but was off in builds installed before 2.0.1 (Adminer and sites need it).
+            foreach (var ext in new[] { "pgsql", "pdo_pgsql" })
+                if (File.Exists(Path.Combine(phpDir, "ext", $"php_{ext}.dll")))
+                    text = Regex.Replace(text, $@"(?m)^;extension={ext}(\r?)$", $"extension={ext}$1");
+
             foreach (var (key, val) in Limits)
             {
                 // Replace ALL occurrences (commented or active), not just the first: php.ini often
