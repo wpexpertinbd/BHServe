@@ -12,8 +12,8 @@ not(){ ! "$@"; }
 adm(){ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$UIDN" "$E" "$@" </dev/null; }
 usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E" "$@" </dev/null; }
 owner(){ ps -o user= -p "$(cat "$1" 2>/dev/null || echo 0)" | grep -qx "$U"; }
-web(){ curl -s -o /dev/null --max-time 5 http://127.0.0.1/; }
-https(){ curl -fsS --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/" | grep -qi "$2"; }
+web(){ ( exec 3<>/dev/tcp/127.0.0.1/80 ) 2>/dev/null; }
+https(){ curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/" | grep -qi "$2"; }
 chrome(){ runuser -u "$U" -- env HOME="$1" timeout 60 google-chrome --headless --no-sandbox --disable-gpu --user-data-dir="$1/chrome-e2e" --dump-dom "https://demo.test/" 2>/dev/null | grep -q "Your website is live now"; }
 
 # a Firefox profile that exists before setup
@@ -44,6 +44,7 @@ if command -v google-chrome >/dev/null; then
   t "(control) Chrome without our CA refuses it" not chrome "$H/untrusted"
 fi
 
+t "(control) the probe sees the web server" web
 t "user stops everything, no password" usr stop all
 t "web is down" not web
 t "database is down" not systemctl is-active --quiet mariadb
@@ -63,9 +64,19 @@ t "nginx after boot is the user's" owner "$B/run/nginx.pid"
 t "user can stop what boot started" usr stop all
 t "really stopped" not web
 
+t "wrapper refuses without a user" not env -u BH_DROP_USER /usr/lib/bhserve/engine/nginx-as-user -v
+t "apache was remembered as the default" grep -q '"default_web": *"apache"' "$B/config/bhserve.json"
+t "asking for MySQL keeps MariaDB" adm bootstrap --web apache --php auto --db mysql --tools phpmyadmin
+t "MariaDB still installed" dpkg-query -W mariadb-server
+useradd -m bhother
+t "a second user cannot take it over" not env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$(id -u bhother)" "$E" helper install
+rm -f "$B/logs/setup.log"; ln -s /etc/bhserve-canary "$B/logs/setup.log"; chown -h "$U" "$B/logs/setup.log"
 t "setup can run again" adm bootstrap --web nginx --php auto --db mariadb --tools phpmyadmin
+t "root did not write through the user's link" test ! -e /etc/bhserve-canary
+t "nginx is the default now" grep -q '"default_web": *"nginx"' "$B/config/bhserve.json"
 t "remove password-less control" adm helper uninstall
 t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
-t "site still served" https demo.test "website is live"
-t "polkit action is valid" pkaction --action-id com.biswashost.bhserve
+t "admin start works again without it" adm start all
+t "site served in the old mode too" https demo.test "website is live"
+t "polkit action is valid" bash -c "pkaction --verbose --action-id com.biswashost.bhserve | grep -q auth_admin_keep"   # its exit code is 1 on old polkit even when found
 [ $FAIL = 0 ] && echo "ALL OK"; exit $FAIL

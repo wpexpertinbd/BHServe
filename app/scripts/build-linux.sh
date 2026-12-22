@@ -32,6 +32,7 @@ install -m 0755 "$BIN" "$PKG/usr/lib/bhserve/BHServe"
 strip "$PKG/usr/lib/bhserve/BHServe" || true
 for f in bhserve platform-linux.sh; do tr -d '\r' < "$ROOT/engine/$f" > "$PKG/usr/lib/bhserve/engine/$f"; done
 chmod 0755 "$PKG/usr/lib/bhserve/engine/bhserve"
+for n in nginx apache2; do install -m 0755 "$ROOT/engine/as-user.sh" "$PKG/usr/lib/bhserve/engine/$n-as-user"; done
 ln -s /usr/lib/bhserve/engine/bhserve "$PKG/usr/bin/bhserve"
 ln -s /usr/lib/bhserve/BHServe "$PKG/usr/bin/bhserve-gui"
 ln -s /usr/lib/bhserve/BHServe "$PKG/usr/bin/bhserve-tray"
@@ -85,7 +86,7 @@ Version: $VERSION
 Section: web
 Priority: optional
 Architecture: $ARCH
-Depends: bash, curl, unzip, libnss3-tools, pkexec | policykit-1, libglib2.0-bin, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1
+Depends: bash, sudo, curl, unzip, libnss3-tools, pkexec | policykit-1, libglib2.0-bin, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1
 Recommends: software-properties-common
 Maintainer: BiswasHost <support@biswashost.com>
 Homepage: https://www.biswashost.com

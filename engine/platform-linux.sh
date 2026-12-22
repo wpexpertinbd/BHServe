@@ -135,12 +135,18 @@ svc_installed(){
 }
 
 # ── Binary locators (the few brew-keg paths that BREW_PREFIX="" can't fix) ────
-NGINX_BIN(){ echo "/usr/sbin/nginx"; }
+NGINX_BIN(){ _bh_drop_bin nginx; }
+# Root + password-less mode: hand out the wrapper that runs the program as the desktop user (as-user.sh).
+# If the wrapper is missing, fail closed: the path does not exist, so nothing is started as root.
+_bh_drop_bin(){
+  if [ -x "/usr/sbin/$1" ] && _bh_must_drop; then export BH_DROP_USER="$USER_NAME"; echo "$_bh_engine_dir/$1-as-user"
+  else echo "/usr/sbin/$1"; fi
+}
 # fnm installs to /usr/local/bin (not on the merged-/usr path) — the engine's $BREW_PREFIX/bin
 # would resolve to /bin/fnm and report "fnm not installed".
 FNM_BIN(){ local f; for f in /usr/local/bin/fnm /usr/bin/fnm; do [ -x "$f" ] && { echo "$f"; return; }; done; echo /usr/local/bin/fnm; }
 # Apache on Debian/Ubuntu is the apache2 binary; it needs its APACHE_* runtime vars set.
-APACHE_BIN(){ echo "/usr/sbin/apache2"; }
+APACHE_BIN(){ _bh_drop_bin apache2; }
 
 # php-fpm is versioned on Debian: php-fpm8.4, php-fpm8.3, …  The bare "php" key maps
 # to the configured default version.
@@ -698,7 +704,8 @@ maybe_reload_nginx(){
 # a broken config" guards can't drift between the two copies.
 nginx_reload(){
   hosts_sync_all
-  _nginx_reload_core
+  _nginx_reload_core || return $?
+  sleep 0.5   # nginx answers from the old config for a moment: a site opened at once got another site's certificate
 }
 
 # `bhserve dns` — default: (re)sync /etc/hosts for all sites. `bhserve dns wildcard` —
@@ -853,22 +860,31 @@ fpm_start(){ if _bh_must_drop; then _bh_run_user start "$1"; else _bh_shared_fpm
 eval "$(declare -f apache_start | sed '1s/^apache_start/_bh_shared_apache_start/')"
 apache_start(){ if _bh_must_drop; then _bh_run_user start httpd; else _bh_shared_apache_start; fi; }
 
-# Stop web + PHP whoever owns them, so they can come back under the right user.
+eval "$(declare -f nginx_stop | sed '1s/^nginx_stop/_bh_shared_nginx_stop/')"
+nginx_stop(){ if _bh_must_drop; then _bh_run_user stop nginx; else _bh_shared_nginx_stop; fi; }
+eval "$(declare -f fpm_stop | sed '1s/^fpm_stop/_bh_shared_fpm_stop/')"
+fpm_stop(){ if _bh_must_drop; then _bh_run_user stop "$1"; else _bh_shared_fpm_stop "$1"; fi; }
+
+# Stop web + PHP whoever owns them, so they can come back under the right user. By signal only: root
+# must not run nginx/apache on the user's config, nor trust a pid file the user can write.
 _bh_stop_web(){
-  ( nginx_stop ) >/dev/null 2>&1 || true
-  ( apache_stop ) >/dev/null 2>&1 || true
-  local k i=0
-  for k in $(fpm_keys); do ( fpm_stop "$k" ) >/dev/null 2>&1 || true; done
-  while pgrep -f "nginx: master.*$BH_HOME/nginx/nginx.conf|php-fpm: master.*$BH_HOME/|apache2 -f $BH_HOME/" >/dev/null 2>&1 && [ "$i" -lt 50 ]; do
-    i=$((i+1)); sleep 0.1
-  done
+  local pat="nginx: master.*$BH_HOME/nginx/nginx.conf|php-fpm: master.*$BH_HOME/|apache2 -f $BH_HOME/" i=0
+  pkill -TERM -f "$pat" 2>/dev/null || true
+  while pgrep -f "$pat" >/dev/null 2>&1 && [ "$i" -lt 100 ]; do i=$((i+1)); sleep 0.1; done
+  if pgrep -f "$pat" >/dev/null 2>&1; then pkill -KILL -f "$pat" 2>/dev/null || true; sleep 0.5; fi
+  rm -f "$BH_HOME"/run/nginx.pid "$BH_HOME"/run/httpd.pid "$BH_HOME"/run/php-*.pid 2>/dev/null || true
 }
+_bh_port_owner(){ sed -n 's/^# bhserve-user-uid=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1; }
 helper_install(){
   [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper install"
   local u="${USER_NAME:-}" uid tmp unit cmds="" was=0
   uid="$(_bh_target_uid)"
   [ -n "$u" ] && [ "$u" != root ] && [ "$uid" != 0 ] || die "could not determine the desktop user"
   [[ "$u" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "user name '$u' can't be used in a sudo rule"
+  local owner; owner="$(_bh_port_owner)"
+  if [ -n "$owner" ] && [ "$owner" != "$uid" ] && getent passwd "$owner" >/dev/null; then
+    die "password-less control is already set up for $(getent passwd "$owner" | cut -d: -f1) — it works for one user per computer"
+  fi
   local sc; sc="$(command -v systemctl)" || die "systemd is needed for password-less control"
   for unit in mariadb mysql postgresql redis-server memcached mailpit; do
     cmds+="${cmds:+, }$sc start $unit, $sc stop $unit, $sc restart $unit"
@@ -877,12 +893,15 @@ helper_install(){
   printf '# BHServe — let %s start/stop only these services without a password.\n# Remove with: sudo bhserve helper uninstall\n%s ALL=(root) NOPASSWD: %s\n' "$u" "$u" "$cmds" > "$tmp"
   visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "sudoers validation failed — not installed"; }
   if nginx_running; then was=1; fi
-  _bh_stop_web
-  install -m 0440 -o root -g root "$tmp" "$SUDOERS_FILE"; rm -f "$tmp"
-  printf '# BHServe — lets nginx run as your own user on ports 80/443 (no root, no password).\n# Remove with: sudo bhserve helper uninstall\n# bhserve-user-uid=%s\nnet.ipv4.ip_unprivileged_port_start = 80\n' "$uid" > "$BH_PORT_CONF"
+  local floor; floor="$(sed -n 's/^# previous=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1)"; floor="${floor:-$(_bh_port_floor)}"
+  printf '# BHServe — lets nginx run as your own user on ports 80/443 (no root, no password).\n# Remove with: sudo bhserve helper uninstall\n# bhserve-user-uid=%s\n# previous=%s\nnet.ipv4.ip_unprivileged_port_start = 80\n' "$uid" "$floor" > "$BH_PORT_CONF"
   chmod 0644 "$BH_PORT_CONF"
   sysctl -q -p "$BH_PORT_CONF" >/dev/null 2>&1 || true
-  _bh_rootless || { rm -f "$BH_PORT_CONF" "$SUDOERS_FILE"; die "this system refused the port setting — password-less control is not available here"; }
+  # Checked before anything is stopped, so a refusal leaves the running sites alone.
+  _bh_rootless || { rm -f "$BH_PORT_CONF" "$tmp"; die "this system refused the port setting — password-less control is not available here"; }
+  install -m 0440 -o root -g root "$tmp" "$SUDOERS_FILE" || { rm -f "$tmp" "$BH_PORT_CONF"; die "couldn't write the sudo rule"; }
+  rm -f "$tmp"
+  _bh_stop_web
   _bh_own_home
   if [ -f "$(_loginitem_unit)" ]; then ( cmd_loginitem enable ) >/dev/null 2>&1 || true; fi   # boot as the user too
   ok "password-less control enabled — start/stop no longer asks for a password"
@@ -890,13 +909,15 @@ helper_install(){
 }
 helper_uninstall(){
   [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper uninstall"
-  local was=0; if nginx_running; then was=1; fi
+  local owner floor; owner="$(_bh_port_owner)"
+  [ -z "$owner" ] || [ "$(_bh_target_uid)" = 0 ] || [ "$owner" = "$(_bh_target_uid)" ] || die "password-less control belongs to another user of this computer"
+  floor="$(sed -n 's/^# previous=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1)"
   _bh_stop_web
   rm -f "$SUDOERS_FILE" "$BH_PORT_CONF" || die "remove failed"
-  sysctl -q -w net.ipv4.ip_unprivileged_port_start=1024 >/dev/null 2>&1 || true
+  sysctl -q -w "net.ipv4.ip_unprivileged_port_start=${floor:-1024}" >/dev/null 2>&1 || true
   if [ -f "$(_loginitem_unit)" ]; then ( cmd_loginitem enable ) >/dev/null 2>&1 || true; fi
-  ok "password-less control removed"
-  if [ "$was" = 1 ]; then ( _start_all_core ) || true; fi
+  # Not restarted here: that would run nginx as root right after an unrelated-looking click.
+  ok "password-less control removed — your sites are stopped; Start asks for your password again"
 }
 
 # ── HTTPS trust (Linux) ───────────────────────────────────────────────────────
@@ -927,7 +948,9 @@ _bh_ca_trust(){
   local root pem nick d good=0 bad=0; root="$(_bh_mkcert_root)"; pem="$root/rootCA.pem"
   if [ "$(id -u)" = 0 ]; then
     if ! command -v certutil >/dev/null 2>&1; then _apt install -y libnss3-tools >/dev/null 2>&1 || true; fi
-    # HOME is the user's here, so the CA lands in THEIR home; hand it back at once.
+    # The user creates their own CA (any certificate run does); root only adds it to the system store.
+    if [ ! -f "$pem" ]; then _bh_as_owner bash -c 't="$(mktemp -d)" && CAROOT="$1" mkcert -cert-file "$t/c.pem" -key-file "$t/k.pem" bhserve.test; rm -rf "${t:?}"' _ "$root" >/dev/null 2>&1 || true; fi
+    [ -f "$pem" ] || { warn "couldn't create the local certificate authority"; return 1; }
     CAROOT="$root" TRUST_STORES=system mkcert -install >/dev/null 2>&1 || warn "couldn't add the local CA to the system store"
     [ -d "$root" ] && chown -hR "$USER_NAME":"$GROUP_NAME" "$HOME/.local/share/mkcert" 2>/dev/null || true
   fi
@@ -977,20 +1000,33 @@ cmd_bootstrap(){
   [[ "$php" = auto || "$php" =~ ^php@[0-9]\.[0-9]$ ]] || die "--php must be auto or php@X.Y"
   [[ "$tools" =~ ^[a-z,]*$ ]] || die "invalid --tools"
   [ "$(id -u)" = 0 ] || die "setup needs admin — run: sudo bhserve bootstrap"
-  cmd_init >/dev/null
-  local log="$BH_HOME/logs/setup.log" failed=0; rm -f "$log"; : > "$log"
+  # The home folder is the user's, so the user (not root) creates it and writes the log.
+  _bh_run_user init >/dev/null || die "could not prepare $BH_HOME"
+  local log="$BH_HOME/logs/setup.log" out failed=0; out="$(mktemp)"
+  _bh_as_owner rm -f "$log"
+  _put(){ _bh_as_owner bash -c 'cat >> "$1"' _ "$log"; }
+  # MariaDB and MySQL replace each other (apt removes the other one): keep the one that is there.
+  if [ "$db" = mariadb ] && svc_installed mysql; then db=mysql; echo "MySQL is already installed — keeping it" | _put
+  elif [ "$db" = mysql ] && svc_installed mariadb; then db=mariadb; echo "MariaDB is already installed — keeping it" | _put; fi
   _step(){ # key command…
-    local key="$1"; shift
-    printf '@@step %s run\n' "$key" >> "$log"
-    if ( "$@" ) >> "$log" 2>&1 </dev/null; then printf '@@step %s ok\n' "$key" >> "$log"; ok "$key"
-    else printf '@@step %s fail\n' "$key" >> "$log"; no "$key"; failed=1; fi
+    local key="$1" res=ok; shift
+    printf '@@step %s run\n' "$key" | _put
+    ( "$@" ) > "$out" 2>&1 </dev/null || res=fail
+    { cat "$out"; printf '@@step %s %s\n' "$key" "$res"; } | _put
+    if [ "$res" = ok ]; then ok "$key"; else no "$key"; failed=1; fi
   }
-  _apt_update_once >> "$log" 2>&1 || true
+  _apt_update_once > "$out" 2>&1 || true
   if [ "$php" = auto ]; then php="$(_bh_php_auto)"; fi
-  _do_web(){ if [ "$web" = apache ]; then cmd_install nginx httpd && enable_svc httpd && cmd_config set default_web apache; else cmd_install nginx; fi; }
+  _do_web(){ if [ "$web" = apache ]; then cmd_install nginx httpd && enable_svc httpd && cmd_config set default_web apache; else cmd_install nginx && cmd_config set default_web nginx; fi; }
   _do_php(){ cmd_install "$php" && enable_svc "$php" && cmd_config set default_php "$php"; }
   _do_https(){ cmd_install mkcert && _bh_ca_trust; }
-  _do_start(){ start_all; nginx_running && curl -s -o /dev/null --max-time 5 http://127.0.0.1/; }
+  _do_start(){
+    start_all
+    # Only "does it accept connections": the default server drops requests for unknown names on purpose.
+    nginx_running && ( exec 3<>"/dev/tcp/127.0.0.1/$(jget http_port 80)" ) 2>/dev/null || { echo "the web server is not answering"; return 1; }
+    fpm_running "$php" || { echo "$php is not running"; return 1; }
+    [ "$db" = none ] || brew_svc_running "$db" || { echo "$db is not running"; return 1; }
+  }
   _do_boot(){ cmd_loginitem enable && cmd_config set autostart true && loginitem_enabled; }
   _step web _do_web
   _step php _do_php
@@ -1003,6 +1039,7 @@ cmd_bootstrap(){
   _do_mail(){ cmd_install mailpit && cmd_mailpit setup; }
   case ",$tools," in *,mailpit,*) _step mailpit _do_mail ;; esac
   if [ "$boot" = 1 ]; then _step boot _do_boot; fi
+  rm -f "$out"
   if [ "$failed" = 0 ]; then ok "BHServe is ready — add your first site"; else die "some steps failed — see Logs › setup.log"; fi
 }
 
@@ -1132,8 +1169,8 @@ php_ioncube(){
     ( cd "$dir" && unzip -oq loaders.zip ) || die "unzip failed"
     ok "loaders in $dir/ioncube"
   fi
-  local IFS='|' key formula probe role
-  while read -r key formula probe role; do
+  local key formula probe role
+  while IFS='|' read -r key formula probe role; do
     [ "$role" = php ] || continue
     svc_installed "$key" || continue
     [ "$target" = all ] || [ "$target" = "$key" ] || [ "$target" = "$(php_label "$key")" ] || continue
@@ -1165,9 +1202,9 @@ php_ioncube(){
 php_status(){
   # Same as the shared version, but "configured" is detected at the DISTRO conf.d path this
   # platform writes to (the shared version only looks in BHServe's own conf.d).
-  local IFS='|' key formula probe role
+  local key formula probe role
   hdr "PHP versions"
-  while read -r key formula probe role; do
+  while IFS='|' read -r key formula probe role; do
     [ "$role" = php ] || continue
     svc_installed "$key" || continue
     local b="${BREW_PREFIX}/${probe}" ic="no" mm; mm="$(php_mm "$key")"

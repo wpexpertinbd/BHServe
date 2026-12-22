@@ -42,8 +42,10 @@ export default function Setup({ onDone }: { onDone(): void }) {
   const raw = s.snap?.config.default_php ?? "8.4";
   const defPhp = raw.startsWith("php@") ? raw : `php@${raw}`;
   const [php, setPhp] = useState(linux ? "auto" : defPhp);
-  const [web, setWeb] = useState("nginx");
-  const [db, setDb] = useState("mariadb");
+  const [web, setWeb] = useState(s.snap?.config.default_web === "apache" ? "apache" : "nginx");
+  // MariaDB and MySQL replace each other, so with one installed the other is not offered.
+  const haveDb = ["mariadb", "mysql"].find((k) => has(s.snap, k));
+  const [db, setDb] = useState(haveDb ?? "mariadb");
   const [tools, setTools] = useState({ phpmyadmin: true, adminer: false, mailpit: false });
   const [boot, setBoot] = useState(true);
 
@@ -108,7 +110,7 @@ export default function Setup({ onDone }: { onDone(): void }) {
     const jobs: Record<string, () => Promise<boolean>> = {
       web: async () => {
         if (!(await install("nginx"))) return false;
-        if (web !== "apache") return true;
+        if (web !== "apache") return s.runUser(["config", "set", "default_web", "nginx"], "saving…");
         const key = os === "windows" && (await s.reload())?.services.some((x) => x.key === "apache") ? "apache" : "httpd";
         return (await install(key)) && (await s.runUser(["enable", key], "saving…")) && (await s.runUser(["config", "set", "default_web", "apache"], "saving…"));
       },
@@ -116,7 +118,10 @@ export default function Setup({ onDone }: { onDone(): void }) {
       db: () => install(db),
       https: async () => (await install("mkcert")) && (!mac || (await install("dnsmasq"))),
       nopassword: async () => !!s.snap?.helper || adminHelper(),
-      start: async () => { const snap = await s.reload(); await s.control("start", "all", snap); return up(await s.reload(), "nginx"); },
+      start: async () => { const snap = await s.reload(); await s.control("start", "all", snap);
+        const now = await s.reload();
+        return up(now, "nginx") && up(now, php) && (db === "none" || up(now, db));
+      },
       phpmyadmin: () => toolSite("phpmyadmin", ["pma", "install"]),
       adminer: () => toolSite("adminer", ["adminer", "install"]),
       mailpit: async () => (await install("mailpit")) && toolSite("mailpit", ["mailpit", "setup"]),
@@ -218,8 +223,8 @@ export default function Setup({ onDone }: { onDone(): void }) {
             </Choice>
             <Choice icon="database" tint="orange" title="Database" sub={db === "none" ? "WordPress and most PHP apps need one" : "User root, no password, this computer only"}>
               <select aria-label="Database" className="field" value={db} onChange={(e) => setDb(e.target.value)}>
-                <option value="mariadb">MariaDB (recommended)</option>
-                <option value="mysql">MySQL</option>
+                {haveDb !== "mysql" && <option value="mariadb">MariaDB ({haveDb ? "installed" : "recommended"})</option>}
+                {haveDb !== "mariadb" && <option value="mysql">MySQL{haveDb ? " (installed)" : ""}</option>}
                 <option value="none">None</option>
               </select>
             </Choice>
@@ -233,9 +238,11 @@ export default function Setup({ onDone }: { onDone(): void }) {
             <Choice icon="bolt" tint="amber" title="Start with the computer" sub="Your sites are up after every restart">
               <Check label="On" on={boot} set={setBoot} />
             </Choice>
+            <Choice icon="check" tint="green" title="Always included" sub={`HTTPS certificates (mkcert) and .${s.snap?.config.tld ?? "test"} names (${mac ? "dnsmasq" : "hosts file"})`}>
+              <span className="badge">Included</span>
+            </Choice>
           </div>
           <p className="muted small setup-note">
-            Trusted HTTPS for your .{s.snap?.config.tld ?? "test"} sites is included.{" "}
             {linux ? "You enter your password once. After that, starting and stopping no longer asks: ports 80 and up are opened to normal users on this computer, so nginx and PHP run as you, not as root."
               : mac ? "macOS asks for your password a few times: to allow the web ports, for *.test names and to trust the certificate."
                 : "Windows may ask for permission a few times."}

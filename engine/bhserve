@@ -79,8 +79,8 @@ svc_enabled(){
 }
 materialize_enabled(){
   local f; f="$(ENABLED_FILE)"; [ -f "$f" ] && return 0
-  local IFS='|' key _a _b _c; : > "$f"
-  while read -r key _a _b _c; do [ -n "$key" ] && svc_default_enabled "$key" && echo "$key" >> "$f"; done < <(services)
+  local key _a _b _c; : > "$f"
+  while IFS='|' read -r key _a _b _c; do [ -n "$key" ] && svc_default_enabled "$key" && echo "$key" >> "$f"; done < <(services)
   return 0
 }
 enable_svc(){ materialize_enabled; local f; f="$(ENABLED_FILE)"; grep -qxF "$1" "$f" || echo "$1" >> "$f"; }
@@ -292,8 +292,8 @@ cmd_update() {
   brew update >/dev/null 2>&1 || true
   if [ "$1" = all ]; then
     hdr "Updating all installed services → latest stable"
-    local IFS='|' key _f _p _r
-    while read -r key _f _p _r; do
+    local key _f _p _r
+    while IFS='|' read -r key _f _p _r; do
       [ -n "$key" ] || continue; svc_installed "$key" || continue
       # </dev/null is REQUIRED: brew (and brew services) read stdin, which here is the
       # `services` stream feeding this loop — without it the first upgrade swallows the
@@ -1743,7 +1743,8 @@ mac_ca_trust(){
   [ -f "$root/rootCA.pem" ] || return 0
   /usr/bin/security verify-cert -c "$root/rootCA.pem" >/dev/null 2>&1 && return 0
   /usr/bin/security add-trusted-cert -r trustRoot -k "$HOME/Library/Keychains/login.keychain-db" "$root/rootCA.pem" >/dev/null 2>&1 \
-    && ok "HTTPS certificates trusted on this Mac" || warn "the local certificate authority was not trusted — sites will show a warning until you reinstall HTTPS and approve it"
+    && { ok "HTTPS certificates trusted on this Mac"; return 0; }
+  return 1
 }
 cmd_secure() {
   need_init
@@ -1751,7 +1752,7 @@ cmd_secure() {
   svc_installed mkcert || die "mkcert not installed — run: bhserve install mkcert"
   local mkc="$BREW_PREFIX/bin/mkcert" domain="$1"
   hdr "Provisioning trusted cert for $domain"
-  mac_ca_trust
+  local trusted=1; mac_ca_trust || trusted=0
   if [ ! -d "$("$mkc" -CAROOT)" ] || [ ! -f "$("$mkc" -CAROOT)/rootCA.pem" ]; then
     warn "local CA not installed yet — running 'mkcert -install' (will prompt for sudo/keychain)"
     "$mkc" -install || die "mkcert -install failed"
@@ -1762,6 +1763,7 @@ cmd_secure() {
   ( cd "$BH_HOME/certs" && "$mkc" -cert-file "$domain.pem" -key-file "$domain-key.pem" $names ) \
     && ok "cert: $BH_HOME/certs/$domain.pem" || die "mkcert failed"
   _rerender_site_vhost "$domain"
+  [ "$trusted" = 1 ] || die "https://$domain works, but this Mac does not trust its certificate yet, so browsers will warn. Reinstall HTTPS for the site and approve the macOS password window."
   ok "secured: https://$domain"
 }
 
@@ -2083,8 +2085,8 @@ _start_all_core(){
     ( fpm_start "$pk" ) || warn "$pk failed to start (continuing)"
   done
   fi
-  local IFS='|' key formula probe role
-  while read -r key formula probe role; do
+  local key formula probe role
+  while IFS='|' read -r key formula probe role; do
     [ -n "$key" ] || continue
     svc_installed "$key" || continue
     if [ "$key" = php ] && php_bare_dup >/dev/null; then fpm_stop php >/dev/null 2>&1 || true; continue; fi
@@ -2152,8 +2154,8 @@ _stop_all_core(){
   [ -n "${BHSERVE_SKIP_ROOT_ROLES:-}" ] || nginx_stop
   apache_running && apache_stop || true
   local k; for k in $(fpm_keys); do fpm_stop "$k"; done
-  local IFS='|' key formula probe role
-  while read -r key formula probe role; do
+  local key formula probe role
+  while IFS='|' read -r key formula probe role; do
     [ -n "$key" ] || continue
     case "$role" in db|cache|mail) svc_installed "$key" && brew_svc stop "$key" </dev/null >/dev/null 2>&1 || true ;; esac
   done < <(services)
@@ -2605,8 +2607,8 @@ php_ini_path(){
     local src=""
     for t in "$dir/php.ini-development" "$dir/php.ini-production"; do [ -f "$t" ] && { src="$t"; break; }; done
     if [ -z "$src" ]; then
-      local IFS='|' k _f _p _r sb
-      while read -r k _f _p _r; do
+      local k _f _p _r sb
+      while IFS='|' read -r k _f _p _r; do
         [ "$_r" = php ] || continue; [ "$k" = "$key" ] && continue
         svc_installed "$k" || continue
         sb="$(php_cli_bin "$k")"; [ -x "$sb" ] || continue
@@ -2685,8 +2687,8 @@ php_ioncube(){
     ok "loaders in $dir/ioncube"
   fi
   # configure each installed php (or one)
-  local IFS='|' key formula probe role
-  while read -r key formula probe role; do
+  local key formula probe role
+  while IFS='|' read -r key formula probe role; do
     [ "$role" = php ] || continue
     svc_installed "$key" || continue
     [ "$target" = all ] || [ "$target" = "$key" ] || [ "$target" = "$(php_label "$key")" ] || continue
@@ -2712,9 +2714,9 @@ php_ioncube(){
 }
 
 php_status(){
-  local IFS='|' key formula probe role
+  local key formula probe role
   hdr "PHP versions"
-  while read -r key formula probe role; do
+  while IFS='|' read -r key formula probe role; do
     [ "$role" = php ] || continue
     svc_installed "$key" || continue
     local b="${BREW_PREFIX}/${probe}" ic="no" cd_dir
@@ -3110,8 +3112,7 @@ cmd_api() {
   local brewlist; brewlist="$(brew services list 2>/dev/null || true)"
   local svcs="" first=1 hidephp=""
   php_bare_dup >/dev/null && hidephp=1
-  local IFS='|'
-  while read -r key formula probe role; do
+  while IFS='|' read -r key formula probe role; do
     [ -z "$key" ] && continue
     [ "$key" = php ] && [ -n "$hidephp" ] && continue
     local installed=false running=false version=""
@@ -3189,8 +3190,7 @@ cmd_doctor() {
   [ -d "$BH_HOME" ] && ok "config root: $BH_HOME" || warn "not initialized — run: bhserve init"
 
   hdr "Engines (installed via Homebrew)"
-  local IFS='|'
-  while read -r key formula probe role; do
+  while IFS='|' read -r key formula probe role; do
     [ -z "$key" ] && continue
     local bin="$BREW_PREFIX/$probe"
     if [ -x "$bin" ]; then
@@ -3268,7 +3268,7 @@ case "${1:-doctor}" in
   doctor)  cmd_doctor ;;
   status)  cmd_status ;;
   api)     cmd_api ;;
-  bootstrap) cmd_bootstrap ;;
+  bootstrap) shift; cmd_bootstrap "$@" ;;
   install) shift; cmd_install "$@" ;;
   update)  shift; cmd_update "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
