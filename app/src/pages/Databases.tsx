@@ -280,7 +280,7 @@ function ServerRow({ label, svcKey, isMysqlFamily, rootStatus, onRootPassword }:
 
   return (
     <div className="row wrap">
-      <Dot on={running} />
+      <Dot on={running} idle={installed} />
       <div className="row-main">
         <div style={{ fontWeight: 500 }}>{title}</div>
         <div className="muted small">{status}</div>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { MANAGEABLE, ROLES, shortVersion, type Service } from "../types";
+import { MANAGEABLE, ROLES, serviceState, shortVersion, type Service } from "../types";
 import { Confirm, Dot, Modal, MenuPanel } from "../ui";
 import { Icon } from "../icons";
 
@@ -33,13 +33,14 @@ function Row({ svc }: { svc: Service }) {
   const [ini, setIni] = useState(false);
   const manageable = MANAGEABLE.includes(svc.role) && svc.installed;
   const auto = !!svc.enabled;
+  const state = serviceState(svc);
 
   return (
     <div className="row">
-      <Dot on={svc.running} />
+      <Dot on={state === "Running" || state === "Ready"} idle={state === "Stopped"} />
       <div className="row-main">
         <div className="mono">{svc.key}</div>
-        <div className="muted small">{svc.installed ? shortVersion(svc.version) : "not installed"}</div>
+        <div className="muted small">{[state, svc.installed ? shortVersion(svc.version) : ""].filter(Boolean).join(" · ")}</div>
       </div>
       {manageable && (
         <button

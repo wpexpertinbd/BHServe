@@ -76,14 +76,15 @@ export default function Dashboard({ go }: { go(page: string): void }) {
   return (
     <div className="stack">
       <div className="cards">
-        <Card icon="globe" tint="blue" title="Web Server" on={!!web?.running} value={web?.running ? "nginx" : "Stopped"}
+        <Card icon="globe" tint="blue" title="Web Server" on={!!web?.running} idle={!!web?.installed} value={web?.running ? "nginx" : web?.installed ? "Stopped" : "Not installed"}
           sub={web?.running ? `${shortVersion(web.version)} · ${sites.length} sites` : `${sites.length} sites`} />
-        <Card icon="code" tint="violet" title="PHP" on={phpRunning.length > 0} value={phpRunning.length ? phpRunning.join(", ") : "Stopped"}
+        <Card icon="code" tint="violet" title="PHP" on={phpRunning.length > 0} idle={php.some((x) => x.installed)}
+          value={phpRunning.length ? phpRunning.join(", ") : php.some((x) => x.installed) ? "Stopped" : "Not installed"}
           sub={`${php.filter((x) => x.installed).length} installed`} />
-        <Card icon="database" tint="orange" title="Database" on={!!db?.running}
+        <Card icon="database" tint="orange" title="Database" on={!!db?.running} idle={!!db}
           value={db?.running ? (db.key === "mysql" ? "MySQL" : "MariaDB") : db ? "Stopped" : "Not installed"}
           sub={db ? shortVersion(db.version) : "—"} />
-        <Card icon="bolt" tint="amber" title="Cache" on={caches.some((c) => c.running)}
+        <Card icon="bolt" tint="amber" title="Cache" on={caches.some((c) => c.running)} idle={caches.length > 0}
           value={caches.length ? caches.filter((c) => c.running).map((c) => c.key).join(", ") || "Stopped" : "None"}
           sub={`${caches.length} installed`} />
       </div>
@@ -125,7 +126,7 @@ export default function Dashboard({ go }: { go(page: string): void }) {
             const on = site.node ? !!site.feRunning : site.python ? !!site.pyRunning : site.enabled !== false;
             return (
               <div className="row" key={site.name}>
-                <Dot on={on} />
+                <Dot on={on} idle />
                 <div className="row-main">
                   <div className="site-name">{site.domain}</div>
                   <div className="muted small">
@@ -219,11 +220,11 @@ function Usage({ title, value, sub, icon, tint, percent, ready, invert }: {
   );
 }
 
-function Card({ title, value, sub, on, icon, tint }: { title: string; value: string; sub: string; on: boolean; icon: IconName; tint: string }) {
+function Card({ title, value, sub, on, idle, icon, tint }: { title: string; value: string; sub: string; on: boolean; idle: boolean; icon: IconName; tint: string }) {
   return (
     <div className="card stat">
       <div className="stat-top">
-        <div className="stat-title"><Dot on={on} /> {title}</div>
+        <div className="stat-title"><Dot on={on} idle={idle} /> {title}</div>
         <span className={`tile ${tint}`}><Icon name={icon} size={18} /></span>
       </div>
       <div className="stat-value" title={value}>{value}</div>

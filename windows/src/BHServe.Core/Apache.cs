@@ -44,17 +44,17 @@ public static class Apache
         ServerRoot "{{Fwd(root)}}"
         Listen 127.0.0.1:{{Port}}
         # (the winnt MPM is compiled into httpd.exe on Windows — no LoadModule needed)
-        LoadModule authz_core_module {{mods}}/mod_authz_core.so
-        LoadModule dir_module {{mods}}/mod_dir.so
-        LoadModule mime_module {{mods}}/mod_mime.so
-        LoadModule rewrite_module {{mods}}/mod_rewrite.so
-        LoadModule headers_module {{mods}}/mod_headers.so
-        LoadModule setenvif_module {{mods}}/mod_setenvif.so
-        LoadModule log_config_module {{mods}}/mod_log_config.so
-        LoadModule env_module {{mods}}/mod_env.so
-        LoadModule alias_module {{mods}}/mod_alias.so
-        LoadModule cgi_module {{mods}}/mod_cgi.so
-        LoadModule actions_module {{mods}}/mod_actions.so
+        LoadModule authz_core_module "{{mods}}/mod_authz_core.so"
+        LoadModule dir_module "{{mods}}/mod_dir.so"
+        LoadModule mime_module "{{mods}}/mod_mime.so"
+        LoadModule rewrite_module "{{mods}}/mod_rewrite.so"
+        LoadModule headers_module "{{mods}}/mod_headers.so"
+        LoadModule setenvif_module "{{mods}}/mod_setenvif.so"
+        LoadModule log_config_module "{{mods}}/mod_log_config.so"
+        LoadModule env_module "{{mods}}/mod_env.so"
+        LoadModule alias_module "{{mods}}/mod_alias.so"
+        LoadModule cgi_module "{{mods}}/mod_cgi.so"
+        LoadModule actions_module "{{mods}}/mod_actions.so"
         ServerName localhost
         PidFile "{{home}}/run/httpd.pid"
         DefaultRuntimeDir "{{home}}/run"

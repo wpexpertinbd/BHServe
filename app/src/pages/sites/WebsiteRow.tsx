@@ -50,7 +50,7 @@ export function WebsiteRow({ site }: { site: Site }) {
 
   return (
     <div className="row site-row">
-      <Dot on={runDot(site)} />
+      <Dot on={runDot(site)} idle />
       <div className="row-main">
         <div className="site-name">{site.name}</div>
         <div className="muted small" title={site.domain}>{site.domain}</div>

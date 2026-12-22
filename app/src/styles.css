@@ -123,6 +123,7 @@ button { font: inherit; color: inherit; }
 .stat-value { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; margin: 8px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: color-mix(in srgb, var(--muted) 45%, transparent); flex: none; display: inline-block; }
+.dot.idle { background: var(--amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 22%, transparent); }
 .dot.on { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
 
 /* ── buttons ── */

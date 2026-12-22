@@ -124,7 +124,7 @@ function AppRow({ site }: { site: Site }) {
 
   return (
     <div className="row pg-app-row">
-      <Dot on={running} />
+      <Dot on={running} idle />
       <div className="row-main">
         <div>{site.name}</div>
         <div className="muted small">{site.domain}</div>

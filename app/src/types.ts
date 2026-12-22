@@ -93,3 +93,10 @@ export function shortVersion(v: string): string {
 
 /** Roles the engine can start/stop (ServicesView.swift `manageable`). */
 export const MANAGEABLE = ["php", "web", "db", "cache", "mail", "dns"];
+
+/** mkcert, fnm and python are tools: nothing keeps running, so once installed they are ready to use. */
+export function serviceState(s: Service): "Running" | "Ready" | "Stopped" | "Not installed" {
+  if (!s.installed) return "Not installed";
+  if (!MANAGEABLE.includes(s.role)) return "Ready";
+  return s.running ? "Running" : "Stopped";
+}

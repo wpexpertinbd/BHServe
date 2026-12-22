@@ -32,7 +32,8 @@ export function Confirm({ title, body, action, onYes, onNo }: {
   );
 }
 
-export const Dot = ({ on }: { on: boolean }) => <span className={`dot ${on ? "on" : ""}`} />;
+/** Green = working, yellow = there but not running, grey = not installed. */
+export const Dot = ({ on, idle }: { on: boolean; idle?: boolean }) => <span className={`dot ${on ? "on" : idle ? "idle" : ""}`} />;
 
 /** The panel of a "…" menu; its parent (.menu-wrap) holds the button. Placed against the WINDOW, so no
  *  list, card or page edge can cut it off: below the button if it fits, else above, else scrolled. */
