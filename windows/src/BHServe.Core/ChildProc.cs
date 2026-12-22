@@ -28,12 +28,45 @@ public static class ChildProc
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint SetErrorMode(uint uMode);
 
+    private const uint HANDLE_FLAG_INHERIT = 1;
+    private static readonly object Gate = new();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetHandleInformation(IntPtr h, out uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+
+    /// <summary>Keep our own stdout/stderr out of the child. Redirecting the child's output does not do
+    /// that: Windows hands over EVERY inheritable handle, so nginx and mysqld held the pipe the app reads
+    /// from us, and "Start All" never ended although everything was running. Returns what to restore.</summary>
+    private static List<IntPtr> HideOwnOutput()
+    {
+        var hidden = new List<IntPtr>();
+        foreach (var n in new[] { -11, -12 })
+        {
+            var h = GetStdHandle(n);
+            if (h != IntPtr.Zero && h != new IntPtr(-1) && GetHandleInformation(h, out var f) && (f & HANDLE_FLAG_INHERIT) != 0
+                && SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0)) hidden.Add(h);
+        }
+        return hidden;
+    }
+
     /// <summary>Process.Start, but the child (and its children) inherit a no-dialog error mode.
     /// Our own error mode is restored immediately, so a BHServe crash still reports normally.</summary>
     public static Process? Start(ProcessStartInfo psi)
     {
-        var prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-        try { return Process.Start(psi); }
-        finally { SetErrorMode(prev); }
+        lock (Gate)
+        {
+            var prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+            var hidden = HideOwnOutput();
+            try { return Process.Start(psi); }
+            finally
+            {
+                foreach (var h in hidden) SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+                SetErrorMode(prev);
+            }
+        }
     }
 }

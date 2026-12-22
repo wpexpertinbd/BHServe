@@ -107,7 +107,7 @@ jobs:
       - name: contract smoke test (the engine answers the GUI's api)
         shell: pwsh
         run: |
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "bhs-data"
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "bhs data"   # a user name with a space
           $cli = "app\stage-windows\bhserve.exe"
           & $cli init | Out-Null
           $j = & $cli api | ConvertFrom-Json
@@ -116,6 +116,23 @@ jobs:
           & $cli logs --list | ConvertFrom-Json | Out-Null
           & $cli start dnsmasq; if ($LASTEXITCODE -ne 0) { throw "dnsmasq alias not a no-op" }
           "api ok: $($j.services.Count) services"
+      - name: servers start and the app gets its answer (path with a space)
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "bhs data"
+          $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path
+          Stop-Service W3SVC, MySQL* -Force -ErrorAction SilentlyContinue
+          foreach ($k in "nginx", "mariadb", "mkcert") { & $cli install $k; if ($LASTEXITCODE -ne 0) { throw "install $k" } }
+          foreach ($k in "nginx", "mariadb") {
+            # Like the app: read the output to its end. A server that keeps our pipe open would hang it.
+            $i = [Diagnostics.ProcessStartInfo]::new($cli, "start $k"); $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($i); $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+            if (-not [Threading.Tasks.Task]::WaitAll(@($o, $e), 60000)) { throw "start $k never ended" }
+            $p.WaitForExit(); "$($o.Result) $($e.Result)"; if ($p.ExitCode -ne 0) { throw "start $k failed" }
+          }
+          foreach ($port in 80, 3306) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port" } }
+          & $cli stop all
       - name: checksums
         shell: pwsh
         run: |
