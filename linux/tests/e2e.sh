@@ -87,7 +87,8 @@ L="$(dirname "$(readlink -f "$0")")/adminer-login.sh"
 t "Adminer logs in to MariaDB by itself" "$L" https://adminer.test server root
 PG="$(adm api | grep -o 'postgresql@[0-9]*' | head -1)"
 t "PostgreSQL installs ($PG)" adm install "$PG"
-t "PostgreSQL starts" adm start "$PG"
+t "PostgreSQL starts, no password" usr start "$PG"
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/postgresql/.s.PGSQL.5432 ] && break; sleep 0.5; done
 t "Adminer logs in to PostgreSQL by itself" "$L" https://adminer.test pgsql "$U"
 t "the user can create a PostgreSQL database" usr db create e2epg --engine pg
 t "another address gets no automatic login" "$L" https://127.0.0.1 server root evil.example
