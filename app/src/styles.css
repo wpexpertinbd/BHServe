@@ -105,7 +105,9 @@ button { font: inherit; color: inherit; }
 .group-title { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .section-head { display: flex; align-items: center; justify-content: space-between; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
-.list { overflow: hidden; }
+/* no overflow:hidden here: it cut off the row menus. Round the end rows instead. */
+.list > .row:first-child { border-top-left-radius: calc(var(--radius) - 1px); border-top-right-radius: calc(var(--radius) - 1px); }
+.list > .row:last-child { border-bottom-left-radius: calc(var(--radius) - 1px); border-bottom-right-radius: calc(var(--radius) - 1px); }
 .list .row + .row { border-top: 1px solid var(--line); }
 .row { display: flex; align-items: center; gap: 12px; padding: 10px 16px; min-height: 54px; transition: background 0.12s; }
 .list .row:hover { background: var(--hover); }
@@ -146,7 +148,7 @@ button { font: inherit; color: inherit; }
 /* ── menus ── */
 .menu-wrap { position: relative; }
 .menu {
-  position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; background: var(--card); border: 1px solid var(--line);
+  position: fixed; top: 0; left: 0; z-index: 45; overflow-y: auto; overscroll-behavior: contain; background: var(--card); border: 1px solid var(--line);
   border-radius: 10px; box-shadow: var(--shadow-lg); padding: 5px; min-width: 180px;
 }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: 6px; cursor: pointer; }

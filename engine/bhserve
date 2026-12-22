@@ -1731,12 +1731,27 @@ dnsmasq_stop(){
 }
 
 # ── HTTPS (mkcert) ──────────────────────────────────────────────────────────
+# macOS from the app: `mkcert -install` runs plain `sudo`, which has no terminal there and fails, so a
+# first-time user got untrusted sites. Trust the CA for this user instead (macOS shows its own password
+# window); no root needed. In a terminal, and once trusted, nothing changes.
+mac_ca_trust(){
+  [ "$(uname)" = Darwin ] && [ "${BHSERVE_GUI:-}" = 1 ] && [ "$(id -u)" != 0 ] || return 0
+  local mkc="$BREW_PREFIX/bin/mkcert" root t; root="$("$mkc" -CAROOT 2>/dev/null)"; [ -n "$root" ] || return 0
+  if [ ! -f "$root/rootCA.pem" ]; then   # any certificate run creates the CA
+    t="$(mktemp -d)"; "$mkc" -cert-file "$t/c.pem" -key-file "$t/k.pem" bhserve.test >/dev/null 2>&1 || true; rm -rf "${t:?}"
+  fi
+  [ -f "$root/rootCA.pem" ] || return 0
+  /usr/bin/security verify-cert -c "$root/rootCA.pem" >/dev/null 2>&1 && return 0
+  /usr/bin/security add-trusted-cert -r trustRoot -k "$HOME/Library/Keychains/login.keychain-db" "$root/rootCA.pem" >/dev/null 2>&1 \
+    && ok "HTTPS certificates trusted on this Mac" || warn "the local certificate authority was not trusted — sites will show a warning until you reinstall HTTPS and approve it"
+}
 cmd_secure() {
   need_init
   [ $# -ge 1 ] || die "usage: bhserve secure <domain>   (e.g. myapp.test)"
   svc_installed mkcert || die "mkcert not installed — run: bhserve install mkcert"
   local mkc="$BREW_PREFIX/bin/mkcert" domain="$1"
   hdr "Provisioning trusted cert for $domain"
+  mac_ca_trust
   if [ ! -d "$("$mkc" -CAROOT)" ] || [ ! -f "$("$mkc" -CAROOT)/rootCA.pem" ]; then
     warn "local CA not installed yet — running 'mkcert -install' (will prompt for sudo/keychain)"
     "$mkc" -install || die "mkcert -install failed"

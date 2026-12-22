@@ -56,14 +56,37 @@ Keywords=php;nginx;apache;mariadb;mysql;postgresql;wordpress;localhost;server;la
 StartupNotify=true
 DESKTOP
 
+# One admin prompt per few minutes for the app (auth_admin_keep is tied to the asking process).
+mkdir -p "$PKG/usr/share/polkit-1/actions"
+cat > "$PKG/usr/share/polkit-1/actions/$APPID.policy" <<'POLICY'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>BiswasHost</vendor>
+  <vendor_url>https://www.biswashost.com</vendor_url>
+  <action id="com.biswashost.bhserve">
+    <description>Set up and control the local web server</description>
+    <message>BHServe needs your password to change web services on this computer</message>
+    <icon_name>com.biswashost.bhserve</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/bhserve/engine/bhserve</annotate>
+  </action>
+</policyconfig>
+POLICY
+
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: bhserve
 Version: $VERSION
 Section: web
 Priority: optional
 Architecture: $ARCH
-Depends: bash, curl, unzip, libglib2.0-bin, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1
-Recommends: libnss3-tools, policykit-1, software-properties-common
+Depends: bash, curl, unzip, libnss3-tools, pkexec | policykit-1, libglib2.0-bin, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1
+Recommends: software-properties-common
 Maintainer: BiswasHost <support@biswashost.com>
 Homepage: https://www.biswashost.com
 Description: Free local web server (nginx/PHP/MariaDB) with a desktop control panel

@@ -8,7 +8,7 @@ name: tauri app
 on:
   push:
     branches: [tauri-phase1]
-    paths: ["app/**", "engine/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
+    paths: ["app/**", "engine/**", "linux/tests/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -71,6 +71,13 @@ jobs:
           ldd /usr/lib/bhserve/BHServe | grep -q 'not found' && { ldd /usr/lib/bhserve/BHServe; exit 1; } || true
           bhserve help >/dev/null || true
           cd app/dist-linux && sha256sum *.deb > SHA256SUMS-linux-${{ matrix.arch }}
+      - name: end-to-end (setup, HTTPS in Chrome, no passwords, boot)
+        run: |
+          # the runner's own MySQL/Apache/PHP would hide what a fresh computer does
+          sudo systemctl stop mysql apache2 nginx 2>/dev/null || true
+          sudo apt-get purge -y 'mysql-*' >/dev/null 2>&1 || true
+          sudo rm -rf /var/lib/mysql /etc/mysql
+          sudo BHSERVE_E2E=1 linux/tests/e2e.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}

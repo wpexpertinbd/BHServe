@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "../../store";
 import type { Site } from "../../types";
-import { Modal } from "../../ui";
+import { Modal, MenuPanel } from "../../ui";
 import { useSiteActions } from "./actions";
 import { envRead, envWrite, pickFolder } from "./bridge";
 import "../sites.css";
@@ -38,7 +38,7 @@ export function Menu({ label, children, disabled }: { label: ReactNode; children
     <div className="menu-wrap" ref={ref}>
       <button className="circle gray" aria-label="More actions" title="More actions" aria-expanded={open}
         disabled={disabled} onClick={() => setOpen(!open)}>{label}</button>
-      {open && <div className="menu site-menu" role="menu">{children(() => setOpen(false))}</div>}
+      {open && <MenuPanel className="site-menu" role="menu">{children(() => setOpen(false))}</MenuPanel>}
     </div>
   );
 }

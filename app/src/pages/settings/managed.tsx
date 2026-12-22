@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "../../store";
 import type { Site } from "../../types";
-import { Confirm, Dot, Modal } from "../../ui";
+import { Confirm, Dot, Modal, MenuPanel } from "../../ui";
 import "../settings.css";
 import { Icon } from "../../icons";
 
@@ -145,7 +145,7 @@ function AppRow({ site }: { site: Site }) {
         <div className="menu-wrap" ref={ref}>
           <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
           {menu && (
-            <div className="menu">
+            <MenuPanel>
               <button onClick={pick(() => setLogs(true))}>{node ? "Process logs" : "Process log"}</button>
               {dir && <button onClick={pick(() => { invoke("open_folder", { path: dir }).catch((e) => s.setError(String(e))); })}>
                 {node ? "Open frontend folder" : "Open app folder"}</button>}
@@ -164,7 +164,7 @@ function AppRow({ site }: { site: Site }) {
               )}
               {/* Skipped here: "Manage subdomains…" lives with the Sites page port. */}
               <button className="danger" onClick={pick(() => setAskRemove(true))}>Delete</button>
-            </div>
+            </MenuPanel>
           )}
         </div>
       </div>

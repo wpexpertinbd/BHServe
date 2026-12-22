@@ -75,6 +75,8 @@ _bh_fix_ownership(){
   local _rc=$?   # preserve the real exit code — the GUI relies on it to detect failures
   { [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ]; } || return $_rc
   [ -d "$BH_HOME" ] && chown -R "$USER_NAME":"$GROUP_NAME" "$BH_HOME" 2>/dev/null || true
+  # mkcert run as root leaves the user's CA key root-only: later certificates could not be signed.
+  [ -d "$HOME/.local/share/mkcert" ] && chown -hR "$USER_NAME":"$GROUP_NAME" "$HOME/.local/share/mkcert" 2>/dev/null || true
   case "$_BH_VERB:$_BH_SUB" in
     site:add|pysite:add|nodesite:add)
       local sr; sr="$(jget sites_root "$HOME/BHServe/www" 2>/dev/null)"
@@ -378,7 +380,7 @@ cmd_install() {
         if _apt install -y "$pkg"; then _disable_system_unit postgresql; ok "$key installed"; else no "install $key failed"; failed=1; fi ;;
       mkcert)
         hdr "Installing mkcert + NSS tools  (apt)"
-        if _apt install -y mkcert libnss3-tools; then ok "mkcert installed"; else no "install mkcert failed"; failed=1; fi ;;
+        if _apt install -y mkcert libnss3-tools; then ok "mkcert installed"; _bh_ca_trust || true; else no "install mkcert failed"; failed=1; fi ;;
       *)
         hdr "Installing $key  ($pkg)"
         if _apt install -y "$pkg"; then ok "$key installed"; else no "install $key failed"; failed=1; fi ;;
@@ -764,6 +766,10 @@ cmd_loginitem(){
       # bake the desktop user's uid into the unit: at boot there is no PKEXEC_UID/SUDO_UID,
       # so the engine reads BHSERVE_OWNER_UID to run workers/sockets as the user (not root).
       local owner_uid; owner_uid="${_ru:-$(id -u "${USER_NAME:-$(id -un)}")}"
+      # With password-less control the whole stack runs as the user, at boot too — otherwise boot
+      # would leave a root-owned nginx/php-fpm that the user could not stop without a password.
+      local run_as=""
+      if _bh_rootless; then run_as="User=$USER_NAME"$'\n'"Environment=BHSERVE_GUI=1"$'\n'; fi
       cat > "$unit" <<UNIT
 [Unit]
 Description=BHServe — start local web services at boot
@@ -773,7 +779,7 @@ Wants=network.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment=BHSERVE_OWNER_UID=$owner_uid
+${run_as}Environment=BHSERVE_OWNER_UID=$owner_uid
 Environment=BHSERVE_HOME=$BH_HOME
 ExecStart=/bin/bash $engine start all
 ExecStop=/bin/bash $engine stop all
@@ -816,30 +822,188 @@ DESK
   esac
 }
 
-# ── Privileged helper (Linux): a SCOPED sudoers rule for the nginx binary ONLY ──
-# The macOS helper_install is brew/BSD-specific (wrong nginx path, `stat -f`, `-g wheel`).
-# On Linux we whitelist exactly /usr/sbin/nginx for the desktop user so the systemd --user
-# autostart can bind :80/:443 unattended. Nothing else is made passwordless — installs,
-# systemctl, mkcert, /etc/hosts writes all still go through a per-action polkit prompt.
-helper_installed(){ [ -f "$SUDOERS_FILE" ]; }
+# ── Password-less control (Linux) ─────────────────────────────────────────────
+# One admin approval, then start/stop/restart never ask again. Nothing of BHServe's own runs as root
+# for this: ports from 80 up are opened to normal users (net.ipv4.ip_unprivileged_port_start), so
+# nginx, Apache and PHP run entirely as the desktop user. The only sudo rule left is "start / stop /
+# restart these exact distro services" (databases, cache, mail). It replaces the ≤2.0.0 rule that let
+# the user run nginx as root, which with a user-editable config was as good as full root.
+# Installs, new sites (/etc/hosts) and certificates still ask.
+BH_PORT_CONF="/etc/sysctl.d/60-bhserve.conf"
+_bh_target_uid(){ if [ "$(id -u)" = 0 ]; then echo "${_ru:-0}"; else id -u; fi; }
+_bh_port_floor(){ cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo 1024; }
+_bh_rootless(){
+  [ -r "$BH_PORT_CONF" ] && grep -qx "# bhserve-user-uid=$(_bh_target_uid)" "$BH_PORT_CONF" 2>/dev/null \
+    && [ "$(_bh_port_floor)" -le 80 ]
+}
+needs_root_ports(){ local h; h="$(jget http_port 80)"; [ "$h" -lt "$(_bh_port_floor)" ]; }
+helper_installed(){ _bh_rootless; }
+
+_bh_own_home(){ chown -hR "$USER_NAME":"$GROUP_NAME" "$BH_HOME" 2>/dev/null || true; }
+# True when we are root but the user's own processes must stay the user's.
+_bh_must_drop(){ [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ] && _bh_rootless; }
+_bh_run_user(){
+  _bh_own_home
+  runuser -u "$USER_NAME" -- env HOME="$HOME" BHSERVE_HOME="$BH_HOME" BHSERVE_GUI=1 /bin/bash "$_bh_self" "$@" </dev/null
+}
+eval "$(declare -f nginx_start | sed '1s/^nginx_start/_bh_shared_nginx_start/')"
+nginx_start(){ if _bh_must_drop; then _bh_run_user start nginx; else _bh_shared_nginx_start; fi; }
+eval "$(declare -f fpm_start | sed '1s/^fpm_start/_bh_shared_fpm_start/')"
+fpm_start(){ if _bh_must_drop; then _bh_run_user start "$1"; else _bh_shared_fpm_start "$1"; fi; }
+eval "$(declare -f apache_start | sed '1s/^apache_start/_bh_shared_apache_start/')"
+apache_start(){ if _bh_must_drop; then _bh_run_user start httpd; else _bh_shared_apache_start; fi; }
+
+# Stop web + PHP whoever owns them, so they can come back under the right user.
+_bh_stop_web(){
+  ( nginx_stop ) >/dev/null 2>&1 || true
+  ( apache_stop ) >/dev/null 2>&1 || true
+  local k i=0
+  for k in $(fpm_keys); do ( fpm_stop "$k" ) >/dev/null 2>&1 || true; done
+  while pgrep -f "nginx: master.*$BH_HOME/nginx/nginx.conf|php-fpm: master.*$BH_HOME/|apache2 -f $BH_HOME/" >/dev/null 2>&1 && [ "$i" -lt 50 ]; do
+    i=$((i+1)); sleep 0.1
+  done
+}
 helper_install(){
-  [ "$(id -u)" = 0 ] || exec pkexec "$(readlink -f "$0")" helper install
-  local u tmp; u="${USER_NAME:-${SUDO_USER:-}}"
-  [ -n "$u" ] && [ "$u" != root ] || die "could not determine the desktop user"
+  [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper install"
+  local u="${USER_NAME:-}" uid tmp unit cmds="" was=0
+  uid="$(_bh_target_uid)"
+  [ -n "$u" ] && [ "$u" != root ] && [ "$uid" != 0 ] || die "could not determine the desktop user"
+  [[ "$u" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "user name '$u' can't be used in a sudo rule"
+  local sc; sc="$(command -v systemctl)" || die "systemd is needed for password-less control"
+  for unit in mariadb mysql postgresql redis-server memcached mailpit; do
+    cmds+="${cmds:+, }$sc start $unit, $sc stop $unit, $sc restart $unit"
+  done
   tmp="$(mktemp)"
-  cat > "$tmp" <<SUDO
-# BHServe — let $u start/stop/reload nginx (binds :80/:443) without a password.
-# Remove with: sudo bhserve helper uninstall
-Defaults:$u !requiretty
-$u ALL=(root) NOPASSWD: /usr/sbin/nginx
-SUDO
+  printf '# BHServe — let %s start/stop only these services without a password.\n# Remove with: sudo bhserve helper uninstall\n%s ALL=(root) NOPASSWD: %s\n' "$u" "$u" "$cmds" > "$tmp"
   visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "sudoers validation failed — not installed"; }
+  if nginx_running; then was=1; fi
+  _bh_stop_web
   install -m 0440 -o root -g root "$tmp" "$SUDOERS_FILE"; rm -f "$tmp"
-  ok "password-less nginx control enabled (autostart can bind :80/:443 unattended)"
+  printf '# BHServe — lets nginx run as your own user on ports 80/443 (no root, no password).\n# Remove with: sudo bhserve helper uninstall\n# bhserve-user-uid=%s\nnet.ipv4.ip_unprivileged_port_start = 80\n' "$uid" > "$BH_PORT_CONF"
+  chmod 0644 "$BH_PORT_CONF"
+  sysctl -q -p "$BH_PORT_CONF" >/dev/null 2>&1 || true
+  _bh_rootless || { rm -f "$BH_PORT_CONF" "$SUDOERS_FILE"; die "this system refused the port setting — password-less control is not available here"; }
+  _bh_own_home
+  if [ -f "$(_loginitem_unit)" ]; then ( cmd_loginitem enable ) >/dev/null 2>&1 || true; fi   # boot as the user too
+  ok "password-less control enabled — start/stop no longer asks for a password"
+  if [ "$was" = 1 ]; then ( _start_all_core ) || true; fi
 }
 helper_uninstall(){
-  [ "$(id -u)" = 0 ] || exec pkexec "$(readlink -f "$0")" helper uninstall
-  rm -f "$SUDOERS_FILE" && ok "privileged helper removed" || die "remove failed"
+  [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper uninstall"
+  local was=0; if nginx_running; then was=1; fi
+  _bh_stop_web
+  rm -f "$SUDOERS_FILE" "$BH_PORT_CONF" || die "remove failed"
+  sysctl -q -w net.ipv4.ip_unprivileged_port_start=1024 >/dev/null 2>&1 || true
+  if [ -f "$(_loginitem_unit)" ]; then ( cmd_loginitem enable ) >/dev/null 2>&1 || true; fi
+  ok "password-less control removed"
+  if [ "$was" = 1 ]; then ( _start_all_core ) || true; fi
+}
+
+# ── HTTPS trust (Linux) ───────────────────────────────────────────────────────
+# `mkcert -install` trusts its CA system-wide, but Chrome and Firefox ignore that store: each keeps its
+# own NSS database in the user's home, and mkcert silently skips a browser whose database is missing or
+# somewhere it doesn't know. It also ran only once, so a browser installed (or first opened) later never
+# trusted the sites. So we do the browser part ourselves, and repeat it (cheap) on every certificate/start.
+_bh_mkcert_root(){ echo "$HOME/.local/share/mkcert"; }
+_bh_nss_dirs(){
+  local d found=0
+  for d in "$HOME/.pki/nssdb" "${HOME}/.local/share/pki/nssdb"; do   # Chrome, Chromium, Edge, Brave…
+    [ -f "$d/cert9.db" ] && { found=1; echo "$d"; }
+  done
+  # Chrome not opened yet: create the database it will pick up (it prefers this path when present).
+  [ "$found" = 1 ] || echo "$HOME/.pki/nssdb"
+  for d in "$HOME"/snap/*/current/.pki/nssdb "$HOME"/snap/*/current/.local/share/pki/nssdb \
+           "$HOME"/.var/app/*/.pki/nssdb "$HOME"/.var/app/*/data/pki/nssdb \
+           "$HOME"/.mozilla/firefox/* "$HOME"/.config/mozilla/firefox/* \
+           "$HOME"/snap/firefox/common/.mozilla/firefox/* "$HOME"/snap/firefox/common/.config/mozilla/firefox/* \
+           "$HOME"/.var/app/org.mozilla.firefox/.mozilla/firefox/* "$HOME"/.var/app/org.mozilla.firefox/config/mozilla/firefox/*; do
+    [ -f "$d/cert9.db" ] && echo "$d"
+  done
+  return 0
+}
+_bh_as_owner(){ if [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ]; then runuser -u "$USER_NAME" -- env HOME="$HOME" "$@"; else "$@"; fi; }
+_bh_ca_trust(){
+  svc_installed mkcert || return 0
+  local root pem nick d good=0 bad=0; root="$(_bh_mkcert_root)"; pem="$root/rootCA.pem"
+  if [ "$(id -u)" = 0 ]; then
+    if ! command -v certutil >/dev/null 2>&1; then _apt install -y libnss3-tools >/dev/null 2>&1 || true; fi
+    # HOME is the user's here, so the CA lands in THEIR home; hand it back at once.
+    CAROOT="$root" TRUST_STORES=system mkcert -install >/dev/null 2>&1 || warn "couldn't add the local CA to the system store"
+    [ -d "$root" ] && chown -hR "$USER_NAME":"$GROUP_NAME" "$HOME/.local/share/mkcert" 2>/dev/null || true
+  fi
+  [ -f "$pem" ] || return 1
+  command -v certutil >/dev/null 2>&1 || { warn "certutil missing — browsers won't trust *.test (sudo apt install libnss3-tools)"; return 1; }
+  nick="BHServe local CA $(sha256sum "$pem" | cut -c1-12)"
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    if [ ! -f "$d/cert9.db" ]; then
+      _bh_as_owner mkdir -p "$d" && _bh_as_owner chmod 700 "$d" && _bh_as_owner certutil -N --empty-password -d "sql:$d" >/dev/null 2>&1 || { bad=$((bad+1)); continue; }
+    fi
+    if _bh_as_owner certutil -A -d "sql:$d" -t "C,," -n "$nick" -i "$pem" >/dev/null 2>&1; then good=$((good+1)); else bad=$((bad+1)); fi
+  done < <(_bh_nss_dirs)
+  [ "$bad" = 0 ] || warn "$bad browser profile(s) could not be updated"
+  [ "$good" -gt 0 ] || return 1
+  ok "HTTPS certificates trusted by this computer's browsers (reopen a browser that is already running)"
+}
+eval "$(declare -f cmd_secure | sed '1s/^cmd_secure/_bh_shared_cmd_secure/')"
+cmd_secure(){ _bh_ca_trust || true; _bh_shared_cmd_secure "$@"; }
+eval "$(declare -f site_autosecure | sed '1s/^site_autosecure/_bh_shared_site_autosecure/')"
+site_autosecure(){ _bh_ca_trust >/dev/null || true; _bh_shared_site_autosecure "$@"; }
+
+# ── Basic setup (the GUI's first-run wizard) ──────────────────────────────────
+# One privileged run = one password for the whole setup. Progress goes to logs/setup.log as
+# "@@step <key> run|ok|fail" lines, which the wizard reads while this runs.
+_bh_php_auto(){
+  local v k; k="$(php_key default)"
+  if svc_installed "$k"; then echo "$k"; return; fi
+  for v in "$(jget default_php 8.4)" 8.4 8.5 8.3 8.2; do
+    v="${v#php@}"
+    apt-cache policy "php$v-fpm" 2>/dev/null | grep -q 'Candidate: [0-9]' && { echo "php@$v"; return; }
+  done
+  echo "php@8.4"   # portable build
+}
+cmd_bootstrap(){
+  local web=nginx php=auto db=mariadb tools="phpmyadmin" boot=1
+  while [ $# -gt 0 ]; do case "$1" in
+    --web) web="${2:-}"; shift 2 ;;
+    --php) php="${2:-}"; shift 2 ;;
+    --db) db="${2:-}"; shift 2 ;;
+    --tools) tools="${2:-}"; shift 2 ;;
+    --no-boot) boot=0; shift ;;
+    *) die "unknown flag: $1" ;;
+  esac; done
+  case "$web" in nginx|apache) ;; *) die "--web must be nginx or apache" ;; esac
+  case "$db" in mariadb|mysql|none) ;; *) die "--db must be mariadb, mysql or none" ;; esac
+  [[ "$php" = auto || "$php" =~ ^php@[0-9]\.[0-9]$ ]] || die "--php must be auto or php@X.Y"
+  [[ "$tools" =~ ^[a-z,]*$ ]] || die "invalid --tools"
+  [ "$(id -u)" = 0 ] || die "setup needs admin — run: sudo bhserve bootstrap"
+  cmd_init >/dev/null
+  local log="$BH_HOME/logs/setup.log" failed=0; rm -f "$log"; : > "$log"
+  _step(){ # key command…
+    local key="$1"; shift
+    printf '@@step %s run\n' "$key" >> "$log"
+    if ( "$@" ) >> "$log" 2>&1 </dev/null; then printf '@@step %s ok\n' "$key" >> "$log"; ok "$key"
+    else printf '@@step %s fail\n' "$key" >> "$log"; no "$key"; failed=1; fi
+  }
+  _apt_update_once >> "$log" 2>&1 || true
+  if [ "$php" = auto ]; then php="$(_bh_php_auto)"; fi
+  _do_web(){ if [ "$web" = apache ]; then cmd_install nginx httpd && enable_svc httpd && cmd_config set default_web apache; else cmd_install nginx; fi; }
+  _do_php(){ cmd_install "$php" && enable_svc "$php" && cmd_config set default_php "$php"; }
+  _do_https(){ cmd_install mkcert && _bh_ca_trust; }
+  _do_start(){ start_all; nginx_running && curl -s -o /dev/null --max-time 5 http://127.0.0.1/; }
+  _do_boot(){ cmd_loginitem enable && cmd_config set autostart true && loginitem_enabled; }
+  _step web _do_web
+  _step php _do_php
+  if [ "$db" != none ]; then _step db cmd_install "$db"; fi
+  _step https _do_https
+  _step nopassword helper_install
+  _step start _do_start
+  case ",$tools," in *,phpmyadmin,*) _step phpmyadmin cmd_pma install ;; esac
+  case ",$tools," in *,adminer,*) _step adminer cmd_adminer install ;; esac
+  _do_mail(){ cmd_install mailpit && cmd_mailpit setup; }
+  case ",$tools," in *,mailpit,*) _step mailpit _do_mail ;; esac
+  if [ "$boot" = 1 ]; then _step boot _do_boot; fi
+  if [ "$failed" = 0 ]; then ok "BHServe is ready — add your first site"; else die "some steps failed — see Logs › setup.log"; fi
 }
 
 # ── Databases (Ubuntu client / auth / path deltas) ───────────────────────────
@@ -1555,6 +1719,8 @@ site_rm(){
 # start/stop: `bhserve start|stop ols`, OLS joins `start all` (when it has sites) + `stop all`.
 eval "$(declare -f start_all | sed '1s/^start_all/_bh_shared_start_all/')"
 start_all(){
+  # a browser installed since last time gets the local CA too (no-op without mkcert's CA)
+  if [ -f "$(_bh_mkcert_root)/rootCA.pem" ]; then _bh_ca_trust >/dev/null 2>&1 || true; fi
   _bh_shared_start_all "$@"; local rc=$?
   have_ols_sites && ols_start >/dev/null 2>&1 || true
   return $rc

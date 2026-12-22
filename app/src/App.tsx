@@ -10,7 +10,7 @@ import Python from "./pages/Python";
 import Logs from "./pages/Logs";
 import Settings from "./pages/Settings";
 import { Modal } from "./ui";
-import Setup, { needsSetup } from "./pages/Setup";
+import Setup, { needsSetup, skipSetup } from "./pages/Setup";
 import { useUpdater, UpdateConfirm } from "./updater";
 import { Icon } from "./icons";
 
@@ -51,7 +51,9 @@ export default function App() {
     invoke("tray_links", { links: [...tools, ...sites] }).catch(() => undefined);
   }, [s.snap]);
   const running = s.snap?.services.filter((x) => x.running).length ?? 0;
-  const setup = needsSetup(s.info?.os, s.snap) || s.info?.startPage === "setup";
+  // Sticky: once open it stays until finished or skipped, though installs change the snapshot under it.
+  const [setup, setSetup] = useState(false);
+  useEffect(() => { if (needsSetup(s.snap) || s.info?.startPage === "setup") setSetup(true); }, [s.snap, s.info?.startPage]);
   const title = setup ? "Setup" : PAGES.find((p) => p.key === page)?.title ?? "";
 
   return (
@@ -66,7 +68,7 @@ export default function App() {
             <button
               key={p.key}
               className={`nav-item ${page === p.key ? "active" : ""}`}
-              onClick={() => { setPage(p.key); setNavOpen(false); }}
+              onClick={() => { if (setup && !s.busy) { skipSetup(); setSetup(false); } setPage(p.key); setNavOpen(false); }}
             >
               <span className="nav-icon"><Icon name={p.icon} size={17} /></span>
               {p.title}
@@ -101,7 +103,7 @@ export default function App() {
           {!s.snap ? (
             <div className="empty">{s.error ? "Couldn't read BHServe's state." : "Loading…"}</div>
           ) : setup ? (
-            <Setup />
+            <Setup onDone={() => { setSetup(false); setPage("dashboard"); }} />
           ) : page === "dashboard" ? (
             <Dashboard go={(p) => setPage(p as PageKey)} />
           ) : page === "services" ? (
@@ -117,7 +119,7 @@ export default function App() {
           ) : page === "logs" ? (
             <Logs />
           ) : (
-            <Settings />
+            <Settings openSetup={() => setSetup(true)} />
           )}
         </div>
       </main>

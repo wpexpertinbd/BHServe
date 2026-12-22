@@ -17,7 +17,7 @@ const validTld = (t: string) => /^[a-z][a-z0-9-]*$/.test(t);
 // Backslashes are path separators on Windows (the engine writes JSON there); the bash engine forbids them.
 const validRoot = (r: string, windows: boolean) => r.trim() !== "" && oneLine(r) && !(windows ? /"/ : /["\\]/).test(r);
 
-export default function Settings() {
+export default function Settings({ openSetup }: { openSetup(): void }) {
   const s = useStore();
   const u = useUpdater();
   const [askInstall, setAskInstall] = useState(false);
@@ -145,7 +145,10 @@ export default function Settings() {
             needs SMAppService.statusForLegacyPlist / openSystemSettingsLoginItems. */}
         <Toggle label="Start services when BHServe launches" on={!!c.autostart} disabled={s.busy}
           onChange={(v) => s.runUser(["config", "set", "autostart", v ? "true" : "false"], "saving startup setting…")} />
-        {mac && (s.snap?.helper ? (
+        <Field label="Basic setup">
+          <button className="btn small" disabled={s.busy} onClick={openSetup}>Run setup again</button>
+        </Field>
+        {(mac || s.info?.os === "linux") && (s.snap?.helper ? (
           <Field label="Password-less control">
             <span className="pg-ok">✔ Enabled</span>
             <button className="btn small" disabled={s.busy || helperBusy} onClick={() => setAskRemoveHelper(true)}>Remove</button>
@@ -157,7 +160,7 @@ export default function Settings() {
                 🔓 Enable password-less control (one-time)
               </button>
             </div>
-            <Help>nginx binds :80/:443 (root), so Start/Stop asks for your password each time. This installs a one-time sudoers rule so it never asks again — and lets BHServe auto-start at login without a prompt.</Help>
+            <Help>{!mac ? "Start and Stop ask for your password each time. This one-time step opens ports 80 and up to normal users on this computer, so nginx and PHP run as you instead of root, and lets you start and stop the databases. Then BHServe never asks for that again, and can start by itself after a restart." : <>nginx binds :80/:443 (root), so Start/Stop asks for your password each time. This installs a one-time sudoers rule so it never asks again — and lets BHServe auto-start at login without a prompt.</>}</Help>
           </>
         ))}
         {helperBusy && <div className="busy-note"><span className="spinner" /> {s.snap?.helper ? "removing helper…" : "installing helper…"}</div>}

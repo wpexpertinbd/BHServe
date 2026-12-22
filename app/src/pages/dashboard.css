@@ -39,3 +39,6 @@
 .meter span { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width 0.6s ease; }
 .meter.warn span { background: var(--amber); }
 .meter.bad span { background: var(--red); }
+
+.dash-hint { display: flex; align-items: center; gap: 14px; padding: 14px 16px; flex-wrap: wrap; }
+.dash-hint-text { flex: 1 1 240px; min-width: 0; }

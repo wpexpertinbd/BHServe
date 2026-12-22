@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
 import { MANAGEABLE, ROLES, shortVersion, type Service } from "../types";
-import { Confirm, Dot, Modal } from "../ui";
+import { Confirm, Dot, Modal, MenuPanel } from "../ui";
 import { Icon } from "../icons";
 
 export default function Services() {
@@ -68,11 +68,11 @@ function Row({ svc }: { svc: Service }) {
         <div className="menu-wrap">
           <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
           {menu && (
-            <div className="menu" onMouseLeave={() => setMenu(false)}>
+            <MenuPanel onMouseLeave={() => setMenu(false)}>
               <button onClick={() => { setMenu(false); s.runUser(["update", svc.key], `updating ${svc.key}…`); }}>Update to latest</button>
               {svc.role === "php" && <button onClick={() => { setMenu(false); setIni(true); }}>Edit php.ini</button>}
               <button className="danger" onClick={() => { setMenu(false); setAskUninstall(true); }}>Uninstall</button>
-            </div>
+            </MenuPanel>
           )}
         </div>
       )}

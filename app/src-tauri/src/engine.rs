@@ -21,6 +21,11 @@ const VERBS: &[&str] = &[
     "site", "start", "status", "stop", "tunnel", "uninstall", "unsecure", "update", "doctor",
 ];
 
+#[cfg(not(windows))]
+const LINUX_ENGINE: &str = "/usr/lib/bhserve/engine/bhserve";
+#[cfg(not(windows))]
+const LINUX_POLICY: &str = "/usr/share/polkit-1/actions/com.biswashost.bhserve.policy";
+
 /// Env vars the page may set for one run.
 const ENV_ALLOW: &[&str] = &["BHSERVE_DB_PASSWORD", "BHSERVE_NGINX_DEFERRED"];
 
@@ -99,6 +104,13 @@ impl Engine {
                 c.args(["-E", "bash"]).arg(&self.path);
                 return Ok(c);
             }
+            // The .deb ships a polkit action for exactly this engine path: a clear prompt text, and the
+            // approval is remembered for a few minutes for THIS app process only.
+            if self.path == Path::new(LINUX_ENGINE) && Path::new(LINUX_POLICY).is_file() && std::env::var_os("BHSERVE_HOME").is_none() {
+                let mut c = Command::new("pkexec");
+                c.arg(LINUX_ENGINE);
+                return Ok(c);
+            }
             let bh_home = std::env::var("BHSERVE_HOME")
                 .ok()
                 .or_else(|| home().map(|h| h.join(".bhserve").to_string_lossy().into_owned()))
@@ -128,7 +140,7 @@ impl Engine {
             // The page cannot ask for root on Linux: the GTK app never forces it, and a forced
             // `nodesite start` would run a stored command as root. Only the verb rules decide.
             let _ = want_admin;
-            linux_needs_root(args, false) && !is_root()
+            linux_needs_root(args, false) && !is_root() && !linux_rootless_ok(args)
         } else if cfg!(target_os = "macos") {
             if want_admin && !mac_admin_allowed(args) {
                 return Err(format!("an admin prompt is not allowed for: {}", args.join(" ")));
@@ -206,11 +218,40 @@ fn linux_needs_root(args: &[String], force: bool) -> bool {
     let sub = args.get(1).map(|s| s.as_str()).unwrap_or("");
     const PRIV: &[&str] = &[
         "install", "update", "uninstall", "start", "stop", "restart", "secure", "unsecure", "resecure", "dns",
-        "helper", "pma", "adminer", "mailpit", "loginitem",
+        "helper", "pma", "adminer", "mailpit", "loginitem", "bootstrap",
     ];
     PRIV.contains(&v)
         || (v == "site" && matches!(sub, "add" | "rm" | "remove" | "server"))
         || (matches!(v, "pysite" | "nodesite") && matches!(sub, "add" | "rm" | "remove"))
+}
+
+/// Password-less control is on (engine `helper install`): start/stop then runs as the user.
+/// OpenLiteSpeed is a root-only service, so targets that may touch it still ask.
+fn linux_rootless_ok(args: &[String]) -> bool {
+    let v = args.first().map(|s| s.as_str()).unwrap_or("");
+    let target = args.get(1).map(|s| s.as_str()).unwrap_or("all");
+    rootless_verb(v, target, Path::new("/usr/local/lsws/bin/lswsctrl").exists())
+        && my_uid().is_some_and(|uid| {
+            let conf = std::fs::read_to_string("/etc/sysctl.d/60-bhserve.conf").unwrap_or_default();
+            let floor = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start").unwrap_or_default();
+            rootless_conf(&conf, &floor, uid)
+        })
+}
+fn rootless_verb(verb: &str, target: &str, ols: bool) -> bool {
+    matches!(verb, "start" | "stop" | "restart")
+        && !matches!(target, "ols" | "openlitespeed" | "dnsmasq")
+        && !(target == "all" && ols)
+}
+fn rootless_conf(conf: &str, floor: &str, uid: u32) -> bool {
+    conf.lines().any(|l| l == format!("# bhserve-user-uid={uid}")) && floor.trim().parse::<u32>().is_ok_and(|p| p <= 80)
+}
+#[cfg(unix)]
+fn my_uid() -> Option<u32> {
+    std::fs::metadata("/proc/self").ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+}
+#[cfg(not(unix))]
+fn my_uid() -> Option<u32> {
+    None
 }
 
 #[cfg(unix)]
@@ -278,6 +319,19 @@ mod tests {
         assert!(linux_needs_root(&v(&["site", "php", "x", "8.4"]), true));
         assert!(!linux_needs_root(&v(&["db", "list"]), false));
         assert!(linux_needs_root(&v(&["loginitem", "enable"]), false));
+    }
+
+    #[test]
+    fn rootless_only_for_the_right_user_and_verbs() {
+        let c = "# x\n# bhserve-user-uid=1000\nnet.ipv4.ip_unprivileged_port_start = 80\n";
+        assert!(rootless_conf(c, "80\n", 1000));
+        assert!(!rootless_conf(c, "80\n", 100));
+        assert!(!rootless_conf(c, "1024\n", 1000));
+        assert!(!rootless_conf("", "80\n", 1000));
+        assert!(rootless_verb("start", "all", false) && rootless_verb("restart", "php@8.5", true));
+        assert!(!rootless_verb("start", "all", true));
+        assert!(!rootless_verb("install", "nginx", false) && !rootless_verb("start", "dnsmasq", false));
+        assert!(linux_needs_root(&v(&["bootstrap"]), false));
     }
 
     #[test]

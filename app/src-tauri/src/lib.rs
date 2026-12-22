@@ -120,6 +120,10 @@ fn host_state(tld: String) -> serde_json::Value {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The desktop matches a window to its icon by this name (Wayland app_id / X11 WM_CLASS). Without
+    // it the name was the launcher's, and Ubuntu's dock showed a generic gear.
+    #[cfg(target_os = "linux")]
+    glib::set_prgname(Some("com.biswashost.bhserve"));
     let app = tauri::Builder::default()
         // A second launch (double-click while running) just brings the window back.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))

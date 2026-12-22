@@ -52,7 +52,7 @@
 .circle.red { --c: var(--red); }
 
 /* menu extras */
-.site-menu { min-width: 230px; max-height: min(70vh, 460px); overflow-y: auto; }
+.site-menu { min-width: 230px; }
 .site-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 .menu-label { font-size: 11px; font-weight: 600; color: var(--muted); padding: 6px 10px 2px; }
 .site-menu .indent { display: flex; align-items: center; gap: 6px; }

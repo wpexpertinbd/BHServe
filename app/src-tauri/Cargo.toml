@@ -17,6 +17,9 @@ tauri-build = { version = "2", features = [] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_System_Power"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.22"   # the version Tauri already uses (one copy)
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"

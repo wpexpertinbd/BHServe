@@ -88,6 +88,7 @@ export default function Dashboard({ go }: { go(page: string): void }) {
           sub={`${caches.length} installed`} />
       </div>
 
+      {os === "linux" && web?.installed && (!snap.helper || !snap.loginitem) && <AutoStartCard />}
 
       <section>
         <div className="section-head">
@@ -171,6 +172,26 @@ export default function Dashboard({ go }: { go(page: string): void }) {
           </button>
         </div>
       </section>
+    </div>
+  );
+}
+
+/** Linux, installs from before the setup wizard: services need a password at every start and stay off after a reboot. */
+function AutoStartCard() {
+  const s = useStore();
+  const fix = async () => {
+    if (!s.snap?.helper && !(await s.runUser(["helper", "install"], "turning on password-less start…"))) return;
+    if (!(await s.runUser(["loginitem", "enable"], "turning on start with the computer…"))) return;
+    await s.runUser(["config", "set", "autostart", "true"], "saving…");
+  };
+  return (
+    <div className="card dash-hint">
+      <span className="tile amber"><Icon name="bolt" size={18} /></span>
+      <div className="dash-hint-text">
+        <div>Start by itself, without passwords</div>
+        <div className="muted small">One password now, then your sites come up after every restart. This opens ports 80 and up to normal users on this computer, so nginx and PHP run as you, not as root.</div>
+      </div>
+      <button className="btn primary" disabled={s.busy} onClick={() => void fix()}>Turn on</button>
     </div>
   );
 }
