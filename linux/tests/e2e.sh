@@ -16,7 +16,8 @@ web(){ ( exec 3<>/dev/tcp/127.0.0.1/80 ) 2>/dev/null; }
 https(){ local out; out="$(curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/")" && grep -qi "$2" <<<"$out"; }
 # $1 = home folder, $2 = text expected in the page or in Chrome's own log. No pipe: `grep -q` ends early, and
 # with pipefail the program it cuts off would count as a failure.
-chrome(){ local out; out="$(runuser -u "$U" -- env HOME="$1" timeout 60 google-chrome --headless --no-sandbox --disable-gpu --user-data-dir="$1/chrome-e2e" --dump-dom "https://demo.test/" 2>&1)" || true
+# env -i: with the runner's own XDG_CONFIG_HOME Chrome can't write its files and crashes at start.
+chrome(){ local out; out="$(runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$1" timeout 60 google-chrome --headless --no-sandbox --disable-gpu --user-data-dir="$1/chrome-e2e" --dump-dom "https://demo.test/" 2>&1)" || true
   grep -q -- "$2" <<<"$out" || { tail -c 1500 <<<"$out"; return 1; }; }
 
 # a Firefox profile that exists before setup
