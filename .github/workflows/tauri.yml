@@ -287,10 +287,12 @@ jobs:
         working-directory: app
 
   macos-nginx:
-    name: macOS (nginx as the user)
+    name: macOS (nginx as the user, ${{ matrix.os }})
     needs: test
-    runs-on: macos-latest
-    timeout-minutes: 20
+    # Two kinds of Mac, two queues: GitHub cancels a job when one of them has no free machine.
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: macos/tests/nginx-as-user.sh
