@@ -187,7 +187,8 @@ jobs:
           if (-not (Get-Process php-cgi -ErrorAction SilentlyContinue)) { throw "PHP is off after the update" }
           & $cli start all; if ($LASTEXITCODE -ne 0) { throw "start all after the updates" }
           # What the real nginx refuses is not kept.
-          $broken = "$env:LOCALAPPDATA\BHServe\nginx\sites\broken.conf"; "nonsense;" | Set-Content -Encoding ascii $broken
+          # (a file that is fine until our own default server comes to its port)
+          $broken = "$env:LOCALAPPDATA\BHServe\nginx\sites\clash.conf"; "server { listen 127.0.0.1:8088 default_server; server_name clash.test; }" | Set-Content -Encoding ascii $broken
           & $cli config set http_port 8088; if ($LASTEXITCODE -eq 0) { throw "a change nginx refuses was accepted" }
           if ((& $cli api | ConvertFrom-Json).config.http_port -ne 80) { throw "the refused port was kept" }
           Remove-Item $broken; & $cli config set http_port 8088; if ($LASTEXITCODE -ne 0) { throw "(control) a good port" }

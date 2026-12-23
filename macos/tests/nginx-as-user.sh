@@ -78,7 +78,7 @@ grep '^rdr' "$RULES" | sudo pfctl -q -a com.apple/250.BHServe -f - 2>/dev/null
 [ "$(curl -s -m 4 --http0.9 http://127.0.0.1/ 2>/dev/null | head -c 6 | tr -d '\0')" = stolen ] || fail "(control) the other account isn't reachable without our rules either"
 sudo pfctl -q -a com.apple/250.BHServe -f "$RULES" 2>/dev/null
 kill "$np"; wait "$np" 2>/dev/null || true; sudo pkill -u nobody -x nc || true
-for i in $(seq 1 60); do e start nginx; sleep 1; [ -z "$(owner)" ] || break; done; serves "ours again after ${i}s"
+for i in $(seq 1 60); do e start nginx || true; sleep 1; [ -z "$(owner)" ] || break; done; serves "ours again after ${i}s"
 
 echo "== only one rule is lost"
 grep ' port 80 ' "$RULES" | sudo pfctl -q -a com.apple/250.BHServe -f - 2>/dev/null
