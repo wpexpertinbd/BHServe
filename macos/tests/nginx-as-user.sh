@@ -66,11 +66,19 @@ e site add two --php 8.5 || true; e site disable two; e site enable two; serves 
 
 echo "== another account on our port gets nothing"
 e stop nginx
-( while :; do echo stolen; done | sudo -u nobody nc -l 127.0.0.1 20080 >/dev/null 2>&1 ) & sleep 1
-sudo lsof -nP -iTCP:20080 -sTCP:LISTEN | grep nobody >/dev/null || fail "(control) the other account doesn't listen"
+# (macOS itself refuses the other account for a while after our nginx: closed connections still hold the port.)
+( while :; do echo stolen | sudo -u nobody nc -l 127.0.0.1 20080 >/dev/null 2>&1 || true; sleep 1; done ) & np=$!
+other(){ sudo lsof -nP -a -u nobody -iTCP:20080 -sTCP:LISTEN 2>/dev/null | grep LISTEN >/dev/null; }
+for i in $(seq 1 90); do other && break; sleep 1; done; other || fail "(control) the other account doesn't listen"
 [ -z "$(curl -s -m 4 --http0.9 http://127.0.0.1/ 2>/dev/null | head -c 20 | tr -d '\0')" ] || fail "another account answers on port 80"
 [ -z "$(curl -s -m 4 --http0.9 http://127.0.0.1:20080/ 2>/dev/null | head -c 20 | tr -d '\0')" ] || fail "another account answers on port 20080"
-sudo pkill -u nobody -x nc || true; sleep 1; e start nginx; serves "ours again"
+other || fail "(control) the other account stopped listening, so it was reached"
+# (control) without the block rules it would be reached
+grep '^rdr' "$RULES" | sudo pfctl -q -a com.apple/250.BHServe -f - 2>/dev/null
+[ "$(curl -s -m 4 --http0.9 http://127.0.0.1/ 2>/dev/null | head -c 6 | tr -d '\0')" = stolen ] || fail "(control) the other account isn't reachable without our rules either"
+sudo pfctl -q -a com.apple/250.BHServe -f "$RULES" 2>/dev/null
+kill "$np"; wait "$np" 2>/dev/null || true; sudo pkill -u nobody -x nc || true
+for i in $(seq 1 60); do e start nginx; sleep 1; [ -z "$(owner)" ] || break; done; serves "ours again after ${i}s"
 
 echo "== only one rule is lost"
 grep ' port 80 ' "$RULES" | sudo pfctl -q -a com.apple/250.BHServe -f - 2>/dev/null
