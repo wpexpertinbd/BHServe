@@ -15,25 +15,20 @@ public static class MailpitServer
     public const int UiPort   = 8025;
     private static string RunFile => Path.Combine(Paths.Run, "mailpit.json");
 
-    public static bool Running()
-    {
-        try
-        {
-            using var c = new TcpClient();
-            return c.ConnectAsync("127.0.0.1", UiPort).Wait(500) && c.Connected;
-        }
-        catch { return false; }
-    }
+    public static bool Running() => CacheProc.Running("mailpit", "mailpit", UiPort);
 
+    /// <summary>False = not installed. Anything else that goes wrong throws with the reason.</summary>
     public static bool Start()
     {
         // Windows is ending the session — never start a server into a machine that is shutting
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
-        if (ShutdownGuard.IsShuttingDown) return false;
+        if (ShutdownGuard.IsShuttingDown) throw new BhException("shutting down");
         if (Running()) return true;
         var exe = Tools.MailpitExe();
         if (exe is null) return false;
+        foreach (var port in new[] { UiPort, SmtpPort })
+            if (CacheProc.PortOpen(port)) throw new BhException($"mailpit can't start: another program already uses port {port}");
         var psi = new ProcessStartInfo
         {
             FileName = exe,
@@ -59,24 +54,12 @@ public static class MailpitServer
         if (!psi.Environment.TryGetValue("windir", out var wd) || string.IsNullOrWhiteSpace(wd))
             psi.Environment["windir"] = winDir;
         var p = ChildProc.Start(psi);
-        if (p is null) return false;
+        if (p is null) throw new BhException("mailpit could not be started");
         Directory.CreateDirectory(Paths.Run);
         File.WriteAllText(RunFile, JsonSerializer.Serialize(new { pid = p.Id, ui = UiPort, smtp = SmtpPort }));
         for (var i = 0; i < 10 && !Running(); i++) System.Threading.Thread.Sleep(300);
-        return Running();
+        return Running() ? true : throw new BhException("mailpit failed to start");
     }
 
-    public static void Stop()
-    {
-        try
-        {
-            if (File.Exists(RunFile))
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(RunFile));
-                Process.GetProcessById(doc.RootElement.GetProperty("pid").GetInt32()).Kill(true);
-            }
-        }
-        catch { }
-        try { File.Delete(RunFile); } catch { }
-    }
+    public static void Stop() => CacheProc.Stop("mailpit", "mailpit");
 }

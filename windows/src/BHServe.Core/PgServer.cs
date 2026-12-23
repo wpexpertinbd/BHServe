@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
 namespace BHServe.Core;
@@ -17,26 +16,14 @@ public static class PgServer
 
     public static bool Initialized => File.Exists(Path.Combine(DataDir, "PG_VERSION"));
 
-    public static bool Running()
-    {
-        try { using var c = new TcpClient(); return c.ConnectAsync("127.0.0.1", Port).Wait(600) && c.Connected; }
-        catch { return false; }
-    }
+    /// <summary>Our own server, not another PostgreSQL on this computer.</summary>
+    public static bool Running() => CacheProc.PortOpen(Port) && Proc.Find("postgresql", "postgres").Count > 0;
 
+    // `pg_ctl start` hands our pipes to the server it leaves running: Capture waits for the program, not for their end.
     private static (int code, string output) RunWait(string exe, string args)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe, Arguments = args, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(exe)!,
-        };
-        var p = ChildProc.Start(psi)!;
-        // Wait for the program, not for the end of its output: `pg_ctl start` hands our pipes to the server
-        // it leaves running, so reading to the end would wait until PostgreSQL stops.
-        var o = p.StandardOutput.ReadToEndAsync(); var e = p.StandardError.ReadToEndAsync();
-        p.WaitForExit();
-        Task.WaitAll(new Task[] { o, e }, 2000);
-        return (p.ExitCode, (o.IsCompletedSuccessfully ? o.Result : "") + (e.IsCompletedSuccessfully ? e.Result : ""));
+        var (code, o, e) = Proc.Capture(exe, args, timeoutSeconds: 300);
+        return (code, o + e);
     }
 
     public static (bool ok, string msg) EnsureInitialized()
@@ -60,6 +47,7 @@ public static class PgServer
         // "unable to start correctly" dialogs). See ShutdownGuard.
         if (ShutdownGuard.IsShuttingDown) return (false, "shutting down");
         if (Running()) return (true, "PostgreSQL already running");
+        if (CacheProc.PortOpen(Port)) return (false, $"another program already uses port {Port} (a PostgreSQL of its own?) — stop it first");
         var init = EnsureInitialized();
         if (!init.ok) return init;
         var pgctl = Tools.PgCtlExe();
@@ -77,6 +65,7 @@ public static class PgServer
         var pgctl = Tools.PgCtlExe();
         if (pgctl is not null && Running())
             RunWait(pgctl, $"stop -D \"{DataDir}\" -m fast -w -t 20");
+        if (Running()) throw new BhException("PostgreSQL could not be stopped");
     }
 }
 
@@ -92,16 +81,11 @@ public static class PgDatabase
         {
             FileName = psql,
             Arguments = $"-h 127.0.0.1 -p {PgServer.Port} -U postgres {args}",
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
             WorkingDirectory = Path.GetDirectoryName(psql)!,
         };
         psi.Environment["PGPASSWORD"] = "";   // trust auth
-        var p = ChildProc.Start(psi)!;
-        var outp = p.StandardOutput.ReadToEnd();
-        var err = p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, outp + err);
+        var (code, o, e) = Proc.Capture(psi, timeoutSeconds: 600);
+        return (code, o + e);
     }
 
     private static void ValidName(string name)

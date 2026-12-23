@@ -95,10 +95,22 @@ public static class Database
     {
         ValidName(name);
         if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
+        if (!List().Contains(name, StringComparer.OrdinalIgnoreCase)) SiteMeta.ForgetDatabase(name);   // made by hand: not the site's own
         var (code, outp) = Mysql(
             $"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
         if (code != 0) throw new BhException("create failed:\n" + outp);
         return name;
+    }
+
+    /// <summary>Create a database that must not exist yet. False = there is one with that name already.</summary>
+    public static bool CreateNew(string name)
+    {
+        ValidName(name);
+        if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
+        // Without IF NOT EXISTS it works only when the name is free, so nobody else's database is taken for ours.
+        var (code, outp) = Mysql($"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
+        if (code == 0) return true;
+        return outp.Contains("1007") ? false : throw new BhException("create failed:\n" + outp);
     }
 
     public static void Drop(string name)
@@ -107,6 +119,7 @@ public static class Database
         if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
         var (code, outp) = Mysql($"DROP DATABASE IF EXISTS `{name}`;");
         if (code != 0) throw new BhException("drop failed:\n" + outp);
+        SiteMeta.ForgetDatabase(name);
     }
 
     /// <summary>True if a dedicated user named after the database exists.</summary>

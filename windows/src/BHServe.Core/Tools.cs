@@ -11,7 +11,7 @@ namespace BHServe.Core;
 public static class Tools
 {
     /// <summary>Search roots, in priority order: user downloads first, then the bundled install.</summary>
-    private static IEnumerable<string> BinRoots()
+    internal static IEnumerable<string> BinRoots()
     {
         yield return Paths.Bin;
         var appBin = Path.Combine(AppContext.BaseDirectory, "bin");
@@ -145,16 +145,8 @@ public static class Tools
         if (_pyVerForExe == exe && _pyVer is not null) return _pyVer;
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = exe, Arguments = "--version",
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-            };
-            var p = System.Diagnostics.Process.Start(psi)!;
-            var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-            p.WaitForExit(4000);
-            var m = System.Text.RegularExpressions.Regex.Match(outp, @"(\d+\.\d+\.\d+)");
+            var (_, o, e) = Proc.Capture(exe, "--version", timeoutSeconds: 10);
+            var m = System.Text.RegularExpressions.Regex.Match(o + e, @"(\d+\.\d+\.\d+)");
             if (m.Success) { _pyVer = m.Groups[1].Value; _pyVerForExe = exe; return _pyVer; }
         }
         catch { }

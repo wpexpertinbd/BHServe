@@ -49,7 +49,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Messages]
 ; Branded intro (mirrors the macOS installer's welcome screen).
 WelcomeLabel1=Welcome to BHServe
-WelcomeLabel2=Your own free local web server for Windows - a clean alternative to XAMPP, Laragon, WAMP and MAMP.%n%nThis installs BHServe into your Program Files. It includes:%n%n      -   Multiple PHP versions (7.4, 8.1-8.6), per site%n      -   nginx & Apache, MariaDB / MySQL / PostgreSQL%n      -   Redis & Memcached, Node.js (multiple versions)%n      -   phpMyAdmin, Adminer, Mailpit, trusted HTTPS + *.test domains%n      -   One-click WordPress / PHP sites with auto database%n      -   Share any site publicly with one click (Cloudflare tunnel)%n%nCompletely free & open-source - built with love by BiswasHost.
+WelcomeLabel2=Your own free local web server for Windows - a clean alternative to XAMPP, Laragon, WAMP and MAMP.%n%nThis installs BHServe into your Program Files. It includes:%n%n      -   Multiple PHP versions (7.4, 8.1-8.5), per site%n      -   nginx & Apache, MariaDB / MySQL / PostgreSQL%n      -   Redis & Memcached, Node.js (multiple versions)%n      -   phpMyAdmin, Adminer, Mailpit, trusted HTTPS + *.test domains%n      -   One-click WordPress / PHP sites with auto database%n      -   Share any site publicly with one click (Cloudflare tunnel)%n%nCompletely free & open-source - built with love by BiswasHost.
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
@@ -69,7 +69,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: deskto
 ; Append the install dir to the system PATH so `bhserve` works from any terminal.
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; \
     ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; \
-    Tasks: addtopath; Check: NeedsAddPath('{app}')
+    Tasks: addtopath; Check: NeedsAddPath('{app}'); AfterInstall: RememberPath
 
 [Run]
 ; The GUI draws with Microsoft Edge WebView2 (built into Windows 11; most Windows 10 PCs have it too).
@@ -127,6 +127,60 @@ begin
     (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')) or
     (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')) or
     (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', v) and (v <> '') and (v <> '0.0.0.0')));
+end;
+
+const
+  EnvKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
+  OurKey = 'SOFTWARE\BiswasHost\BHServe';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+// Written only when this installer put {app} on PATH, so that uninstalling takes out nothing the user added.
+procedure RememberPath;
+begin
+  RegWriteStringValue(HKLM, OurKey, 'PathAdded', ExpandConstant('{app}'));
+end;
+
+procedure RemoveFromPath(Dir: string);
+var
+  Old, Rest, Part, Kept: string;
+  P: Integer;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKLM, EnvKey, 'Path', Old) then exit;
+  Rest := Old + ';';
+  Kept := '';
+  Found := False;
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    Part := Copy(Rest, 1, P - 1);
+    Rest := Copy(Rest, P + 1, Length(Rest));
+    if CompareText(RemoveBackslashUnlessRoot(Trim(Part)), RemoveBackslashUnlessRoot(Dir)) = 0 then
+      Found := True
+    else
+      Kept := Kept + Part + ';';
+  end;
+  // Everything else on PATH stays exactly as it was (Kept ends with the one ";" added above).
+  if Found then RegWriteExpandStringValue(HKLM, EnvKey, 'Path', Copy(Kept, 1, Length(Kept) - 1));
+end;
+
+// Uninstall: the start-at-login entry and our PATH entry pointed at files that are gone now.
+// The user's sites and data (%LOCALAPPDATA%\BHServe) stay.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  App, V: string;
+begin
+  if CurUninstallStep <> usPostUninstall then exit;
+  App := ExpandConstant('{app}');
+  if RegQueryStringValue(HKCU, RunKey, 'BHServe', V) and (Pos(Uppercase(AddBackslash(App)), Uppercase(V)) > 0) then
+    RegDeleteValue(HKCU, RunKey, 'BHServe');
+  if RegQueryStringValue(HKLM, OurKey, 'PathAdded', V) and (CompareText(V, App) = 0) then
+  begin
+    RemoveFromPath(App);
+    RegDeleteValue(HKLM, OurKey, 'PathAdded');
+    RegDeleteKeyIfEmpty(HKLM, OurKey);
+    RegDeleteKeyIfEmpty(HKLM, 'SOFTWARE\BiswasHost');
+  end;
 end;
 
 function NeedsAddPath(Param: string): Boolean;

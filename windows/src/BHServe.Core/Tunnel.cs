@@ -14,17 +14,14 @@ public static class Tunnel
     private static string LogFile(string n) => Path.Combine(Paths.Run, $"tunnel-{n}.log");
     private static string UrlFile(string n) => Path.Combine(Paths.Run, $"tunnel-{n}.url");
 
-    public static bool Running(string name)
+    /// <summary>The process we started for this site, if it still runs; else 0.</summary>
+    private static int OwnPid(string name)
     {
-        try
-        {
-            if (!File.Exists(PidFile(name))) return false;
-            if (int.TryParse(File.ReadAllText(PidFile(name)).Trim(), out var pid))
-            { using var p = Process.GetProcessById(pid); return !p.HasExited; }
-        }
-        catch { }
-        return false;
+        try { return int.TryParse(File.ReadAllText(PidFile(name)).Trim(), out var pid) ? Proc.FromRunFile(PidFile(name), pid) : 0; }
+        catch { return 0; }
     }
+
+    public static bool Running(string name) => OwnPid(name) != 0;
 
     public static string? Url(string name)
     {
@@ -92,12 +89,7 @@ public static class Tunnel
 
     public static void Stop(string name)
     {
-        try
-        {
-            if (File.Exists(PidFile(name)) && int.TryParse(File.ReadAllText(PidFile(name)).Trim(), out var pid))
-                Process.GetProcessById(pid).Kill(true);
-        }
-        catch { }
+        if (OwnPid(name) is var pid && pid != 0 && !Proc.Kill(pid)) throw new BhException($"the tunnel of {name} could not be stopped");
         try { File.Delete(PidFile(name)); File.Delete(UrlFile(name)); } catch { }
     }
 

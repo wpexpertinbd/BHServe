@@ -20,15 +20,8 @@ public static class Apache
 
     public static bool Available => Tools.HttpdExe() is not null;
 
-    public static bool Running()
-    {
-        try
-        {
-            using var c = new System.Net.Sockets.TcpClient();
-            return c.ConnectAsync("127.0.0.1", Port).Wait(500) && c.Connected;
-        }
-        catch { return false; }
-    }
+    /// <summary>Our own Apache. Port 8080 is popular: another program there is not it.</summary>
+    public static bool Running() => Proc.Find("apache", "httpd").Count > 0 && CacheProc.PortOpen(Port);
 
     private static string Fwd(string p) => p.Replace('\\', '/');
 
@@ -89,17 +82,19 @@ public static class Apache
     /// <summary>Per-site Apache vhost: serves <paramref name="root"/> with .htaccess; .php runs
     /// via mod_cgi + Action (Apache spawns php-cgi.exe per request — the reliable Windows path;
     /// mod_proxy_fcgi over TCP corrupts SCRIPT_FILENAME with the C:\ drive letter).</summary>
-    public static void RenderVhost(string name, string domain, string root, string phpKey, Config cfg)
+    public static string Vhost(string name, string domain, IEnumerable<string> aliases, string root, string phpKey, Config cfg)
     {
         var version = Services.PhpVersion(phpKey, cfg);
         var phpExe = Tools.PhpCgiExe(version);
         var phpDir = phpExe is not null ? Fwd(Path.GetDirectoryName(phpExe)!) : "";
         var home = Fwd(Paths.Home);
-        Directory.CreateDirectory(SitesDir);
-        var body = $$"""
+        var names = string.Join(" ", aliases);
+        // Without the alias here Apache does not know the name nginx passes on, and answers with its default page.
+        var aliasLine = names.Length > 0 ? $"\n    ServerAlias {names}" : "";
+        return $$"""
         # BHServe Apache backend: {{name}} ({{domain}}) php={{phpKey}}
         <VirtualHost 127.0.0.1:{{Port}}>
-            ServerName {{domain}}
+            ServerName {{domain}}{{aliasLine}}
             DocumentRoot "{{Fwd(root)}}"
             # TLS terminates at nginx; nginx proxies to us over plain HTTP with X-Forwarded-Proto.
             # Mark https-proxied requests so php-cgi sees $_SERVER['HTTPS']=on — without this,
@@ -122,53 +117,41 @@ public static class Apache
         </VirtualHost>
 
         """;
-        File.WriteAllText(Path.Combine(SitesDir, $"{name}.conf"), body);
     }
 
-    public static void RemoveVhost(string name)
+    public static string VhostFile(string name) => Path.Combine(SitesDir, $"{name}.conf");
+
+    /// <summary>Validate the config (httpd -t -f conf). True when Apache is not installed: nothing can judge it then.</summary>
+    public static (bool ok, string output) TestConfig()
     {
-        try { File.Delete(Path.Combine(SitesDir, $"{name}.conf")); } catch { }
+        if (Tools.HttpdExe() is not { } exe) return (true, "");
+        RenderMain();
+        var (_, o, e) = Proc.Capture(exe, $"-t -f \"{Fwd(Conf)}\"", timeoutSeconds: 60);
+        return ((o + e).Contains("Syntax OK"), (o + e).Trim());
     }
 
-    /// <summary>Validate the config (httpd -t -f conf). Returns (ok, output).</summary>
-    private static (bool ok, string output) Test()
+    /// <summary>Write the Apache files of older versions again: they lack the HTTPS=on marker (an app that insists
+    /// on https then redirects forever) or the site's subdomains. True when one changed.</summary>
+    private static bool HealVhosts()
     {
-        var exe = Tools.HttpdExe()!;
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe, Arguments = $"-t -f \"{Fwd(Conf)}\"",
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = Path.GetDirectoryName(exe)!,
-        };
-        var p = ChildProc.Start(psi)!;
-        var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (outp.Contains("Syntax OK"), outp);
-    }
-
-    /// <summary>Heal Apache vhosts written before the HTTPS=on marker (parity #10): re-render any
-    /// conf missing SetEnvIf X-Forwarded-Proto, reconstructing the args from the conf itself. Without
-    /// the marker, an https-enforcing app behind the Apache backend redirect-loops. Runs on Start so
-    /// existing installs self-heal on the next launch, no user action.</summary>
-    private static void HealVhosts()
-    {
+        var changed = false;
         try
         {
-            if (!Directory.Exists(SitesDir)) return;
-            foreach (var f in Directory.EnumerateFiles(SitesDir, "*.conf"))
-            {
-                var text = File.ReadAllText(f);
-                if (text.Contains("X-Forwarded-Proto")) continue;
-                var name   = Path.GetFileNameWithoutExtension(f);
-                var domain = System.Text.RegularExpressions.Regex.Match(text, @"(?im)^\s*ServerName\s+(\S+)").Groups[1].Value;
-                var root   = System.Text.RegularExpressions.Regex.Match(text, @"(?im)^\s*DocumentRoot\s+""([^""]+)""").Groups[1].Value;
-                var php    = System.Text.RegularExpressions.Regex.Match(text, @"php=(\S+)").Groups[1].Value;
-                if (domain.Length > 0 && root.Length > 0 && php.Length > 0)
-                    try { RenderVhost(name, domain, root, php, Config.Load()); } catch { }
-            }
+            if (!Directory.Exists(SitesDir)) return false;
+            var cfg = Config.Load();
+            foreach (var f in Directory.EnumerateFiles(SitesDir, "*.conf").ToList())
+                try
+                {
+                    if (SiteFiles.Load(Path.GetFileNameWithoutExtension(f)) is not { Kind: "apache", Root.Length: > 0 } v) continue;
+                    var text = Vhost(v.Name, v.Domain, v.Aliases, v.Root, v.Php, cfg);
+                    if (File.ReadAllText(f) == text) continue;
+                    File.WriteAllText(f, text);
+                    changed = true;
+                }
+                catch { }
         }
         catch { }
+        return changed;
     }
 
     public static (bool ok, string msg) Start()
@@ -180,10 +163,14 @@ public static class Apache
         var exe = Tools.HttpdExe();
         if (exe is null) return (false, "Apache not installed (no httpd.exe)");
         RenderMain();
-        HealVhosts();   // add the HTTPS=on marker to any pre-#10 vhost (parity #10)
-        if (Running()) return (true, "apache already running");
+        var healed = HealVhosts();
+        if (Running())
+        {
+            if (!healed) return (true, "apache already running");
+            Stop();
+        }
 
-        var (tok, tmsg) = Test();
+        var (tok, tmsg) = TestConfig();
         if (!tok) return (false, "apache config test failed:\n" + tmsg);
 
         // Run httpd directly (NOT -k start, which controls a Windows service). Detach
@@ -197,25 +184,27 @@ public static class Apache
         };
         ChildProc.Start(psi);
         for (var i = 0; i < 12 && !Running(); i++) System.Threading.Thread.Sleep(300);
-        return Running() ? (true, $"apache started (:{Port})") : (false, "apache failed to start (see logs\\apache-error.log)");
+        if (Running()) return (true, $"apache started (:{Port})");
+        return (false, Proc.Find("apache", "httpd").Count == 0 && CacheProc.PortOpen(Port)
+            ? $"apache failed to start: another program already uses port {Port}"
+            : "apache failed to start (see logs\\apache-error.log)");
     }
 
     public static void Stop()
     {
-        try
-        {
-            if (File.Exists(PidFile) && int.TryParse(File.ReadAllText(PidFile).Trim(), out var pid))
-                Process.GetProcessById(pid).Kill(true);
-        }
-        catch { }
+        foreach (var pid in Proc.Find("apache", "httpd")) Proc.KillOurs(pid, "apache");
+        for (var i = 0; i < 20 && Proc.Find("apache", "httpd").Count > 0; i++) System.Threading.Thread.Sleep(100);
         try { File.Delete(PidFile); } catch { }
     }
 
-    public static void Reload()
+    /// <summary>Make a running Apache read its settings again. Settings it refuses leave it running as it was.</summary>
+    public static (bool ok, string msg) Reload()
     {
-        if (Tools.HttpdExe() is null || !Running()) return;
+        if (Tools.HttpdExe() is null || !Running()) return (true, "apache is not running");
+        var (ok, msg) = TestConfig();
+        if (!ok) return (false, "apache refused the new settings and keeps the old ones:\n" + msg);
         Stop();
         System.Threading.Thread.Sleep(300);
-        Start();
+        return Start();
     }
 }

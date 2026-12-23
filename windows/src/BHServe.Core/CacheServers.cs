@@ -13,14 +13,19 @@ internal static class CacheProc
         catch { return false; }
     }
 
-    public static bool Start(string runName, string? exe, string args, int port)
+    /// <summary>Our own copy of the tool runs and its port answers.</summary>
+    public static bool Running(string tool, string process, int port) => Proc.Find(tool, process).Count > 0 && PortOpen(port);
+
+    /// <summary>False = not installed. Anything else that goes wrong throws with the reason.</summary>
+    public static bool Start(string tool, string process, string? exe, string args, int port, int waitSeconds = 5)
     {
         // Windows is ending the session — never start a server into a machine that is shutting
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
-        if (ShutdownGuard.IsShuttingDown) return false;
+        if (ShutdownGuard.IsShuttingDown) throw new BhException("shutting down");
         if (exe is null) return false;
-        if (PortOpen(port)) return true;
+        if (Running(tool, process, port)) return true;
+        if (PortOpen(port)) throw new BhException($"{tool} can't start: another program already uses port {port}");
         var psi = new ProcessStartInfo
         {
             FileName = exe, Arguments = args,
@@ -28,27 +33,25 @@ internal static class CacheProc
             RedirectStandardOutput = true, RedirectStandardError = true,   // detach: don't inherit the console
             WorkingDirectory = Path.GetDirectoryName(exe)!,
         };
-        var p = ChildProc.Start(psi);
-        if (p is null) return false;
+        var p = ChildProc.Start(psi) ?? throw new BhException($"{tool} could not be started");
         Directory.CreateDirectory(Paths.Run);
-        File.WriteAllText(Path.Combine(Paths.Run, $"{runName}.json"), JsonSerializer.Serialize(new { pid = p.Id, port }));
-        for (var i = 0; i < 12 && !PortOpen(port); i++) System.Threading.Thread.Sleep(250);
-        return PortOpen(port);
+        File.WriteAllText(Path.Combine(Paths.Run, $"{tool}.json"), JsonSerializer.Serialize(new { pid = p.Id, port }));
+        var until = DateTime.UtcNow.AddSeconds(waitSeconds);
+        while (!PortOpen(port))
+        {
+            if (p.HasExited) throw new BhException($"{tool} stopped right after starting");
+            if (DateTime.UtcNow > until) throw new BhException($"{tool} started but does not answer on port {port}");
+            System.Threading.Thread.Sleep(250);
+        }
+        return true;
     }
 
-    public static void Stop(string runName)
+    /// <summary>End every running copy of ours. The run file is only a note: its number can belong to another program by now.</summary>
+    public static void Stop(string tool, string process)
     {
-        var f = Path.Combine(Paths.Run, $"{runName}.json");
-        try
-        {
-            if (File.Exists(f))
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(f));
-                Process.GetProcessById(doc.RootElement.GetProperty("pid").GetInt32()).Kill(true);
-            }
-        }
-        catch { }
-        try { File.Delete(f); } catch { }
+        foreach (var pid in Proc.Find(tool, process)) Proc.KillOurs(pid, tool);
+        if (Proc.Find(tool, process).Count > 0) throw new BhException($"{tool} could not be stopped");
+        try { File.Delete(Path.Combine(Paths.Run, $"{tool}.json")); } catch { }
     }
 }
 
@@ -57,10 +60,10 @@ internal static class CacheProc
 public static class Redis
 {
     public const int Port = 6379;
-    public static bool Running() => CacheProc.PortOpen(Port);
-    public static bool Start() => CacheProc.Start("redis", Tools.RedisServerExe(),
+    public static bool Running() => CacheProc.Running("redis", "redis-server", Port);
+    public static bool Start() => CacheProc.Start("redis", "redis-server", Tools.RedisServerExe(),
         $"--bind 127.0.0.1 --protected-mode yes --port {Port} --save \"\"", Port);
-    public static void Stop() => CacheProc.Stop("redis");
+    public static void Stop() => CacheProc.Stop("redis", "redis-server");
 }
 
 /// <summary>Memcached (port 11211). Bound to loopback (-l) with UDP disabled (-U 0) so the
@@ -68,8 +71,8 @@ public static class Redis
 public static class Memcached
 {
     public const int Port = 11211;
-    public static bool Running() => CacheProc.PortOpen(Port);
-    public static bool Start() => CacheProc.Start("memcached", Tools.MemcachedExe(),
+    public static bool Running() => CacheProc.Running("memcached", "memcached", Port);
+    public static bool Start() => CacheProc.Start("memcached", "memcached", Tools.MemcachedExe(),
         $"-l 127.0.0.1 -U 0 -p {Port} -m 64", Port);
-    public static void Stop() => CacheProc.Stop("memcached");
+    public static void Stop() => CacheProc.Stop("memcached", "memcached");
 }

@@ -128,7 +128,7 @@ t "and back" adm site server demo nginx
 t "https through nginx" https demo.test "website is live"
 plan(){ usr site plan "$1" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)"; }
 hasdb(){ mariadb -N -e "SHOW DATABASES LIKE '$1'" | grep -qx "$1"; }
-t "the plan names the site's own folder and database" test "$(plan rl "d['files']['path'],d['files']['delete'],d['database']['name'],d['database']['delete']")" = "('$H/BHServe/www/rl', True, 'rl', True)"
+t "the plan names the site's own folder and database" test "$(plan rl "d['files']['path'],d['files']['delete'],d['database']['name'],d['database']['delete']")" = "$H/BHServe/www/rl True rl True"
 t "(control) the database is there" hasdb rl
 t "a changed answer stops the removal" not adm site rm rl --purge --expect-path "$H/BHServe/www/rl" --expect-db other
 t "nothing went" bash -c "[ -d '$H/BHServe/www/rl' ] && [ -f '$B/nginx/sites/rl.conf' ]"
@@ -138,23 +138,25 @@ t "yours is still there" hasdb mine
 t "a site can go" adm site rm rl --purge --expect-path "$H/BHServe/www/rl" --expect-db rl
 t "its database is gone" not hasdb rl
 # php.ini: what the editor shows is what the site's PHP uses, and it belongs to the user
-K="php@$(usr api | grep -o '"default_php":"[^"]*' | grep -o '[0-9.]*$')"; INI="$(usr php ini path "$K")"
+K="php@$(usr api | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["default_php"].replace("php@",""))')"; INI="$(usr php ini path "$K")"
 t "php.ini is the user's own copy" bash -c "[ -f '$INI' ] && [ \"\$(stat -c %U '$INI')\" = $U ] && case '$INI' in $B/*) ;; *) exit 1 ;; esac"
 t "the same one for root" test "$(adm php ini path "$K")" = "$INI"
-echo 'memory_limit = 333M' >> "$INI"; echo '<?php echo ini_get("memory_limit");' > "$H/BHServe/www/demo/ini.php"
+echo 'memory_limit = 333M' >> "$INI"; echo '<?php echo ini_get("memory_limit");' > "$H/BHServe/www/demo/ini.php"; chown "$U:" "$H/BHServe/www/demo/ini.php"
 t "PHP restarts with it" usr php ini reload "$K"
 t "the site uses it" https demo.test/ini.php 333M
 t "a subdomain" adm site subdomain add demo www
 t "on Apache too" adm site server demo apache
 t "it reaches its own site" bash -c "curl -skL --resolve www.demo.test:443:127.0.0.1 https://www.demo.test/ini.php | grep -q 333M"
 t "back to nginx" adm site server demo nginx
-t "Mailpit updates" adm update mailpit
+t "(control) Mailpit is running" systemctl is-active --quiet mailpit
+t "Mailpit updates while it runs" adm update mailpit
+t "and runs again" systemctl is-active --quiet mailpit
 t "an unknown service is a failure" not adm update nosuch
 t "its files and address are gone" bash -c "[ ! -e '$B/nginx/sites/rl.conf' ] && ! grep -q ' rl\.test' /etc/hosts"
 t "site files belong to the user" bash -c "[ -z \"\$(find $H/BHServe ! -user $U -print -quit)\" ]"
 t "a local user without a role stays out" not runuser -u nobody -- psql -d postgres -c 'select 1'
 t "MongoDB installs" adm install mongodb
-t "PHP can use it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; v=\$(adm api | grep -o '\"default_php\":\"[^\"]*' | grep -o '[0-9.]*\$'); php\$v -m | grep -ix mongodb"
+t "PHP can use it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; php${K#php@} -m | grep -ix mongodb"
 t "MongoDB starts" usr start mongodb
 t "only this computer can reach MongoDB" bash -c "ss -ltnH 'sport = :27017' | grep -q '127.0.0.1:27017' && ! ss -ltnH 'sport = :27017' | grep -v '127.0.0.1:27017'"
 t "MongoDB database" usr db create shopm --engine mongodb

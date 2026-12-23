@@ -57,6 +57,7 @@ public static class ChildProc
     /// Our own error mode is restored immediately, so a BHServe crash still reports normally.</summary>
     public static Process? Start(ProcessStartInfo psi)
     {
+        if (!OperatingSystem.IsWindows()) return Process.Start(psi);   // the unit tests on a Mac
         lock (Gate)
         {
             var prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);

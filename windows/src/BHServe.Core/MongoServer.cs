@@ -15,14 +15,7 @@ public static class MongoServer
     /// <summary>BHServe's own server, not another MongoDB on this computer: that one is never listed, changed or stopped.</summary>
     public static bool Running() => Ours() && CacheProc.PortOpen(Port);
 
-    private static bool Ours()
-    {
-        if (Tools.MongodExe() is not { } exe) return false;
-        foreach (var p in Process.GetProcessesByName("mongod"))
-            using (p)
-                try { if (string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true; } catch { }
-        return false;
-    }
+    private static bool Ours() => Proc.Find("mongodb", "mongod").Count > 0;
 
     public static (bool ok, string msg) Start()
     {
@@ -34,10 +27,13 @@ public static class MongoServer
         Directory.CreateDirectory(Paths.Logs);
         var log = Path.Combine(Paths.Logs, "mongodb.log");
         if (File.Exists(log) && new FileInfo(log).Length > 20_000_000) try { File.Delete(log); } catch { }
-        CacheProc.Start("mongodb", exe,
-            $"--dbpath \"{DataDir}\" --port {Port} --bind_ip 127.0.0.1 --logpath \"{log}\" --logappend", Port);
-        for (var i = 0; i < 80 && !Running(); i++) System.Threading.Thread.Sleep(500);   // the first start makes its files
-        return Running() ? (true, $"MongoDB started on :{Port}") : (false, $"MongoDB failed to start — see {log}");
+        try
+        {
+            CacheProc.Start("mongodb", "mongod", exe,
+                $"--dbpath \"{DataDir}\" --port {Port} --bind_ip 127.0.0.1 --logpath \"{log}\" --logappend", Port, 45);   // the first start makes its files
+            return (true, $"MongoDB started on :{Port}");
+        }
+        catch (BhException e) { return (false, $"{e.Message} — see {log}"); }
     }
 
     public static void Stop()
@@ -47,7 +43,7 @@ public static class MongoServer
             try { MongoDatabase.Run("stop"); } catch { }   // lets it close its files
             for (var i = 0; i < 40 && Running(); i++) System.Threading.Thread.Sleep(250);
         }
-        CacheProc.Stop("mongodb");   // whatever is left; its journal survives that
+        CacheProc.Stop("mongodb", "mongod");   // whatever is left; its journal survives that
     }
 }
 

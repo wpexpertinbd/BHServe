@@ -23,7 +23,7 @@ public static class NginxConfig
     private static string StableConfDir => Path.Combine(Paths.Home, "nginx", "conf");
     private static string MimeTypes     => Fwd(Path.Combine(StableConfDir, "mime.types"));
     private static string FastcgiParams => Fwd(Path.Combine(StableConfDir, "fastcgi_params"));
-    private static string ServerNames(string domain, IEnumerable<string>? aliases = null) =>
+    internal static string ServerNames(string domain, IEnumerable<string>? aliases = null) =>
         string.Join(" ", new[] { domain }.Concat(aliases ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Copy a conf file from the (versioned) nginx build to the stable dir, and make sure the
@@ -136,7 +136,7 @@ public static class NginxConfig
     }
 
     /// <summary>Emit the listen/ssl lines for a domain (HTTP always; HTTPS if a cert exists).</summary>
-    private static string ListenBlock(string domain, Config cfg)
+    internal static string ListenBlock(string domain, Config cfg)
     {
         var cert = Path.Combine(Paths.Certs, $"{domain}.pem");
         var key  = Path.Combine(Paths.Certs, $"{domain}-key.pem");
@@ -156,13 +156,12 @@ public static class NginxConfig
     }
 
     /// <summary>nginx serves PHP directly via php-cgi over TCP (render_nginx_php_vhost analog).</summary>
-    public static void RenderPhpVhost(string name, string domain, string root, string phpKey, Config cfg, IEnumerable<string>? aliases = null)
+    public static string PhpVhost(string name, string domain, string root, string phpKey, Config cfg, IEnumerable<string>? aliases = null)
     {
         var version = Services.PhpVersion(phpKey, cfg);
         var port = PhpCgi.PortFor(version);
         var home = Fwd(Paths.Home);
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        var body = $$"""
+        return $$"""
         # BHServe site: {{name}}  ({{domain}})  php={{phpKey}} server=nginx
         server {
         {{ListenBlock(domain, cfg)}}
@@ -188,16 +187,13 @@ public static class NginxConfig
         }
 
         """;
-        Directory.CreateDirectory(Paths.NginxSites);
-        File.WriteAllText(conf, body);
     }
 
     /// <summary>nginx fronts (TLS/80/443) and proxies the whole host to the Apache backend.</summary>
-    public static void RenderApacheFront(string name, string domain, string root, string phpKey, int apachePort, Config cfg, IEnumerable<string>? aliases = null)
+    public static string ApacheFront(string name, string domain, string root, string phpKey, int apachePort, Config cfg, IEnumerable<string>? aliases = null)
     {
         var home = Fwd(Paths.Home);
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        var body = $$"""
+        return $$"""
         # BHServe site: {{name}}  ({{domain}})  php={{phpKey}} server=apache
         server {
         {{ListenBlock(domain, cfg)}}
@@ -218,15 +214,12 @@ public static class NginxConfig
         }
 
         """;
-        Directory.CreateDirectory(Paths.NginxSites);
-        File.WriteAllText(conf, body);
     }
 
     /// <summary>Front a local HTTP service (e.g. Mailpit :8025) at a *.tld host (render_nginx_proxy_site analog).</summary>
-    public static void RenderProxyVhost(string name, string domain, int port, Config cfg, IEnumerable<string>? aliases = null)
+    public static string ProxyVhost(string name, string domain, int port, Config cfg, IEnumerable<string>? aliases = null)
     {
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        var body = $$"""
+        return $$"""
         # BHServe site: {{name}}  ({{domain}})  php=- server=proxy -> 127.0.0.1:{{port}}
         server {
         {{ListenBlock(domain, cfg)}}
@@ -242,7 +235,5 @@ public static class NginxConfig
         }
 
         """;
-        Directory.CreateDirectory(Paths.NginxSites);
-        File.WriteAllText(conf, body);
     }
 }

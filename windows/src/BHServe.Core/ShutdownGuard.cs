@@ -83,7 +83,7 @@ public static class ShutdownGuard
                 // never ours, so the catch below simply skips them.
                 var path = p.MainModule?.FileName;
                 if (string.IsNullOrEmpty(path)) continue;
-                if (!roots.Any(r => path.StartsWith(r, StringComparison.OrdinalIgnoreCase))) continue;
+                if (!roots.Any(r => Proc.IsUnder(path, r))) continue;
                 p.Kill(entireProcessTree: true);
             }
             catch { /* not ours, already gone, or access denied — skip */ }

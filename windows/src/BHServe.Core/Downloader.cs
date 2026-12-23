@@ -34,11 +34,8 @@ public static class Downloader
             RedirectStandardOutput = true, RedirectStandardError = true,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        var p = System.Diagnostics.Process.Start(psi)!;
-        var err = p.StandardError.ReadToEnd();
-        p.StandardOutput.ReadToEnd();
-        p.WaitForExit();
-        if (p.ExitCode != 0) throw new InvalidOperationException($"{Path.GetFileName(exe)} failed ({p.ExitCode}): {err.Trim()}");
+        var (code, _, err) = Proc.Capture(psi, timeoutSeconds: 1800, dialogs: true);
+        if (code != 0) throw new InvalidOperationException($"{Path.GetFileName(exe)} failed ({code}): {err.Trim()}");
     }
 
     /// <summary>Live download progress (0–100), set by the host during a tracked install.</summary>
@@ -109,6 +106,71 @@ public static class Downloader
         Shell(TarExe, "--exclude", "sizes.exe", "-xf", zip, "-C", destDir);
     }
 
+    /// <summary>Called right before an installed tool is replaced: its processes have to end, or Windows keeps the files locked.</summary>
+    public static Action? BeforeSwap;
+
+    /// <summary>Install or update a tool: the new files are made beside the old ones, checked, and only then take
+    /// their place. When any step fails the old ones stay (or come back).</summary>
+    /// <param name="exe">the program that must be in it</param>
+    /// <param name="versionArg">what makes it print its version: the test run before it replaces a working one</param>
+    /// <param name="fill">puts the new files into the given folder</param>
+    public static void Replace(string dir, string exe, string versionArg, Action<string> fill)
+    {
+        string fresh = dir + ".new", old = dir + ".old";
+        // An update that was cut off between its two renames.
+        if (!Directory.Exists(dir) && Directory.Exists(old)) Directory.Move(old, dir);
+        if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+        var update = Directory.Exists(dir);
+        try
+        {
+            Directory.CreateDirectory(fresh);
+            fill(fresh);
+            var program = Directory.EnumerateFiles(fresh, exe, SearchOption.AllDirectories).FirstOrDefault()
+                          ?? throw new InvalidOperationException($"{exe} is not in the download (incomplete, or removed by an antivirus)");
+            if (update)
+            {
+                var (code, o, e) = Proc.Capture(program, versionArg);
+                if (code != 0) throw new InvalidOperationException($"the new {exe} does not run, the installed one stays: {(o + e).Trim()}");
+                BeforeSwap?.Invoke();
+                if (Directory.Exists(old)) Directory.Delete(old, true);
+                MoveDir(dir, old);
+            }
+            try { MoveDir(fresh, dir); }
+            catch when (update) { MoveDir(old, dir); throw; }
+        }
+        finally { try { if (Directory.Exists(fresh)) Directory.Delete(fresh, true); } catch { } }
+        try { if (Directory.Exists(old)) Directory.Delete(old, true); } catch { }
+    }
+
+    /// <summary>An antivirus often still reads files that were just written or ended: a few tries.</summary>
+    private static void MoveDir(string from, string to)
+    {
+        for (var i = 0; ; i++)
+            try { Directory.Move(from, to); return; }
+            catch (Exception e) when (i < 10 && e is IOException or UnauthorizedAccessException) { System.Threading.Thread.Sleep(500); }
+    }
+
+    /// <summary>The same for a tool that is one file.</summary>
+    private static async Task ReplaceFile(string url, string dest)
+    {
+        var fresh = dest + ".new";
+        try
+        {
+            await CurlTo(url, fresh);
+            if (File.Exists(dest)) BeforeSwap?.Invoke();
+            File.Move(fresh, dest, true);
+        }
+        finally { try { File.Delete(fresh); } catch { } }
+    }
+
+    /// <summary>Settings a user (or BHServe) put into the server's own folder come along to the new version.</summary>
+    private static void KeepMyIni(string oldDir, string newDir)
+    {
+        if (!Directory.Exists(oldDir) || Directory.EnumerateFiles(oldDir, "my.ini", SearchOption.AllDirectories).FirstOrDefault() is not { } ini) return;
+        if (Directory.EnumerateFiles(newDir, "mysqld.exe", SearchOption.AllDirectories).FirstOrDefault() is not { } exe) return;
+        File.Copy(ini, Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(exe)!)!, "my.ini"), true);
+    }
+
     /// <summary>Delete every *.exe under <paramref name="dir"/> except the named keepers (case-insensitive).</summary>
     private static void PruneExes(string dir, params string[] keep)
     {
@@ -128,7 +190,7 @@ public static class Downloader
     {
         var ver = await LatestNginx();
         try { return DoInstallNginx(ver); }
-        catch when (ver != NginxPinned) { return DoInstallNginx(NginxPinned); }
+        catch when (ver != NginxPinned && Tools.NginxExe() is null) { return DoInstallNginx(NginxPinned); }
     }
 
     private static async Task<string> LatestNginx()
@@ -148,25 +210,8 @@ public static class Downloader
         var url = $"https://nginx.org/download/nginx-{ver}.zip";
         var zip = DownloadToTmp(url, $"nginx-{ver}.zip").GetAwaiter().GetResult();
         var dir = Path.Combine(Paths.Bin, "nginx");
-        // The zip contains nginx-<ver>\, so extract ALONGSIDE rather than deleting bin\nginx first —
-        // a still-running old nginx.exe would lock its dir and block the delete. The newest version
-        // wins in Tools.NginxExe; old version dirs are best-effort pruned (a locked one is skipped).
-        ExtractZip(zip, dir);
-        PruneOldVersionDirs(dir, $"nginx-{ver}");
+        Replace(dir, "nginx.exe", "-v", d => ExtractZip(zip, d));
         return Tools.NginxExe() ?? throw new InvalidOperationException("nginx.exe not found after extract");
-    }
-
-    /// <summary>Best-effort removal of sibling version dirs under <paramref name="parent"/>, keeping
-    /// <paramref name="keep"/>. A dir locked by a running process is silently skipped.</summary>
-    private static void PruneOldVersionDirs(string parent, string keep)
-    {
-        try
-        {
-            foreach (var d in Directory.GetDirectories(parent))
-                if (!string.Equals(Path.GetFileName(d), keep, StringComparison.OrdinalIgnoreCase))
-                    try { Directory.Delete(d, true); } catch { }
-        }
-        catch { }
     }
 
     public static async Task<string> InstallPhp(string version)
@@ -194,9 +239,13 @@ public static class Downloader
 
         var zip = await DownloadToTmp($"https://windows.php.net/downloads/releases/{relPath}", relPath);
         var dest = Path.Combine(Paths.Bin, "php", version);
-        if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
-        ExtractZip(zip, dest);
-        SeedPhpIni(dest);
+        Replace(dest, "php.exe", "-v", d =>
+        {
+            ExtractZip(zip, d);
+            if (!File.Exists(Path.Combine(d, "php-cgi.exe"))) throw new InvalidOperationException("php-cgi.exe is not in the download");
+            PhpIni.CarryOver(dest, d);
+            SeedPhpIni(d);
+        });
         return Tools.PhpCgiExe(version) ?? throw new InvalidOperationException("php-cgi.exe not found after extract");
     }
 
@@ -225,7 +274,7 @@ public static class Downloader
         catch { url = "https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-windows-amd64.exe"; }
         var dir = Path.Combine(Paths.Bin, "mkcert");
         var dest = Path.Combine(dir, "mkcert.exe");
-        await CurlTo(url, dest);
+        await ReplaceFile(url, dest);
         return dest;
     }
 
@@ -287,8 +336,7 @@ public static class Downloader
             n => n.Contains("windows", StringComparison.OrdinalIgnoreCase) && n.Contains("amd64") && n.EndsWith(".zip"));
         var zip = await DownloadToTmp(url, "mailpit.zip");
         var dir = Path.Combine(Paths.Bin, "mailpit");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);
+        Replace(dir, "mailpit.exe", "--help", d => ExtractZip(zip, d));
         return Tools.MailpitExe() ?? throw new InvalidOperationException("mailpit.exe not found after extract");
     }
 
@@ -353,7 +401,7 @@ public static class Downloader
     {
         var ver = await LatestMariadb();
         try { return DoInstallMariadb(ver); }
-        catch when (ver != MariadbPinned) { return DoInstallMariadb(MariadbPinned); }   // bad/missing winx64 zip → known-good pin
+        catch when (ver != MariadbPinned && Tools.MysqldExe("mariadb") is null) { return DoInstallMariadb(MariadbPinned); }   // bad/missing winx64 zip → known-good pin
     }
 
     private static string DoInstallMariadb(string ver)
@@ -361,8 +409,7 @@ public static class Downloader
         var url = $"https://archive.mariadb.org/mariadb-{ver}/winx64-packages/mariadb-{ver}-winx64.zip";
         var zip = DownloadToTmp(url, "mariadb.zip").GetAwaiter().GetResult();
         var dir = Path.Combine(Paths.Bin, "mariadb");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);   // binaries only — data-mariadb is a separate dir
-        ExtractZip(zip, dir);
+        Replace(dir, "mysqld.exe", "--version", d => { ExtractZip(zip, d); KeepMyIni(dir, d); });   // programs only: the data has its own folder
         // Validate the engine we just installed (NOT the ambiguous MysqldExe(), which prefers MariaDB
         // and would mask a failed extract when the other engine is present).
         return Tools.MysqldExe("mariadb")
@@ -375,7 +422,7 @@ public static class Downloader
     {
         var ver = await LatestMysql();
         try { return DoInstallDb(ver); }
-        catch when (ver != MysqlPinned) { return DoInstallDb(MysqlPinned); }
+        catch when (ver != MysqlPinned && Tools.MysqldExe("mysql") is null) { return DoInstallDb(MysqlPinned); }
     }
 
     private static string DoInstallDb(string ver)
@@ -387,8 +434,7 @@ public static class Downloader
         // dev.mysql.com's CDN 403s our custom User-Agent (but serves curl's default UA) — send no -A.
         var zip = DownloadToTmp(url, "mysql.zip", ua: null).GetAwaiter().GetResult();
         var dir = Path.Combine(Paths.Bin, "mysql");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);
+        Replace(dir, "mysqld.exe", "--version", d => { ExtractZip(zip, d); KeepMyIni(dir, d); });
         // Validate MySQL specifically (NOT the ambiguous MysqldExe(), which prefers MariaDB and would
         // falsely report success — finding MariaDB's mysqld.exe — when the MySQL extract produced nothing).
         return Tools.MysqldExe("mysql")
@@ -404,7 +450,7 @@ public static class Downloader
     {
         var ver = await LatestPostgres();
         try { return DoInstallPostgres(ver); }
-        catch when (ver != PgPinned) { return DoInstallPostgres(PgPinned); }
+        catch when (ver != PgPinned && Tools.PostgresExe() is null) { return DoInstallPostgres(PgPinned); }
     }
 
     private static async Task<string> LatestPostgres()
@@ -425,8 +471,7 @@ public static class Downloader
         var url = $"https://get.enterprisedb.com/postgresql/postgresql-{ver}-windows-x64-binaries.zip";
         var zip = DownloadToTmp(url, "postgresql.zip").GetAwaiter().GetResult();
         var dir = Path.Combine(Paths.Bin, "postgresql");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);   // → bin\postgresql\pgsql\bin\postgres.exe
+        Replace(dir, "postgres.exe", "--version", d => ExtractZip(zip, d));   // → bin\postgresql\pgsql\bin\postgres.exe
         return Tools.PostgresExe() ?? throw new InvalidOperationException("postgres.exe not found after extract");
     }
 
@@ -441,8 +486,7 @@ public static class Downloader
         var url = await LatestApacheUrl() ?? ApachePinned;
         var zip = await DownloadToTmp(url, "httpd.zip");
         var dir = Path.Combine(Paths.Bin, "apache");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);   // → bin\apache\Apache24\bin\httpd.exe
+        Replace(dir, "httpd.exe", "-v", d => ExtractZip(zip, d));   // → bin\apache\Apache24\bin\httpd.exe
         return Tools.HttpdExe() ?? throw new InvalidOperationException("httpd.exe not found after extract");
     }
 
@@ -476,8 +520,7 @@ public static class Downloader
             n => n.StartsWith("Redis-x64", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
         var zip = await DownloadToTmp(url, "redis.zip");
         var dir = Path.Combine(Paths.Bin, "redis");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);
+        Replace(dir, "redis-server.exe", "--version", d => ExtractZip(zip, d));
         return Tools.RedisServerExe() ?? throw new InvalidOperationException("redis-server.exe not found after extract");
     }
 
@@ -490,11 +533,9 @@ public static class Downloader
               && n.Contains("win64") && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
         var zip = await DownloadToTmp(url, "memcached.zip");
         var dir = Path.Combine(Paths.Bin, "memcached");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);
         // The mingw build bundles throwaway helper exes (e.g. sizes.exe) that trip generic
         // AV heuristics. Keep only memcached.exe + its DLLs so nothing junk ships to users.
-        PruneExes(dir, keep: "memcached.exe");
+        Replace(dir, "memcached.exe", "-V", d => { ExtractZip(zip, d); PruneExes(d, keep: "memcached.exe"); });
         return Tools.MemcachedExe() ?? throw new InvalidOperationException("memcached.exe not found after extract");
     }
 
@@ -503,7 +544,7 @@ public static class Downloader
         var url = await GithubAsset("cloudflare/cloudflared",
             n => n.Equals("cloudflared-windows-amd64.exe", StringComparison.OrdinalIgnoreCase));
         var dest = Path.Combine(Paths.Bin, "cloudflared", "cloudflared.exe");
-        await CurlTo(url, dest);
+        await ReplaceFile(url, dest);
         return dest;
     }
 
@@ -533,8 +574,7 @@ public static class Downloader
     {
         var tgz = DownloadToTmp(url, "python.tar.gz", ua: null).GetAwaiter().GetResult();
         var dir = Path.Combine(Paths.Bin, "python");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(tgz, dir);   // tar.exe handles .tar.gz too
+        Replace(dir, "python.exe", "--version", d => ExtractZip(tgz, d));   // tar.exe handles .tar.gz too
         return Tools.PythonExe() ?? throw new InvalidOperationException("python.exe not found after extract");
     }
 
@@ -545,8 +585,7 @@ public static class Downloader
             n => n.Contains("windows", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip"));
         var zip = await DownloadToTmp(url, "fnm.zip");
         var dir = Path.Combine(Paths.Bin, "fnm");
-        if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        ExtractZip(zip, dir);
+        Replace(dir, "fnm.exe", "--version", d => ExtractZip(zip, d));
         return Tools.FnmExe() ?? throw new InvalidOperationException("fnm.exe not found after extract");
     }
 
@@ -712,13 +751,8 @@ public static class Downloader
         {
             CheckSha256(zip, sha);
             var dir = Path.Combine(Paths.Bin, "mongodb");
-            var fresh = dir + ".new";   // the working server goes only once the new one is complete
-            if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
-            Directory.CreateDirectory(fresh);
-            Shell(TarExe, "--exclude", "*.pdb", "--exclude", "mongos.exe", "--exclude", "*.ps1", "--exclude", "vc_redist*", "-xf", zip, "-C", fresh);
-            if (!Directory.EnumerateFiles(fresh, "mongod.exe", SearchOption.AllDirectories).Any()) throw new InvalidOperationException("mongod.exe is not in the download");
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-            Directory.Move(fresh, dir);
+            Replace(dir, "mongod.exe", "--version", d =>
+                Shell(TarExe, "--exclude", "*.pdb", "--exclude", "mongos.exe", "--exclude", "*.ps1", "--exclude", "vc_redist*", "-xf", zip, "-C", d));
         }
         finally { try { File.Delete(zip); } catch { } }
         return Tools.MongodExe() ?? throw new InvalidOperationException("mongod.exe not found after extract");

@@ -18,7 +18,7 @@ public static class Hosts
     /// extra lines into the hosts file (this code runs elevated).</summary>
     public static bool IsValidDomain(string domain) =>
         !string.IsNullOrEmpty(domain) && domain.Length <= 253 &&
-        Regex.IsMatch(domain, @"^(?=.{1,253}$)([a-z0-9](-?[a-z0-9])*)(\.[a-z0-9](-?[a-z0-9])*)+$");
+        Regex.IsMatch(domain, @"^([a-z0-9](-?[a-z0-9])*)(\.[a-z0-9](-?[a-z0-9])*)+\z");
 
     public static bool IsElevated()
     {

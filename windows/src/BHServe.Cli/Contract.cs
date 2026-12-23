@@ -96,21 +96,21 @@ internal static class Contract
         {
             o["php"] = "-"; o["root"] = ""; o["server"] = "node";
             o["node"] = true;
-            o["feRunning"] = PortOpen(n.Frontend.Port);
-            o["beRunning"] = n.Backend is { } b0 && b0.Port > 0 && PortOpen(b0.Port);
+            o["feRunning"] = NodeSite.PartRunning(st.Name, "frontend") && PortOpen(n.Frontend.Port);
+            o["beRunning"] = n.Backend is { } b0 && NodeSite.PartRunning(st.Name, "backend") && PortOpen(b0.Port);
             o["fePort"] = n.Frontend.Port > 0 ? n.Frontend.Port.ToString() : "";
             o["bePort"] = n.Backend is { Port: > 0 } b1 ? b1.Port.ToString() : "";
             o["feDir"] = n.Frontend.Dir;
             o["beDir"] = n.Backend?.Dir ?? "";
             o["feCmd"] = n.Frontend.Cmd;
             o["beCmd"] = n.Backend?.Cmd ?? "";
-            o["apiPaths"] = n.ApiPath.Trim('/');
+            o["apiPaths"] = n.ApiPaths;
         }
         else if (PySite.Load(st.Name) is { } p)
         {
             o["php"] = "-"; o["root"] = ""; o["server"] = "python";
             o["python"] = true;
-            o["pyRunning"] = p.Port > 0 && PortOpen(p.Port);
+            o["pyRunning"] = PySite.Running(st.Name) && PortOpen(p.Port);
             o["pyPort"] = p.Port > 0 ? p.Port.ToString() : "";
             o["pyDir"] = p.Dir;
             o["pyCmd"] = p.Cmd;
@@ -147,6 +147,31 @@ internal static class Contract
         cfg.Save();
         Console.WriteLine($"  ✓ start services when BHServe launches: {(cfg.StartServicesOnLaunch ? "on" : "off")}");
     }
+
+    // ── site plan (what `site rm --purge` would delete) ──────────────────────────────
+    public static void SitePlan(Engine engine, string name, bool json)
+    {
+        if (name.Length == 0) throw new BhException("usage: bhserve site plan <name> [--json]");
+        var p = engine.SitePlan(name);
+        if (!json)
+        {
+            Console.WriteLine($"  files    : {(p.Path.Length > 0 ? p.Path : "stay — " + p.PathReason)}");
+            Console.WriteLine($"  database : {(p.Database.Length > 0 ? p.Database : "stays — " + p.DbReason)}");
+            return;
+        }
+        Console.WriteLine(PlanJson(p));
+    }
+
+    public static string PlanJson(BHServe.Core.SitePlan p) => new JsonObject
+    {
+        ["name"] = p.Name,
+        ["files"] = new JsonObject { ["path"] = p.Path, ["delete"] = p.Path.Length > 0, ["kind"] = p.Kind, ["reason"] = p.PathReason },
+        // BHServe on Windows never makes a database user for a site.
+        ["database"] = new JsonObject { ["name"] = p.Database, ["engine"] = "mysql", ["delete"] = p.Database.Length > 0, ["user"] = false, ["reason"] = p.DbReason },
+    }.ToJsonString();
+
+    /// <summary>The older --api takes one path ("/api"). Git Bash turns that into C:/Program Files/Git/api.</summary>
+    public static string OldApi(string v) => v.Contains(':') || v.Contains(' ') ? "api" : v;
 
     // ── db (bash syntax: db <sub> [name] [--engine mysql|pg] [--json] [--password PW]) ──────────
     public static void Db(Engine engine, string[] a)

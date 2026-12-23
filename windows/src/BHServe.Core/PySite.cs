@@ -22,6 +22,7 @@ public static class PySite
 {
     private static string Dir => Path.Combine(Paths.Home, "py-sites");
     private static string ConfPath(string name) => Path.Combine(Dir, $"{name}.json");
+    public static string SettingsFile(string name) => ConfPath(name);
     private static string RunFile(string name) => Path.Combine(Paths.Run, $"pysite-{name}.json");
     private static string LogFile(string name) => Path.Combine(Paths.Logs, $"pysite-{name}.log");
     private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };
@@ -51,7 +52,10 @@ public static class PySite
         catch { return false; }
     }
 
-    public static bool Running(string name) { var cfg = Load(name); return cfg is not null && PortOpen(cfg.Port); }
+    /// <summary>The process we started for this app, if it still runs; else 0.</summary>
+    private static int OwnPid(string name) => Proc.FromRunFile(RunFile(name), Proc.PidIn(RunFile(name)));
+
+    public static bool Running(string name) => OwnPid(name) != 0;
     public static int PortOf(string name) => Load(name)?.Port ?? 0;
     public static string DirOf(string name) => Load(name)?.Dir ?? "";
 
@@ -69,18 +73,16 @@ public static class PySite
         if (py is null) return (false, "python not installed — bhserve install python");
         var venv = Path.Combine(dir, ".venv");
         if (Directory.Exists(Path.Combine(venv, "Scripts"))) return (true, "venv already exists");
-        var psi = NewPsi($"\"{py}\" -m venv \"{venv}\"", dir, capture: true);
-        try { var p = ChildProc.Start(psi)!; var o = p.StandardOutput.ReadToEnd(); var e = p.StandardError.ReadToEnd(); p.WaitForExit(); return (p.ExitCode == 0, (o + e).Trim()); }
+        var psi = NewPsi($"\"{py}\" -m venv \"{venv}\"", dir);
+        try { var (code, o, e) = Proc.Capture(psi, timeoutSeconds: 3600); return (code == 0, (o + e).Trim()); }
         catch (Exception ex) { return (false, ex.Message); }
     }
 
-    private static ProcessStartInfo NewPsi(string innerCmd, string workDir, bool capture) => new()
+    private static ProcessStartInfo NewPsi(string innerCmd, string workDir) => new()
     {
         FileName = "cmd.exe",
         Arguments = $"/c \"{innerCmd}\"",
         WorkingDirectory = workDir,
-        UseShellExecute = false, CreateNoWindow = true,
-        RedirectStandardOutput = capture, RedirectStandardError = capture,
     };
 
     /// <summary>Put the venv's Scripts (then the managed python's dir) first on PATH, and export PORT +
@@ -100,7 +102,8 @@ public static class PySite
     {
         var cfg = Load(name);
         if (cfg is null) return (false, $"no python-app '{name}'");
-        if (PortOpen(cfg.Port)) return (true, $"python-app {name} already running on :{cfg.Port}");
+        if (OwnPid(name) != 0) return (true, $"python-app {name} already running on :{cfg.Port}");
+        if (PortOpen(cfg.Port)) return (false, $"{name}: another program already uses port {cfg.Port}");
         if (string.IsNullOrWhiteSpace(cfg.Cmd) || !Directory.Exists(cfg.Dir)) return (false, "missing run command or directory");
 
         Directory.CreateDirectory(Paths.Logs);
@@ -114,34 +117,32 @@ public static class PySite
             RedirectStandardOutput = true, RedirectStandardError = true,
         };
         SetEnv(psi, cfg);
-        var proc = ChildProc.Start(psi);
+        Process? proc;
+        try { proc = ChildProc.Start(psi); }
+        catch (System.ComponentModel.Win32Exception e) { return (false, $"{name}: {e.Message}"); }
         if (proc is null) return (false, "failed to spawn the process");
         Directory.CreateDirectory(Paths.Run);
         File.WriteAllText(RunFile(name), JsonSerializer.Serialize(new { pid = proc.Id, port = cfg.Port }));
-        for (var i = 0; i < 16 && !PortOpen(cfg.Port); i++) System.Threading.Thread.Sleep(500);
+        for (var i = 0; i < 16 && !PortOpen(cfg.Port); i++)
+        {
+            System.Threading.Thread.Sleep(500);
+            if (OwnPid(name) == 0 && !PortOpen(cfg.Port)) return (false, $"{name} stopped right after starting — see its log");
+        }
         return (true, $"python-app {name} starting on :{cfg.Port}");
     }
 
     public static void Stop(string name)
     {
-        var f = RunFile(name);
         // kill the whole tree — gunicorn/uvicorn/django spawn worker children
-        try { if (File.Exists(f)) { using var doc = JsonDocument.Parse(File.ReadAllText(f)); Process.GetProcessById(doc.RootElement.GetProperty("pid").GetInt32()).Kill(true); } } catch { }
-        try { File.Delete(f); } catch { }
+        if (OwnPid(name) is var pid && pid != 0 && !Proc.Kill(pid)) throw new BhException($"{name} could not be stopped");
+        try { File.Delete(RunFile(name)); } catch { }
     }
 
     public static string EnvPath(string name) { var d = DirOf(name); return d.Length == 0 ? "" : Path.Combine(d, ".env"); }
 
     public static string LogTail(string name, int maxBytes = 40000)
     {
-        try
-        {
-            var f = LogFile(name);
-            if (!File.Exists(f)) return "";
-            var bytes = File.ReadAllBytes(f);
-            var start = Math.Max(0, bytes.Length - maxBytes);
-            return System.Text.Encoding.UTF8.GetString(bytes, start, bytes.Length - start);
-        }
+        try { return LogTailer.Text(LogFile(name), maxBytes); }
         catch { return ""; }
     }
 
@@ -155,27 +156,21 @@ public static class PySite
         var target = hasReq ? "-r requirements.txt" : "--upgrade pip";
         var pip = cfg.Venv && VenvBin(cfg.Dir) is { } vb ? Path.Combine(vb, "pip.exe") : null;
         var inner = pip is not null ? $"\"{pip}\" install {target}" : $"python -m pip install {target}";
-        var psi = NewPsi(inner, cfg.Dir, capture: true);
+        var psi = NewPsi(inner, cfg.Dir);
         SetEnv(psi, cfg);
-        try { var p = ChildProc.Start(psi)!; var o = p.StandardOutput.ReadToEnd(); var e = p.StandardError.ReadToEnd(); p.WaitForExit(); return (p.ExitCode == 0, (o + e).Trim()); }
+        try { var (code, o, e) = Proc.Capture(psi, timeoutSeconds: 3600); return (code == 0, (o + e).Trim()); }
         catch (Exception ex) { return (false, ex.Message); }
     }
 
     /// <summary>Render the nginx reverse-proxy vhost (labeled <c>server=python</c>) for a Python-app site.</summary>
-    public static void RenderVhost(PySiteConfig cfg, string domain, Config appCfg, IEnumerable<string>? aliases = null)
+    public static string Vhost(PySiteConfig cfg, string domain, Config appCfg, IEnumerable<string>? aliases = null)
     {
         var home = NginxConfig.Fwd(Paths.Home);
-        var listen = $"    listen 127.0.0.1:{appCfg.HttpPort};";
-        var cert = Path.Combine(Paths.Certs, $"{domain}.pem");
-        var key  = Path.Combine(Paths.Certs, $"{domain}-key.pem");
-        if (File.Exists(cert) && File.Exists(key))
-            listen += $"\n    listen 127.0.0.1:{appCfg.HttpsPort} ssl;\n    ssl_certificate {NginxConfig.Q(cert)};\n    ssl_certificate_key {NginxConfig.Q(key)};";
-
-        var body = $$"""
+        return $$"""
         # BHServe site: {{cfg.Name}}  ({{domain}})  php=- server=python
         server {
-        {{listen}}
-            server_name {{string.Join(" ", new[] { domain }.Concat(aliases ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))}};
+        {{NginxConfig.ListenBlock(domain, appCfg)}}
+            server_name {{NginxConfig.ServerNames(domain, aliases)}};
             access_log "{{home}}/logs/{{cfg.Name}}-access.log";
             error_log  "{{home}}/logs/{{cfg.Name}}-error.log";
             location / {
@@ -192,7 +187,5 @@ public static class PySite
         }
 
         """;
-        Directory.CreateDirectory(Paths.NginxSites);
-        File.WriteAllText(Path.Combine(Paths.NginxSites, $"{cfg.Name}.conf"), body);
     }
 }

@@ -5,6 +5,10 @@ using BHServe.Core;
 
 // UTF-8 out: the GUI decodes stdout as UTF-8 (paths with non-ASCII user names would break on an OEM code page).
 try { Console.OutputEncoding = new System.Text.UTF8Encoding(false); } catch { }
+// Hidden: the administrator half of a hosts change (see Core/Elevation.Hosts): +name adds, -name removes. Every
+// name is checked again in Hosts, because this runs with administrator rights.
+if (args.Length > 1 && args[0] == "__hosts")
+    return args.Skip(1).Select(a => a.Length > 1 && (a[0] == '+' ? Hosts.Add(a[1..]) : a[0] == '-' && Hosts.Remove(a[1..]))).ToList().All(ok => ok) ? 0 : 1;
 var engine = new Engine();
 var cmd = args.Length > 0 ? args[0] : "status";
 var rest = args.Skip(1).ToArray();
@@ -77,7 +81,12 @@ try
         // as the Dashboard "Enable ionCube" button). Prints a per-version summary.
         case "ioncube" when Arg(rest, 0) is "enable" or "reload" or "":
         case "enable-ioncube":
-        { var (_, summary) = engine.EnableIonCube(); Console.WriteLine(summary); break; }
+        {
+            var (ok, summary) = engine.EnableIonCube();
+            if (!ok) throw new BhException(summary);
+            Console.WriteLine(summary);
+            break;
+        }
         // Hidden: single verify-and-heal pass (respawns any php version whose workers lack ionCube).
         case "__heal-php": engine.PhpHealPass(); break;
         // Hidden: the idempotent "localhost → 127.0.0.1" DB-host repair for imported sites (the GUI runs it at launch).
@@ -102,15 +111,31 @@ try
                         php:    f.GetValueOrDefault("php", ""),
                         root:   f.GetValueOrDefault("root"),
                         server: f.GetValueOrDefault("server", ""),
-                        type:   f.GetValueOrDefault("type", "others"));
+                        type:   f.GetValueOrDefault("type", "others"),
+                        https:  f.GetValueOrDefault("https") switch
+                        {
+                            null => null, "on" => true, "off" => false,
+                            _ => throw new BhException("--https must be on or off"),
+                        });
                     break;
                 }
                 case "rm" or "remove":
                 {
-                    var purge = rest.Any(a => a is "--purge" or "--delete-files" or "--all");
-                    engine.SiteRemove(Arg(rest, 1), purgeFiles: purge, dropDb: purge);
+                    // Read strictly: a misspelled option must not turn into a wider deletion.
+                    var purge = false;
+                    string? path = null, db = null;
+                    for (var i = 2; i < rest.Length; i++)
+                    {
+                        if (rest[i] is "--purge" or "--delete-files" or "--all") purge = true;
+                        else if (rest[i] is "--expect-path" or "--expect-db" && i + 1 < rest.Length)
+                        { if (rest[i] == "--expect-path") path = rest[++i]; else db = rest[++i]; }
+                        else throw new BhException($"unknown option '{rest[i]}' — nothing was deleted");
+                    }
+                    if (!purge && (path is not null || db is not null)) throw new BhException("--expect-path and --expect-db only go with --purge — nothing was deleted");
+                    engine.SiteRemove(Arg(rest, 1), purgeFiles: purge, dropDb: purge, expectPath: path, expectDb: db);
                     break;
                 }
+                case "plan": BHServe.Cli.Contract.SitePlan(engine, Arg(rest, 1), rest.Contains("--json")); break;
                 case "php":                engine.SitePhp(Arg(rest, 1), Arg(rest, 2)); break;
                 case "server":             engine.SiteServer(Arg(rest, 1), Arg(rest, 2)); break;
                 case "subdomain":
@@ -160,7 +185,7 @@ try
                         int.TryParse(f.GetValueOrDefault("fe-port"), out var fp) ? fp : 0,
                         f.GetValueOrDefault("be-dir"), f.GetValueOrDefault("be-cmd"),
                         int.TryParse(f.GetValueOrDefault("be-port"), out var bp) ? bp : 0,
-                        f.GetValueOrDefault("api", "/api"));
+                        f.GetValueOrDefault("api-paths") ?? BHServe.Cli.Contract.OldApi(f.GetValueOrDefault("api", "api")));
                     break;
                 }
                 case "start":          engine.NodeSiteStart(Arg(rest, 1)); break;
@@ -170,8 +195,8 @@ try
                 case "npm":
                 {
                     var which = Arg(rest, 2); if (which.Length == 0) which = "frontend";
-                    var (_, o) = engine.NodeSiteNpm(Arg(rest, 1), which);
-                    if (o.Length > 0) Console.WriteLine(o);
+                    var (ok, o) = engine.NodeSiteNpm(Arg(rest, 1), which);
+                    InstallResult(ok, $"npm install ({which}) failed for {Arg(rest, 1)}", o);
                     break;
                 }
                 case "list" or "":     engine.NodeSiteList(); break;
@@ -198,8 +223,8 @@ try
                 case "rm" or "remove": engine.PySiteRemove(Arg(rest, 1)); break;
                 case "pip":
                 {
-                    var (_, o) = engine.PySitePip(Arg(rest, 1));
-                    if (o.Length > 0) Console.WriteLine(o);
+                    var (ok, o) = engine.PySitePip(Arg(rest, 1));
+                    InstallResult(ok, $"pip install failed for {Arg(rest, 1)}", o);
                     break;
                 }
                 case "list" or "":     engine.PySiteList(); break;
@@ -239,8 +264,22 @@ catch (NotImplementedException)
     Console.Error.WriteLine($"[stub] '{cmd}' not implemented yet — see docs/WINDOWS-PORT.md");
     return 2;
 }
+catch (Exception ex)
+{
+    // A full disk, a locked file, a network error: the app shows this message, so no stack trace.
+    Console.Error.WriteLine($"  ✗ {(ex is AggregateException a ? a.GetBaseException() : ex).Message}");
+    return 1;
+}
 
 static string Arg(string[] a, int i) => i < a.Length ? a[i] : "";
+// The app shows the error text, so a short reason goes into it; a long output is printed as it is.
+static void InstallResult(bool ok, string failed, string output)
+{
+    output = output.Trim();
+    if (!ok && output.Length is > 0 and < 300) throw new BhException($"{failed}: {output}");
+    if (output.Length > 0) Console.WriteLine(output);
+    if (!ok) throw new BhException(failed);
+}
 static string PhpVer(string v) => v.StartsWith("php@") ? v["php@".Length..] : v;
 
 // Parse "--php 8.4 --root C:\x" → { php:8.4, root:C:\x }
@@ -265,8 +304,9 @@ static void Usage() => Console.WriteLine("""
       bhserve install vcredist            Microsoft Visual C++ runtime (PHP needs it)
       bhserve start|stop|restart [svc|all]      (svc: nginx|mariadb|mailpit|php@X)
       bhserve enable|disable <svc>
-      bhserve site add <name> [--php 8.4] [--root path] [--server nginx|apache] [--type wordpress|php|laravel|others]
-      bhserve site rm|list <name>
+      bhserve site add <name> [--php 8.4] [--root path] [--server nginx|apache] [--type wordpress|php|laravel|others] [--https on|off]
+      bhserve site plan <name> [--json]           what --purge would delete
+      bhserve site rm <name> [--purge [--expect-path <path>] [--expect-db <name>]]
       bhserve site php <name> <ver> | site server <name> <nginx|apache>
       bhserve site subdomain {list|add|rm} <site> [label-or-host]
       bhserve secure <domain>

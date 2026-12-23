@@ -87,10 +87,7 @@ public static class PhpCgi
 
     public static bool Running(string version)
     {
-        var info = Info(version);
-        if (info is null) return false;
-        try { using var p = Process.GetProcessById(info.Pid); return !p.HasExited; }
-        catch { return false; }
+        return Info(version) is { } info && Proc.IsOurs(info.Pid, $"php/{version}");
     }
 
     /// <summary>Spawn php-cgi.exe -b 127.0.0.1:&lt;port&gt; for a version (idempotent). Returns false if php missing.</summary>
@@ -105,6 +102,16 @@ public static class PhpCgi
         // helper — spawn here, whether we're the GUI app or the console CLI.
         return SpawnWorker(version);
     }
+
+    private static bool Listening(int port)
+    {
+        try { return System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(e => e.Port == port); }
+        catch { return false; }
+    }
+
+    public static string WhyNotStarted(string version) => Tools.PhpCgiExe(version) is null
+        ? $"php {version} not installed — bhserve install php@{version}"
+        : $"php {version} did not start — the reason is in php-heal.log (Logs page)";
 
     /// <summary>The REAL php-cgi spawn + VERIFY-AND-HEAL. MUST run in a plain console process
     /// (bhserve.exe) — see Start(). After binding, when ionCube is configured for this version we
@@ -395,14 +402,18 @@ public static class PhpCgi
             return false;
         }
 
-        // Tune the build's php.ini before launching (uploads + OPcache/JIT + realpath cache) so
-        // both nginx- and Apache-served PHP are fast. Idempotent + survives reinstalls (runs on
-        // every start, only writes when something differs). OPcache is the big WordPress win —
-        // Windows PHP ships it off, so every request recompiles all PHP without this.
+        // BHServe's php.ini defaults (uploads, OPcache, realpath cache), once per file: see PhpIni.
         EnsureCaBundle();
-        EnsureLimits(Path.GetDirectoryName(exe)!);
+        PhpIni.Prepare(Path.GetDirectoryName(exe)!, CaBundlePath);
 
         var port = PortFor(version);
+        // A php-cgi of ours that we lost track of still has the port: the new one could not start.
+        if (Listening(port)) Stop(version);
+        if (Listening(port))
+        {
+            Heal($"php {version}: another program already uses port {port}");
+            return false;
+        }
         var phpDir = Path.GetDirectoryName(exe)!;
         var confd = ConfDir(version);
         Directory.CreateDirectory(confd);
@@ -442,6 +453,8 @@ public static class PhpCgi
         // either the GUI app or the CLI with zero popups.
         var pid = SpawnHiddenConsole(exe, $"-b 127.0.0.1:{port}", env, phpDir);
         if (pid <= 0) return false;
+        System.Threading.Thread.Sleep(150);
+        if (!Proc.IsOurs(pid, $"php/{version}")) { Heal($"php {version}: php-cgi stopped right after starting"); return false; }
         WriteRunFile(version, new PhpRun(version, port, pid));   // share-tolerant + retried
         return true;
     }
@@ -518,46 +531,6 @@ public static class PhpCgi
         finally { Marshal.FreeHGlobal(envPtr); }
     }
 
-    /// <summary>BHServe's php.ini defaults — generous uploads + performance (OPcache/JIT/realpath).</summary>
-    private static readonly (string key, string val)[] Limits =
-    {
-        // generous local-dev limits
-        ("upload_max_filesize", "2048M"),
-        ("post_max_size",       "2048M"),
-        ("memory_limit",        "1024M"),
-        ("max_execution_time",  "600"),
-        ("max_input_time",      "600"),
-        ("max_file_uploads",    "50"),
-        // max_input_vars: PHP's default 1000 truncates big POSTs — phpMyAdmin's DB export/import
-        // pages on a many-table DB (Blesta ~400 tables) exceed 1000 form fields → the POST is
-        // silently cut → phpMyAdmin dies with "Internal error: TypeError". 10000 matches the Linux
-        // FPM pools; also helps big WP option/settings forms. (2026-07-28.)
-        ("max_input_vars",      "10000"),
-        // ⚠️ display_startup_errors MUST be Off. The Apache backend runs php-cgi in CGI mode
-        // (mod_actions), where a PHP startup warning (e.g. a missing/failed zend_extension) is
-        // printed to stdout BEFORE the HTTP headers → Apache "malformed header: <br />" → 500 on
-        // EVERY request. FastCGI (nginx) tolerates it (worker-startup noise), so the site "works on
-        // nginx, 500s on Apache". Off = startup issues go to the error log, never into the response.
-        ("display_startup_errors", "Off"),
-        // realpath cache — WordPress includes hundreds of files; Windows file stat is slow
-        ("realpath_cache_size", "4096k"),
-        ("realpath_cache_ttl",  "600"),
-        // OPcache — caches compiled PHP so each request doesn't recompile all of WP (huge on Windows)
-        ("opcache.enable",                 "1"),
-        ("opcache.enable_cli",             "0"),
-        ("opcache.memory_consumption",     "256"),
-        ("opcache.interned_strings_buffer","16"),
-        ("opcache.max_accelerated_files",  "20000"),
-        ("opcache.validate_timestamps",    "1"),   // still picks up file edits...
-        ("opcache.revalidate_freq",        "2"),   // ...but only re-stats every 2s
-        // JIT stays OFF: tracing JIT on Windows php-cgi crashes workers (0xc0000005 mid-request → 502)
-        // under real apps (PHP 8.4 + Filament/Livewire, 2026-07-20). It only ever ran on versions
-        // without ionCube anyway (the loader force-disables JIT), and its gain for web apps is minor —
-        // opcache itself is the real win. Stability > JIT.
-        ("opcache.jit",                    "disable"),
-        ("opcache.jit_buffer_size",        "0"),
-    };
-
     /// <summary>Path of the shared Mozilla CA bundle used by every PHP build's curl/openssl.</summary>
     private static string CaBundlePath => Path.Combine(Paths.Bin, "cacert.pem");
 
@@ -565,7 +538,7 @@ public static class PhpCgi
     /// verifies certificates fails with "unable to get local issuer certificate" (curl error 60) —
     /// e.g. the WHMCS/Blesta license phone-home, payment gateways, any API SDK. Laragon and XAMPP
     /// both ship a cacert.pem and point php.ini at it; so do we: download the standard Mozilla
-    /// bundle (curl.se) once into bin\cacert.pem, and EnsureLimits wires curl.cainfo +
+    /// bundle (curl.se) once into bin\cacert.pem, and PhpIni wires curl.cainfo +
     /// openssl.cafile to it. Offline at first start → silently retried on every later spawn.</summary>
     private static void EnsureCaBundle()
     {
@@ -585,142 +558,13 @@ public static class PhpCgi
         catch { }   // no network yet → PHP still runs; picked up on a later spawn
     }
 
-    /// <summary>Apply BHServe's limits + performance directives to a build's php.ini (active or
-    /// commented), enabling the OPcache extension. Only writes if something changed; never throws.</summary>
-    private static void EnsureLimits(string phpDir)
-    {
-        try
-        {
-            var ini = Path.Combine(phpDir, "php.ini");
-            if (!File.Exists(ini)) return;
-            var text = File.ReadAllText(ini);
-            var orig = text;
-
-            // OPcache is a Zend extension — php.ini-development ships it commented. Turn it on ONLY
-            // when the build actually ships the DLL: some PHP builds (seen on 8.5) have no
-            // ext\php_opcache.dll, and blindly enabling zend_extension=opcache then prints
-            // "Failed loading Zend extension 'opcache'" at startup — which 500s the Apache backend
-            // (see display_startup_errors note). If the DLL is missing, comment out any active
-            // opcache line instead so the warning never fires.
-            var opcacheDll = File.Exists(Path.Combine(phpDir, "ext", "php_opcache.dll"))
-                          || File.Exists(Path.Combine(phpDir, "ext", "opcache.dll"));
-            if (opcacheDll)
-            {
-                if (Regex.IsMatch(text, @"(?m)^[ \t]*;[ \t]*zend_extension[ \t]*=[ \t]*opcache"))
-                    text = Regex.Replace(text, @"(?m)^[ \t]*;[ \t]*zend_extension[ \t]*=[ \t]*opcache.*$", "zend_extension=opcache", RegexOptions.None);
-                else if (!Regex.IsMatch(text, @"(?m)^[ \t]*zend_extension[ \t]*=[ \t]*opcache"))
-                    text = text.TrimEnd() + "\nzend_extension=opcache\n";
-            }
-            else
-            {
-                // No opcache DLL → make sure no ACTIVE opcache zend_extension line remains.
-                text = Regex.Replace(text, @"(?m)^([ \t]*)(zend_extension[ \t]*=[ \t]*opcache.*)$", "$1;$2");
-            }
-
-            // PostgreSQL support ships with PHP but was off in builds installed before 2.0.1 (Adminer and sites need it).
-            foreach (var ext in new[] { "pgsql", "pdo_pgsql" })
-                if (File.Exists(Path.Combine(phpDir, "ext", $"php_{ext}.dll")))
-                    text = Regex.Replace(text, $@"(?m)^;extension={ext}(\r?)$", $"extension={ext}$1");
-
-            foreach (var (key, val) in Limits)
-            {
-                // Replace ALL occurrences (commented or active), not just the first: php.ini often
-                // defines a directive twice (our value + the stock body's), and PHP honors the LAST
-                // one — so a first-only replace can be silently overridden (e.g. our
-                // display_startup_errors=Off beaten by a later stock =On). Setting every occurrence to
-                // our value makes the effective value ours regardless of order.
-                var rx = new Regex($@"(?m)^[ \t]*;?[ \t]*{Regex.Escape(key)}[ \t]*=.*$");
-                text = rx.IsMatch(text) ? rx.Replace(text, $"{key} = {val}") : text.TrimEnd() + $"\n{key} = {val}\n";
-            }
-            // Point curl + openssl at the shared CA bundle (see EnsureCaBundle) so PHP HTTPS calls
-            // verify certificates. Only when the bundle actually exists — never point at a void.
-            if (File.Exists(CaBundlePath))
-            {
-                var ca = CaBundlePath.Replace('\\', '/');
-                foreach (var key in new[] { "curl.cainfo", "openssl.cafile" })
-                {
-                    var rx = new Regex($@"(?m)^[ \t]*;?[ \t]*{Regex.Escape(key)}[ \t]*=.*$");
-                    var line = $"{key} = \"{ca}\"";
-                    text = rx.IsMatch(text) ? rx.Replace(text, line) : text.TrimEnd() + $"\n{line}\n";
-                }
-            }
-            // Pin sessions/uploads/temp to a guaranteed-writable BHServe dir. Unset, PHP falls back
-            // to the process TEMP env — which can be missing for a service-context worker (then
-            // GetTempPath returns C:\Windows, NOT user-writable → "session storage is not writeable").
-            // Sites imported from Linux servers also carry .user.ini `session.save_path=/tmp` — that
-            // still overrides per-site, but at least the php.ini default is always a real, writable dir.
-            var sess = Path.Combine(Paths.Tmp, "php-sessions");
-            Directory.CreateDirectory(sess);
-            foreach (var (key, val) in new[]
-            {
-                ("session.save_path", sess),
-                ("upload_tmp_dir",    Paths.Tmp),
-                ("sys_temp_dir",      Paths.Tmp),
-            })
-            {
-                var rx = new Regex($@"(?m)^[ \t]*;?[ \t]*{Regex.Escape(key)}[ \t]*=.*$");
-                var line = $"{key} = \"{val.Replace('\\', '/')}\"";
-                text = rx.IsMatch(text) ? rx.Replace(text, line) : text.TrimEnd() + $"\n{line}\n";
-            }
-            if (text != orig) File.WriteAllText(ini, text);
-        }
-        catch { }
-    }
-
     public static void Stop(string version)
     {
-        var info = Info(version);
-        if (info is not null)
-        {
-            try { Process.GetProcessById(info.Pid).Kill(true); } catch { /* already gone */ }
-        }
-        // The tracked pid can be stale while ORPHANED php-cgi masters from earlier starts keep
-        // serving the port (a restart that didn't clean up cleanly, an app relaunch, etc. — the
-        // same pile-up nginx had). Then a "restart" kills only the tracked pid, the orphan keeps
-        // answering, and workers spawned with a stale/stripped env stay live — which is why ionCube
-        // stopped loading until a full stop-all + start-all. Kill EVERY php-cgi for THIS version's
-        // exe path so a restart truly respawns fresh workers (with the ionCube-capable env).
-        var exe = Tools.PhpCgiExe(version);
-        if (exe is not null)
-        {
-            // ⚠️ THE BOOT-FREEZE FIX (win-v1.0.50): reading p.MainModule.FileName opens each process
-            // and walks its module list — at COLD BOOT, with ~78 php-cgi processes churning under heavy
-            // I/O contention, that call is very slow and can HANG. It wedged the heal loop before it made
-            // any progress (CPU burned then frozen, holding the mutex, ionCube never healed) — the real
-            // cause of the "still no ionCube after reboot" reports. So: TIME-BOUND every module read AND
-            // cap the whole orphan scan. A read that doesn't answer fast is skipped (leftovers get caught
-            // on the next heal pass, when the box is warmer and the read is instant). The tracked-pid
-            // Kill above already frees the port in the common case; this scan only mops up stale orphans.
-            var deadline = DateTime.UtcNow.AddSeconds(3);
-            foreach (var p in Process.GetProcessesByName("php-cgi"))
-            {
-                try
-                {
-                    if (DateTime.UtcNow > deadline) { p.Dispose(); continue; }   // stop scanning — never wedge
-                    var path = SafeMainModulePath(p, 400);
-                    if (path is not null && string.Equals(path, exe, StringComparison.OrdinalIgnoreCase))
-                        p.Kill(true);
-                }
-                catch { }
-                finally { p.Dispose(); }
-            }
-        }
+        // Every php-cgi of THIS version's folder, not only the tracked one: masters left from earlier starts keep
+        // the port, and then a "restart" changes nothing (that is why ionCube once needed a full stop + start).
+        // Proc.Find is bounded in time: a slow answer right after a boot must never hold up the heal loop.
+        foreach (var pid in Proc.Find($"php/{version}", "php-cgi")) Proc.KillOurs(pid, $"php/{version}");
+        for (var i = 0; i < 20 && Proc.Find($"php/{version}", "php-cgi").Count > 0; i++) System.Threading.Thread.Sleep(100);
         DeleteRunFile(version);   // share-tolerant + retried (the 2s status refresh may be reading it)
-    }
-
-    /// <summary>Read a process's main-module path with a hard timeout. MainModule can be very slow or
-    /// hang for a process that is starting/exiting or under boot-time contention; a bounded read means a
-    /// single bad process can never wedge Stop() (and thus the heal loop). Returns null on timeout/error.</summary>
-    private static string? SafeMainModulePath(Process p, int timeoutMs)
-    {
-        try
-        {
-            var t = System.Threading.Tasks.Task.Run(() =>
-            {
-                try { return p.MainModule?.FileName; } catch { return null; }
-            });
-            return t.Wait(timeoutMs) ? t.Result : null;
-        }
-        catch { return null; }
     }
 }

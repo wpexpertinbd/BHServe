@@ -84,7 +84,7 @@ public sealed class Engine
             else if (tool.StartsWith("php") && Tools.MongodExe() is not null) MongoSetup(cfg);   // a new PHP folder lost the extension
         }
         catch (BhException) { throw; }
-        catch (Exception ex) { No($"install {tool} failed: {ex.Message}"); }
+        catch (Exception ex) { throw new BhException($"install {tool} failed: {ex.Message}"); }
     }
 
     // ── site requirements ────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ public sealed class Engine
         var req = server == "apache" ? new List<string> { "nginx", "apache" } : new List<string> { "nginx" };
         if (type is "php" or "laravel" or "wordpress") req.Add(Services.PhpKey(php, cfg));
         if (type is "wordpress" or "laravel")
-            req.Add(Services.Installed("mysql", cfg) && !Services.Installed("mariadb", cfg) ? "mysql" : "mariadb");
+            req.Add(DbServer.EngineForSites(cfg) ?? "mariadb");
         return req;
     }
 
@@ -188,6 +188,7 @@ public sealed class Engine
         var ver = Services.PhpVersion(Services.PhpKey(verArg, cfg), cfg);
         if (!_force && Tools.PhpCgiExe(ver) is not null) { Ok($"php {ver} already installed"); return null; }
         Hdr($"Installing PHP {ver} (NTS x64 from windows.php.net)");
+        var ioncube = Tools.PhpCgiExe(ver) is null || PhpCgi.HasIonCube(ver);   // an update keeps it off when it was off
         var exe = Downloader.InstallPhp(ver).GetAwaiter().GetResult();
         // php.net builds link the Microsoft VC runtime, which a clean Windows does not ship. Without
         // it php-cgi.exe cannot start at all (modal "VCRUNTIME140.dll was not found"), so catch it at
@@ -201,40 +202,53 @@ public sealed class Engine
         }
         // Auto-enable ionCube so encoded apps (WHMCS, etc.) work out of the box on every PHP version.
         // Best-effort: an ionCube loader-download hiccup must never fail the PHP install itself.
-        try { Php.Ioncube(ver, Out); }
+        try { if (ioncube) Php.Ioncube(ver, Out); }
         catch (Exception ex) { Warn($"ionCube not auto-enabled for php {ver}: {ex.Message} (run later: bhserve php ioncube {ver})"); }
         return exe;
     }
 
-    /// <summary>Re-fetch the LATEST build of a tool, replacing the binaries in place. Stops the
-    /// service first (to release file locks) but never touches the data dir or config — so a DB
-    /// engine update keeps every existing database. _force makes Install skip its "already
-    /// installed" guards and pull the current latest (e.g. MariaDB 12 → 13 when it ships).</summary>
+    /// <summary>Re-fetch the LATEST build of a tool. The new files are checked beside the old ones; the service stops
+    /// only for the swap, and runs again afterwards if it ran before, also when the update failed. The data dir and
+    /// the settings are never touched — a DB engine update keeps every existing database.</summary>
     public void Update(string tool)
     {
         NeedInit();
         if (string.IsNullOrEmpty(tool)) throw new BhException("usage: bhserve update <tool>");
-        var mongoRan = tool == "mongodb" && MongoServer.Running();
-        try { Stop(tool); } catch { }
-        System.Threading.Thread.Sleep(500);   // let the process release its file locks
+        var cfg = Config.Load();
+        var again = new List<Action>();
+        Downloader.BeforeSwap = () =>
+        {
+            if (tool is "python" or "python3")
+                foreach (var n in PySite.List().Where(PySite.Running).ToList()) { PySite.Stop(n); again.Add(() => PySiteStart(n)); }
+            else if (tool is not ("fnm" or "node" or "mkcert" or "cloudflared" or "vcredist" or "vcruntime") && IsRunning(tool, cfg))
+            {
+                Stop(tool);
+                again.Add(() => Start(tool));
+            }
+            System.Threading.Thread.Sleep(500);   // let the process release its file locks
+        };
         _force = true;
+        var wrong = "";
         try { Install(tool); }
         finally
         {
             _force = false;
-            if (mongoRan) { var (mok, mmsg) = MongoServer.Start(); if (mok) Ok(mmsg); else Warn(mmsg); }   // also after a failed download
+            Downloader.BeforeSwap = null;
+            foreach (var start in again)
+                try { start(); } catch (Exception e) { No(e.Message); wrong = e.Message; }
         }
+        if (wrong.Length > 0) throw new BhException($"{tool} was updated, but did not start again: {wrong}");
 
-        // DB engines: the regular upgrade flow — stop → swap binaries → restart → run the upgrade
-        // command. No dump: the data dir is never touched; mariadb-upgrade just reconciles the
-        // system tables (MySQL self-upgrades on start).
+        // DB engines: no dump, the data dir is never touched; mariadb-upgrade just reconciles the system tables
+        // (MySQL does that itself on start). It needs the server, so one that was off runs for a moment.
         if (tool is "mariadb" or "mysql")
         {
-            var (ok, msg) = DbServer.Start(tool);
-            if (!ok) { Warn($"new {tool} binary failed to start: {msg}"); return; }
-            Ok(msg);
+            var active = DbServer.ActiveEngine();
+            if (active is not null && active != tool) return;
+            if (active is null) Start(tool);
             var up = DbServer.RunUpgrade(tool);
             if (up.Length > 0) Ok(up);
+            if (active is null) Stop(tool);
         }
     }
 
@@ -243,7 +257,8 @@ public sealed class Engine
         NeedInit();
         if (string.IsNullOrEmpty(tool)) throw new BhException("usage: bhserve uninstall <tool>");
         var cfg = Config.Load();
-        try { Stop(tool); } catch { }
+        // The database entry covers both engines: removing one must not stop the other.
+        if (tool is not ("mkcert" or "cloudflared") && !(tool is "mysql" or "mariadb" && DbServer.ActiveEngine() != tool)) Stop(tool);
         System.Threading.Thread.Sleep(400);   // let the process release file locks
 
         var dir = tool switch
@@ -265,8 +280,14 @@ public sealed class Engine
                 Path.Combine(Paths.Bin, "php", Services.PhpVersion(Services.PhpKey(tool == "php" ? "default" : tool[(tool.IndexOf('@') + 1)..], cfg), cfg)),
             _ => throw new BhException($"unknown tool: {tool}"),
         };
-        if (Directory.Exists(dir)) { try { Directory.Delete(dir, true); Ok($"{tool} uninstalled"); } catch (Exception ex) { No($"uninstall {tool}: {ex.Message}"); } }
-        else Warn($"{tool} not installed");
+        if (!Directory.Exists(dir)) { Warn($"{tool} not installed"); return; }
+        try
+        {
+            if (Directory.Exists(dir + ".old")) SitePlanner.DeleteFolder(dir + ".old");   // left by an update
+            SitePlanner.DeleteFolder(dir);
+        }
+        catch (Exception ex) { throw new BhException($"uninstall {tool}: {ex.Message}"); }
+        Ok($"{tool} uninstalled");
     }
 
     // ── start/stop ──────────────────────────────────────────────────────────────
@@ -278,40 +299,41 @@ public sealed class Engine
         if (svc is "all" or "")
         {
             HealAdminerLogin(cfg);
-            // ⚠️ Start the WEB SERVERS FIRST, before php. nginx/apache don't need php up to start (they
-            // just 502 until a php port answers), and starting them first means NO php problem can ever
-            // leave every site down. php then comes up (and the heal loop warms ionCube) behind them.
-            if (Services.Enabled("apache", cfg) && Tools.HttpdExe() is not null)
-            { try { var (aok, amsg) = Apache.Start(); if (aok) Ok(amsg); else Warn(amsg); } catch (Exception e) { Warn($"apache: {e.Message}"); } }
-            if (Services.Enabled("nginx", cfg) && Tools.NginxExe() is not null)
-            { try { var (ok, msg) = Nginx.Start(cfg); if (ok) Ok(msg); else Warn(msg); } catch (Exception e) { Warn($"nginx: {e.Message}"); } }
-
-            // Start every ACTIVE php version: the ones sites use + the ones the user starred (★).
-            // ⚠️ Each start is isolated in try/catch: a single php version that fails to spawn must
-            // NEVER abort this loop. (PhpCgi.Start spawns directly now and can throw.)
-            foreach (var v in ActivePhpVersions(cfg))
+            // One service that can't start must never stop the others, so each one is on its own; what
+            // failed is named at the end, and the command fails.
+            var failed = new List<string>();
+            void Up(string what, Func<(bool ok, string msg)> start)
             {
                 try
                 {
-                    if (PhpCgi.Start(v)) Ok($"php-cgi {v} on :{PhpCgi.PortFor(v)}");
-                    else Warn($"php {v} not installed — bhserve install php@{v}");
+                    var (ok, msg) = start();
+                    if (ok) { Ok(msg); return; }
+                    No($"{what}: {msg}");
                 }
-                catch (Exception e) { Warn($"php {v} failed to start: {e.Message}"); }
+                catch (Exception e) { No($"{what}: {e.Message}"); }
+                failed.Add(what);
             }
 
-            if ((Services.Enabled("mariadb", cfg) || Services.Enabled("mysql", cfg)) && Tools.MysqldExe() is not null && !DbServer.Running())
+            // ⚠️ Start the WEB SERVERS FIRST, before php. nginx/apache don't need php up to start (they
+            // just 502 until a php port answers), and starting them first means NO php problem can ever
+            // leave every site down. php then comes up (and the heal loop warms ionCube) behind them.
+            if (Services.Enabled("apache", cfg) && Tools.HttpdExe() is not null) Up("Apache", Apache.Start);
+            if (Services.Enabled("nginx", cfg) && Tools.NginxExe() is not null) Up("nginx", () => Nginx.Start(cfg));
+
+            // Start every ACTIVE php version: the ones sites use + the ones the user starred (★).
+            foreach (var v in ActivePhpVersions(cfg))
             {
-                var engine = Services.Enabled("mysql", cfg) && !Services.Enabled("mariadb", cfg) ? "mysql" : "mariadb";
-                var (dok, dmsg) = DbServer.Start(engine); if (dok) Ok(dmsg); else Warn(dmsg);
+                if (Tools.PhpCgiExe(v) is null) { Warn(PhpCgi.WhyNotStarted(v)); continue; }
+                Up($"PHP {v}", () => PhpCgi.Start(v) ? (true, $"php-cgi {v} on :{PhpCgi.PortFor(v)}") : (false, PhpCgi.WhyNotStarted(v)));
             }
-            if (Services.Enabled("postgresql", cfg) && Tools.PostgresExe() is not null && !PgServer.Running())
-            { var (pok, pmsg) = PgServer.Start(); if (pok) Ok(pmsg); else Warn(pmsg); }
-            if (Services.Enabled("mongodb", cfg) && Tools.MongodExe() is not null)
-            { var (mok, mmsg) = MongoServer.Start(); if (mok) Ok(mmsg); else Warn(mmsg); }
-            if (Services.Enabled("redis", cfg) && Tools.RedisServerExe() is not null && Redis.Start()) Ok($"redis on :{Redis.Port}");
-            if (Services.Enabled("memcached", cfg) && Tools.MemcachedExe() is not null && Memcached.Start()) Ok($"memcached on :{Memcached.Port}");
-            if (Services.Enabled("mailpit", cfg) && Tools.MailpitExe() is not null && MailpitServer.Start()) Ok($"mailpit on UI :{MailpitServer.UiPort}");
-            // (nginx + apache were already started FIRST, above, so a php problem can't take sites down.)
+
+            if (DbServer.ActiveEngine() is null && DbServer.AutoEngine(cfg) is { } engine) Up(engine == "mysql" ? "MySQL" : "MariaDB", () => DbServer.Start(engine));
+            if (Services.Enabled("postgresql", cfg) && Tools.PostgresExe() is not null) Up("PostgreSQL", PgServer.Start);
+            if (Services.Enabled("mongodb", cfg) && Tools.MongodExe() is not null) Up("MongoDB", MongoServer.Start);
+            if (Services.Enabled("redis", cfg) && Tools.RedisServerExe() is not null) Up("Redis", () => (Redis.Start(), $"redis on :{Redis.Port}"));
+            if (Services.Enabled("memcached", cfg) && Tools.MemcachedExe() is not null) Up("Memcached", () => (Memcached.Start(), $"memcached on :{Memcached.Port}"));
+            if (Services.Enabled("mailpit", cfg) && Tools.MailpitExe() is not null) Up("Mailpit", () => (MailpitServer.Start(), $"mailpit on UI :{MailpitServer.UiPort}"));
+            if (failed.Count > 0) throw new BhException($"not everything started: {string.Join(", ", failed)}");
             return;
         }
         // python (and fnm/node) are TOOLS, not daemons — "active once installed", nothing to start.
@@ -329,7 +351,7 @@ public sealed class Engine
         if (svc.StartsWith("php"))
         {
             var v = PhpVersionOf(svc, cfg);
-            if (PhpCgi.Start(v)) Ok($"php-cgi {v} on :{PhpCgi.PortFor(v)}"); else throw new BhException($"php {v} not installed");
+            if (PhpCgi.Start(v)) Ok($"php-cgi {v} on :{PhpCgi.PortFor(v)}"); else throw new BhException(PhpCgi.WhyNotStarted(v));
             return;
         }
         throw new BhException($"don't know how to start '{svc}'");
@@ -341,28 +363,36 @@ public sealed class Engine
         var cfg = Config.Load();
         if (svc is "all" or "")
         {
-            Nginx.Stop(); Ok("nginx stopped");
+            var failed = new List<string>();
+            void Down(string what, bool running, Action stop)
+            {
+                if (!running) return;
+                try { stop(); Ok($"{what} stopped"); }
+                catch (Exception e) { No($"{what}: {e.Message}"); failed.Add(what); }
+            }
+            Down("nginx", true, () => { if (!Nginx.Stop()) throw new BhException("could not be stopped"); });
             // Stop every active version + any that happens to be running (so nothing is left behind).
             var toStop = new HashSet<string>(ActivePhpVersions(cfg));
             foreach (var v in Services.PhpVersions) if (PhpCgi.Running(v)) toStop.Add(v);
-            foreach (var v in toStop) { PhpCgi.Stop(v); Ok($"php-cgi {v} stopped"); }
-            if (DbServer.Running()) { DbServer.Stop(); Ok("database stopped"); }
-            if (PgServer.Running()) { PgServer.Stop(); Ok("PostgreSQL stopped"); }
-            if (Tools.MongodExe() is not null && MongoServer.Running()) { MongoServer.Stop(); Ok("MongoDB stopped"); }
-            if (Redis.Running()) { Redis.Stop(); Ok("redis stopped"); }
-            if (Memcached.Running()) { Memcached.Stop(); Ok("memcached stopped"); }
-            if (MailpitServer.Running()) { MailpitServer.Stop(); Ok("mailpit stopped"); }
-            if (Apache.Running()) { Apache.Stop(); Ok("apache stopped"); }
+            foreach (var v in toStop) Down($"php-cgi {v}", true, () => PhpCgi.Stop(v));
+            Down("database", DbServer.Running(), DbServer.Stop);
+            Down("PostgreSQL", PgServer.Running(), PgServer.Stop);
+            Down("MongoDB", MongoServer.Running(), MongoServer.Stop);
+            Down("redis", Redis.Running(), Redis.Stop);
+            Down("memcached", Memcached.Running(), Memcached.Stop);
+            Down("mailpit", MailpitServer.Running(), MailpitServer.Stop);
+            Down("apache", Apache.Running(), Apache.Stop);
             // Node apps, Python apps and Cloudflare tunnels are long-running processes too, and
             // "stop all" never touched them — so they kept serving after a stop, and they held up
-            // Windows shutdown exactly like php-cgi did. Best-effort so one bad app can't abort the rest.
-            foreach (var n in NodeSite.List()) { try { if (NodeSite.Running(n)) { NodeSite.Stop(n); Ok($"node-app {n} stopped"); } } catch { } }
-            foreach (var n in PySite.List())   { try { if (PySite.Running(n))   { PySite.Stop(n);   Ok($"python-app {n} stopped"); } } catch { } }
-            foreach (var (tn, _) in BHServe.Core.Tunnel.List()) { try { BHServe.Core.Tunnel.Stop(tn); Ok($"tunnel {tn} stopped"); } catch { } }
+            // Windows shutdown exactly like php-cgi did.
+            foreach (var n in NodeSite.List()) Down($"node-app {n}", NodeSite.Running(n), () => NodeSite.Stop(n));
+            foreach (var n in PySite.List()) Down($"python-app {n}", PySite.Running(n), () => PySite.Stop(n));
+            foreach (var (tn, _) in BHServe.Core.Tunnel.List().ToList()) Down($"tunnel {tn}", true, () => BHServe.Core.Tunnel.Stop(tn));
+            if (failed.Count > 0) throw new BhException($"not everything stopped: {string.Join(", ", failed)}");
             return;
         }
         if (svc is "python" or "python3" or "fnm" or "node") { Ok($"{svc} is a tool — nothing to stop"); return; }
-        if (svc == "nginx") { Nginx.Stop(); Ok("nginx stopped"); return; }
+        if (svc == "nginx") { if (!Nginx.Stop()) throw new BhException("nginx could not be stopped"); Ok("nginx stopped"); return; }
         if (svc is "mariadb" or "mysql") { DbServer.Stop(); Ok("database stopped"); return; }
         if (svc is "postgresql" or "postgres") { PgServer.Stop(); Ok("PostgreSQL stopped"); return; }
         if (svc == "mongodb") { MongoServer.Stop(); Ok("MongoDB stopped"); return; }
@@ -374,7 +404,28 @@ public sealed class Engine
         throw new BhException($"don't know how to stop '{svc}'");
     }
 
-    public void Restart(string svc) { Stop(svc); Start(svc); }
+    public void Restart(string svc)
+    {
+        string? wrong = null;
+        try { Stop(svc); }
+        catch (BhException e) when (svc is "all" or "") { wrong = e.Message; }   // the rest has to come back up all the same
+        Start(svc);
+        if (wrong is not null) throw new BhException(wrong);
+    }
+
+    private static bool IsRunning(string key, Config cfg) => key switch
+    {
+        "nginx" => Nginx.Running(),
+        "apache" or "httpd" => Apache.Running(),
+        "mysql" or "mariadb" => DbServer.ActiveEngine() == key,
+        "postgresql" or "postgres" => PgServer.Running(),
+        "mongodb" => MongoServer.Running(),
+        "redis" => Redis.Running(),
+        "memcached" => Memcached.Running(),
+        "mailpit" => MailpitServer.Running(),
+        _ when key.StartsWith("php") => PhpCgi.Running(PhpVersionOf(key, cfg)),
+        _ => false,
+    };
 
     /// <summary>Verify-and-heal every active php version's ionCube (see PhpCgi.EnsureIonCube).
     /// Run from the CLI (`bhserve __heal-php`) — the App schedules it 90s + 5min after launch so a
@@ -515,8 +566,29 @@ public sealed class Engine
         catch { return true; }   // never nag on an error
     }
 
-    public void Enable(string svc)  { NeedInit(); Services.Enable(svc, Config.Load()); Ok($"{svc} will auto-start"); }
-    public void Disable(string svc) { NeedInit(); Services.Disable(svc, Config.Load()); Ok($"{svc} won't auto-start"); }
+    public void Enable(string svc)
+    {
+        NeedInit();
+        if (!Services.Exists(svc)) throw new BhException($"unknown service: {svc}");
+        var cfg = Config.Load();
+        Services.Enable(svc, cfg);
+        Ok($"{svc} will auto-start");
+        // MySQL and MariaDB share port 3306, so only one of them can be the one that starts.
+        if (svc is not ("mysql" or "mariadb")) return;
+        DbServer.Choose(svc);
+        var other = svc == "mysql" ? "mariadb" : "mysql";
+        if (!Services.Enabled(other, cfg)) return;
+        Services.Disable(other, cfg);
+        if (Services.Installed(other, cfg)) Info($"{other} won't: both use port {DbServer.Port}");
+    }
+
+    public void Disable(string svc)
+    {
+        NeedInit();
+        if (!Services.Exists(svc)) throw new BhException($"unknown service: {svc}");
+        Services.Disable(svc, Config.Load());
+        Ok($"{svc} won't auto-start");
+    }
 
     // ── sites ─────────────────────────────────────────────────────────────────────
 
@@ -555,203 +627,360 @@ public sealed class Engine
 </html>
 ";
 
-    public void SiteAdd(string name, string php = "", string? root = null, string server = "", string type = "others")
+    // ── sites: shared steps ──────────────────────────────────────────────────────
+    private static readonly Regex SiteName = new(@"\A[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z");
+
+    /// <summary>Read a site, enabled or not.</summary>
+    private Vhost SiteOf(string name)
+    {
+        if (!SiteName.IsMatch(name)) throw new BhException($"invalid site name '{name}'");
+        return SiteFiles.Load(name) ?? throw new BhException($"no such site: {name}");
+    }
+
+    /// <summary>A PHP/HTML site: only these have a folder, a PHP version and a choice of web server.</summary>
+    private Vhost PhpSiteOf(string name)
+    {
+        var v = SiteOf(name);
+        return v.Kind is "nginx" or "apache" ? WithRoot(v) : throw new BhException($"'{name}' is not a PHP site");
+    }
+
+    /// <summary>An old version could write a site without its folder. Served from sites-root\name again if that exists.
+    /// (Only for serving: nothing is ever deleted by such a guess.)</summary>
+    private Vhost WithRoot(Vhost v)
+    {
+        if (v.Kind is not ("nginx" or "apache") || v.Root.Length > 0) return v;
+        var guess = Path.Combine(Config.Load().SitesRoot, v.Name);
+        if (!Directory.Exists(guess)) return v;
+        Warn($"{v.Name}: document root was missing — restored to {guess}");
+        return v with { Root = guess };
+    }
+
+    /// <summary>Write site files as one change that nginx and Apache accept, or none of it. Call Undo on the result
+    /// when a later step of the same action fails.</summary>
+    private FileChange WriteSites(IEnumerable<Vhost> sites, Config cfg)
+    {
+        var files = new Dictionary<string, string?>();
+        foreach (var v in sites)
+            foreach (var (path, text) in SiteFiles.Render(WithRoot(v), cfg)) files[path] = text;
+        return WriteChecked(files, cfg);
+    }
+
+    private FileChange WriteChecked(Dictionary<string, string?> files, Config cfg)
+    {
+        string? Refused(Config main)
+        {
+            NginxConfig.RenderMain(main);
+            if (Nginx.TestConfig() is (false, var n)) return "nginx refuses it:\n" + n;
+            if (files.Any(f => f.Value is not null && Path.GetDirectoryName(f.Key) == Path.GetDirectoryName(Apache.VhostFile("x")))
+                && Apache.TestConfig() is (false, var a)) return "apache refuses it:\n" + a;
+            return null;
+        }
+        var change = new FileChange(files);
+        try
+        {
+            if (Refused(cfg) is not { } why) return change;
+            // Was it broken before? Then this change is not the reason, and it may be the one that repairs it.
+            change.Undo();
+            if (Refused(Config.Load()) is null) throw new BhException("nothing was changed, " + why);
+            Warn(why);
+            NginxConfig.RenderMain(cfg);
+            return new FileChange(files);
+        }
+        catch { change.Undo(); NginxConfig.RenderMain(Config.Load()); throw; }
+    }
+
+    /// <summary>Let the running servers use the new site files. A changed certificate needs a full nginx restart:
+    /// after a reload its old workers keep serving the previous one on open connections.</summary>
+    private void Load(Config cfg, bool restart = false)
+    {
+        if (!Nginx.Running()) return;
+        var (ok, msg) = restart ? Nginx.Restart(cfg) : Nginx.Reload(cfg);
+        if (!ok) throw new BhException(msg);
+    }
+
+    private static void LoadApache()
+    {
+        var (ok, msg) = Apache.Reload();
+        if (!ok) throw new BhException(msg);
+    }
+
+    /// <summary>nginx is needed to see the new site: start it when it is off.</summary>
+    private void LoadOrStart(Config cfg)
+    {
+        if (Nginx.Running()) { Load(cfg); return; }
+        var (ok, msg) = Nginx.Start(cfg);
+        if (ok) Ok(msg); else Warn(msg);
+    }
+
+    /// <summary>Is a name already the address of another site?</summary>
+    private static void RequireFree(string host, string site)
+    {
+        if (SiteFiles.LoadAll().FirstOrDefault(v => v.Name != site && v.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase)) is { } other)
+            throw new BhException($"{host} is already used by the site {other.Name}");
+    }
+
+    private static string PhpKeyOf(string php, Config cfg)
+    {
+        var key = Services.PhpKey(php, cfg);
+        return Regex.IsMatch(key, @"\Aphp(@\d+\.\d+)?\z") ? key : throw new BhException($"unknown PHP version '{php}'");
+    }
+
+    // ── sites: add ───────────────────────────────────────────────────────────────
+    /// <param name="https">true = with a certificate, false = without, null = one that is there is used</param>
+    public void SiteAdd(string name, string php = "", string? root = null, string server = "", string type = "others", bool? https = null)
     {
         NeedInit();
-        if (string.IsNullOrWhiteSpace(name)) throw new BhException("usage: bhserve site add <name> [--php 8.4] [--root path]");
+        if (string.IsNullOrWhiteSpace(name)) throw new BhException("usage: bhserve site add <name> [--php 8.4] [--root path] [--https on|off]");
         // Allow dots for multi-label local domains (e.g. my.biswashost -> my.biswashost.test),
         // which Laragon supports. Must start and end with an alphanumeric.
-        if (!Regex.IsMatch(name, "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"))
+        if (!SiteName.IsMatch(name))
             throw new BhException($"invalid site name '{name}' (lowercase letters, digits, hyphens, dots)");
         if (type is not ("wordpress" or "php" or "laravel" or "others"))
             throw new BhException("--type must be wordpress|php|laravel|others");
+        if (NodeSite.Load(name) is not null || PySite.Load(name) is not null) throw new BhException($"'{name}' is already the name of a Node or Python app");
 
         var cfg = Config.Load();
         var domain = $"{name}.{cfg.Tld}";
-        root ??= Path.Combine(cfg.SitesRoot, name);
+        RequireFree(domain, name);
+        if (string.IsNullOrWhiteSpace(root)) root = Path.Combine(cfg.SitesRoot, name);
         ValidateSiteRoot(root);
+        root = Path.GetFullPath(root);
         if (string.IsNullOrEmpty(server)) server = cfg.DefaultWeb;
         if (server is not ("nginx" or "apache")) throw new BhException("--server must be nginx or apache");
         if (server == "apache" && !Apache.Available) throw new BhException("apache backend needs httpd — install Apache from the Services page first");
-        var phpKey = Services.PhpKey(php, cfg);
+        var phpKey = PhpKeyOf(php, cfg);
         var version = Services.PhpVersion(phpKey, cfg);
         var vhostRoot = type == "laravel" ? Path.Combine(root, "public") : root;
+        var before = SiteFiles.Load(name);
 
         Directory.CreateDirectory(vhostRoot);
         if (!File.Exists(Path.Combine(vhostRoot, "index.php")) && !File.Exists(Path.Combine(vhostRoot, "index.html")))
             File.WriteAllText(Path.Combine(vhostRoot, "index.php"), DefaultIndexPhp);
 
         if (PhpCgi.Start(version)) Ok($"php-cgi {version} on :{PhpCgi.PortFor(version)}");
-        else Warn($"php {version} not installed — bhserve install php@{version} (site will 502 until then)");
+        else Warn($"{PhpCgi.WhyNotStarted(version)} (site will 502 until then)");
 
-        if (server == "apache")
-        {
-            Apache.RenderVhost(name, domain, vhostRoot, phpKey, cfg);
-            // Apache.Start() NO-OPS when httpd is already running — so the SECOND (and every later)
-            // Apache-backed site was never loaded into the running Apache: its requests fell through
-            // to the first loaded vhost (another site!) until a manual restart. Reload when running.
-            if (Apache.Running()) { Apache.Reload(); Ok("apache reloaded (new vhost)"); }
-            else { var (aok, amsg) = Apache.Start(); if (aok) Ok(amsg); else Warn(amsg); }
-            NginxConfig.RenderApacheFront(name, domain, vhostRoot, phpKey, Apache.Port, cfg);
-        }
-        else NginxConfig.RenderPhpVhost(name, domain, vhostRoot, phpKey, cfg);
+        // Without HTTPS also means without a certificate an earlier site of this name left behind.
+        var certs = new FileChange((https == false ? CertFiles(domain) : Array.Empty<string>()).Select(f => new KeyValuePair<string, string?>(f, null)));
+        try { WriteSites(new[] { new Vhost(name, server, domain, before?.Aliases ?? Array.Empty<string>(), vhostRoot, phpKey, 0, true) }, cfg); }
+        catch { certs.Undo(); throw; }
         Ok($"site vhost: {Path.Combine(Paths.NginxSites, name + ".conf")}  (server={server})");
 
-        // Serve it first (so the site works immediately), then map the hostname.
-        if (Nginx.Running()) Nginx.Reload(cfg);
-        else { var (ok, msg) = Nginx.Start(cfg); if (ok) Ok(msg); else Warn(msg); }
+        // What is recorded under this name is about an earlier site if no such site exists now.
+        var meta = (before is null ? null : SiteMeta.Load(name)) ?? new SiteMeta();
+        meta.Project = root; meta.DocRoot = vhostRoot;
+        meta.Save(name);
 
-        Provision(name, type, root);
+        // Serve it first (so the site works immediately), then map the hostname.
+        if (server == "apache")
+        {
+            // Apache.Start() leaves a running httpd alone, so a further Apache site has to be loaded with a reload:
+            // its requests got the first site's pages until then.
+            var (aok, amsg) = Apache.Running() ? Apache.Reload() : Apache.Start();
+            if (aok) Ok(amsg); else Warn(amsg);
+        }
+        else if (before?.Kind == "apache") LoadApache();
+        LoadOrStart(cfg);
+
+        Provision(name, type, root, meta);
         EnsureHosts(domain);
 
+        if (https == true)
+            try { Secure(domain); }
+            catch (BhException e) { Warn($"HTTPS is not on: {e.Message} (the site works over http)"); }
+
         Hdr($"Site '{name}' added");
-        Info($"url    : http://{domain}");
+        Info($"url    : {(File.Exists(CertFiles(domain)[0]) ? "https" : "http")}://{domain}");
         Info($"root   : {root}");
         Info($"php    : {phpKey}   server: {server}   type: {type}");
     }
 
     /// <summary>Per-type setup: WordPress (DB + files + wp-config) or php (DB only).</summary>
-    private void Provision(string name, string type, string root)
+    private void Provision(string name, string type, string root, SiteMeta meta)
     {
         if (type is not ("php" or "laravel" or "wordpress")) return;
         // This site type needs a database. Make sure the server is installed + running,
         // installing it on demand (a fresh BHServe has no services yet).
-        if (Tools.MysqldExe() is null)
-        {
-            Hdr("Installing MySQL (required for this site type)");
-            try { Downloader.InstallDb().GetAwaiter().GetResult(); }
-            catch (Exception ex) { Warn("MySQL install failed: " + ex.Message); }
-        }
+        var cfg = Config.Load();
+        if (DbServer.EngineForSites(cfg) is null)
+            try { Install("mariadb"); }
+            catch (Exception ex) { Warn(ex.Message); }
         if (!DbServer.Running())
         {
             var (ok, msg) = DbServer.Start();
-            if (!ok) { Warn($"database server unavailable ({msg}) — install/start MySQL from the Services page, then create the DB"); return; }
+            if (!ok) { Warn($"database server unavailable ({msg}) — start one from the Services page, then create the DB"); return; }
         }
-        var db = Regex.Replace(name, "[^A-Za-z0-9_]", "_");
-        try { Database.Create(db); Ok($"database '{db}' ready  (root · no password · localhost)"); }
+        var db = SitePlanner.DbName(name);
+        try
+        {
+            DbServer.WaitReady(20);
+            if (Database.CreateNew(db))
+            {
+                // Only a database that is new now is the site's own, and only that one is ever deleted with it.
+                meta.Database = db; meta.DbEngine = DbServer.ActiveEngine() ?? "";
+                meta.Save(name);
+                Ok($"database '{db}' ready  (root · no password · localhost)");
+            }
+            else Ok($"using the existing database '{db}'");
+        }
         catch (Exception ex) { Warn($"could not create database '{db}': {ex.Message}"); }
 
         if (type == "wordpress" && !File.Exists(Path.Combine(root, "wp-load.php")))
         {
             Hdr("Downloading WordPress (latest)");
             try { Downloader.InstallWordPress(root, db).GetAwaiter().GetResult(); Ok("WordPress installed — open the site to finish setup (title + admin user)"); }
-            catch (Exception ex) { Warn("WordPress download failed: " + ex.Message); }
+            catch (Exception ex) { throw new BhException($"the site is there, but WordPress could not be downloaded: {ex.Message}"); }
         }
     }
 
-    /// <summary>Resolve where a site's files live and its database name (for the GUI's delete prompt).
-    /// Root comes from the vhost if present, else the default sites-root/name.</summary>
-    public (string root, string db) SiteTargets(string name)
-    {
-        var cfg = Config.Load();
-        string? root = null;
-        foreach (var c in new[] { Path.Combine(Paths.NginxSites, $"{name}.conf"), Path.Combine(Paths.NginxSites, $"{name}.conf.disabled") })
-            if (File.Exists(c)) { try { root = ParseVhost(c).root; } catch { } if (!string.IsNullOrEmpty(root)) break; }
-        if (string.IsNullOrEmpty(root)) root = Path.Combine(cfg.SitesRoot, name);
-        return (Path.GetFullPath(root), Regex.Replace(name, "[^A-Za-z0-9_]", "_"));
-    }
-
-    /// <summary>Guard against deleting anything but a real per-site folder (never a drive root, the
-    /// data dir, the sites-root itself, the user profile, Windows, or Program Files).</summary>
-    private static bool SafeToDelete(string dir)
-    {
-        if (string.IsNullOrWhiteSpace(dir)) return false;
-        var full = Path.GetFullPath(dir).TrimEnd('\\', '/');
-        if (full.Length < 8) return false;
-        if (string.Equals(full, Path.GetPathRoot(full)?.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return false;
-        var cfg = Config.Load();
-        foreach (var bad in new[] { Paths.Home, cfg.SitesRoot,
-                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                     Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
-            if (!string.IsNullOrEmpty(bad) &&
-                string.Equals(full, Path.GetFullPath(bad).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                return false;
-        return true;
-    }
-
-    public void SiteRemove(string name, bool purgeFiles = false, bool dropDb = false)
+    // ── sites: remove ────────────────────────────────────────────────────────────
+    /// <summary>What "remove with files and database" would delete now. Deletes nothing.</summary>
+    public SitePlan SitePlan(string name)
     {
         NeedInit();
-        if (!Regex.IsMatch(name, "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")) throw new BhException($"invalid site name '{name}'");
-        var cfg = Config.Load();
-        var (root, db) = SiteTargets(name);   // resolve BEFORE we delete the vhost
-        var confBeforeRemove = SiteConfPath(name);
-        var rmDomains = confBeforeRemove is not null ? VhostDomains(confBeforeRemove).ToList() : new List<string> { $"{name}.{cfg.Tld}" };
-
-        foreach (var f in new[] { $"{name}.conf", $"{name}.conf.disabled" })
-            try { File.Delete(Path.Combine(Paths.NginxSites, f)); } catch { }
-        Apache.RemoveVhost(name);
-        Ok($"removed vhost for {name}");
-        foreach (var rmDomain in rmDomains)
-            if (!Hosts.Remove(rmDomain) && Hosts.Has(rmDomain)) Elevation.Run("hosts-remove", rmDomain);
-        if (Nginx.Running()) Nginx.Reload(cfg);
-        Apache.Reload();
-
-        if (dropDb)
-        {
-            try
-            {
-                if (DbServer.Running() && Database.List().Contains(db)) { Database.Drop(db); Ok($"dropped database '{db}'"); }
-                else Info($"database '{db}' not present — nothing to drop");
-            }
-            catch (Exception ex) { Warn($"could not drop database '{db}': {ex.Message}"); }
-        }
-
-        if (purgeFiles)
-        {
-            if (!SafeToDelete(root)) Warn($"refused to delete an unsafe path: {root} (remove it manually)");
-            else if (!Directory.Exists(root)) Info($"no files to delete at {root}");
-            else { try { Directory.Delete(root, true); Ok($"deleted site files: {root}"); } catch (Exception ex) { Warn($"could not delete files: {ex.Message}"); } }
-        }
-        else Info("(site files left on disk; remove manually if desired)");
+        return PlanFor(name, SiteOf(name).Root);
     }
 
+    private static SitePlan PlanFor(string name, string root)
+    {
+        var cfg = Config.Load();
+        var meta = SiteMeta.Load(name);
+        var folders = new List<string>();
+        foreach (var v in SiteFiles.LoadAll().Where(v => v.Name != name))
+        {
+            folders.Add(v.Root);
+            if (SiteMeta.Load(v.Name) is { } m) folders.Add(m.Project);
+        }
+        foreach (var n in NodeSite.List().Where(n => n != name))
+            if (NodeSite.Load(n) is { } nc) { folders.Add(nc.Frontend.Dir); folders.Add(nc.Backend?.Dir ?? ""); }
+        foreach (var n in PySite.List().Where(n => n != name)) folders.Add(PySite.DirOf(n));
+
+        static string Special(Environment.SpecialFolder f) => Environment.GetFolderPath(f);
+        var user = Special(Environment.SpecialFolder.UserProfile);
+        return SitePlanner.Make(new SitePlanInput
+        {
+            Name = name, Root = root, Meta = meta,
+            AppKind = NodeSite.Load(name) is not null ? "Node" : PySite.Load(name) is not null ? "Python" : "",
+            OtherFolders = folders,
+            OtherSites = SiteFiles.Names().Where(n => n != name).ToList(),
+            AllowedIn = new[] { user, cfg.SitesRoot },
+            Protected = new[]
+            {
+                Paths.Home, cfg.SitesRoot, user, AppContext.BaseDirectory,
+                Special(Environment.SpecialFolder.DesktopDirectory), Special(Environment.SpecialFolder.MyDocuments),
+                Special(Environment.SpecialFolder.ApplicationData), Special(Environment.SpecialFolder.LocalApplicationData),
+                Special(Environment.SpecialFolder.Windows), Special(Environment.SpecialFolder.ProgramFiles), Special(Environment.SpecialFolder.ProgramFilesX86),
+            },
+            // Known only while the server it was created in runs.
+            Databases = meta is { Database.Length: > 0 } && DbServer.ActiveEngine() == meta.DbEngine ? DatabaseNames() : null,
+        });
+
+        // null = the server does not tell (still starting, another root password): dropping says why then.
+        static IReadOnlyList<string>? DatabaseNames() { try { return Database.List(); } catch (BhException) { return null; } }
+    }
+
+    /// <summary>For the delete prompt: what goes with the site, or why it stays.</summary>
+    public (string root, string db) SiteTargets(string name)
+    {
+        var p = SitePlan(name);
+        return (p.Path.Length > 0 ? p.Path : $"none ({p.PathReason})", p.Database.Length > 0 ? p.Database : $"none ({p.DbReason})");
+    }
+
+    /// <param name="expectPath">what the user agreed to delete ("" = no files); null = not asked</param>
+    /// <param name="expectDb">the same for the database</param>
+    public void SiteRemove(string name, bool purgeFiles = false, bool dropDb = false, string? expectPath = null, string? expectDb = null)
+    {
+        NeedInit();
+        var site = SiteOf(name);
+        var cfg = Config.Load();
+        if (purgeFiles || dropDb)
+        {
+            var plan = PlanFor(name, site.Root);
+            if (SitePlanner.Mismatch(plan, expectPath, expectDb) is { } changed) throw new BhException(changed);
+            // First what can fail: the site stays until its database and files are really gone.
+            if (dropDb && plan.Database.Length > 0)
+            {
+                var engine = SiteMeta.Load(name)?.DbEngine ?? "";
+                if (DbServer.ActiveEngine() != engine)
+                    throw new BhException($"nothing was deleted: start {(engine == "mysql" ? "MySQL" : "MariaDB")} first, the database '{plan.Database}' is in it");
+                try { Database.Drop(plan.Database); }
+                catch (BhException e) { throw new BhException($"nothing was deleted: the database '{plan.Database}' could not be dropped: {e.Message}"); }
+                Ok($"dropped database '{plan.Database}'");
+            }
+            else if (dropDb) Info($"database: {plan.DbReason}");
+            if (purgeFiles && plan.Path.Length > 0)
+            {
+                try { SitePlanner.DeleteFolder(plan.Path); }
+                catch (Exception e) { throw new BhException($"could not delete all of {plan.Path} — the site is still there, so you can try again: {e.Message}"); }
+                Ok($"deleted site files: {plan.Path}");
+            }
+            else if (purgeFiles) Info($"files: {plan.PathReason}");
+        }
+
+        if (NodeSite.Load(name) is not null) { NodeSiteRemove(name); return; }
+        if (PySite.Load(name) is not null) { PySiteRemove(name); return; }
+        RemoveSiteFiles(site, cfg);
+        if (!purgeFiles) Info("(site files left on disk; remove manually if desired)");
+    }
+
+    /// <summary>Take a site out of nginx, Apache and the hosts file.</summary>
+    private void RemoveSiteFiles(Vhost site, Config cfg)
+    {
+        var apache = File.Exists(Apache.VhostFile(site.Name));
+        foreach (var f in new[] { Path.Combine(Paths.NginxSites, $"{site.Name}.conf"), Path.Combine(Paths.NginxSites, $"{site.Name}.conf.disabled"), Apache.VhostFile(site.Name) })
+            if (File.Exists(f)) File.Delete(f);
+        SiteMeta.Delete(site.Name);
+        Ok($"removed vhost for {site.Name}");
+        SetHosts(Array.Empty<string>(), site.Hosts.ToList());
+        Load(cfg);
+        if (apache) LoadApache();
+    }
+
+    // ── sites: change ────────────────────────────────────────────────────────────
     public void SitePhp(string name, string version)
     {
         NeedInit();
         var cfg = Config.Load();
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        if (!File.Exists(conf)) throw new BhException($"no such site: {name}");
-        var (domain, root, _) = ParseVhost(conf);
-        var phpKey = Services.PhpKey(version, cfg);
-        RenderSite(name, domain, root, phpKey, VhostServer(conf), cfg, VhostAliases(conf, domain));
-        if (Nginx.Running()) Nginx.Reload(cfg);
-        Ok($"{name} now on {phpKey}");
+        var v = PhpSiteOf(name) with { Php = PhpKeyOf(version, cfg) };
+        WriteSites(new[] { v }, cfg);
+        var ver = Services.PhpVersion(v.Php, cfg);
+        var started = PhpCgi.Start(ver);
+        if (v.Kind == "apache") LoadApache();
+        Load(cfg);
+        Ok($"{name} now on {v.Php}");
+        if (!started) Warn($"{PhpCgi.WhyNotStarted(ver)} (site will 502 until then)");
     }
 
     /// <summary>Enable (serve) or disable a site by toggling its vhost on/off (rename ↔ .disabled).</summary>
     public void SiteEnable(string name, bool enable)
     {
         NeedInit();
-        var on  = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        var off = Path.Combine(Paths.NginxSites, $"{name}.conf.disabled");
-        if (enable)
+        var v = SiteOf(name);
+        if (v.Enabled == enable) { Ok($"{name} is already {(enable ? "enabled" : "disabled")}"); return; }
+        var text = File.ReadAllText(SiteFiles.Find(name)!);
+        WriteChecked(new Dictionary<string, string?>
         {
-            if (File.Exists(off)) { File.Move(off, on, true); Ok($"enabled {name}"); }
-            else Warn($"{name} already enabled / missing");
-        }
-        else
-        {
-            if (File.Exists(on)) { File.Move(on, off, true); Ok($"disabled {name}"); }
-            else Warn($"{name} already disabled / missing");
-        }
-        if (Nginx.Running()) Nginx.Reload(Config.Load());
+            [Path.Combine(Paths.NginxSites, $"{name}.conf")] = enable ? text : null,
+            [Path.Combine(Paths.NginxSites, $"{name}.conf.disabled")] = enable ? null : text,
+        }, Config.Load());
+        Load(Config.Load());
+        Ok($"{(enable ? "enabled" : "disabled")} {name}");
     }
 
     /// <summary>Change a site's document root and re-render its vhost.</summary>
     public void SiteRoot(string name, string newRoot)
     {
         NeedInit();
-        var cfg = Config.Load();
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        if (!File.Exists(conf)) throw new BhException($"no such site: {name}");
+        if (string.IsNullOrWhiteSpace(newRoot)) throw new BhException("usage: bhserve site root <name> <folder>");
         ValidateSiteRoot(newRoot);
-        var (domain, _, phpKey) = ParseVhost(conf);
+        newRoot = Path.GetFullPath(newRoot);
+        var v = SiteOf(name);
+        if (v.Kind is not ("nginx" or "apache")) throw new BhException($"'{name}' is not a PHP site");
+        var cfg = Config.Load();
         Directory.CreateDirectory(newRoot);
-        RenderSite(name, domain, newRoot, phpKey, VhostServer(conf), cfg, VhostAliases(conf, domain));
-        if (Nginx.Running()) Nginx.Reload(cfg);
+        WriteSites(new[] { v with { Root = newRoot } }, cfg);
+        if (v.Kind == "apache") LoadApache();
+        Load(cfg);
         Ok($"{name} root → {newRoot}");
     }
 
@@ -761,120 +990,103 @@ public sealed class Engine
         NeedInit();
         if (server is not ("nginx" or "apache")) throw new BhException("usage: bhserve site server <name> <nginx|apache>");
         var cfg = Config.Load();
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        if (!File.Exists(conf)) throw new BhException($"no such site: {name}");
+        var v = PhpSiteOf(name);
         if (server == "apache" && !Apache.Available) throw new BhException("apache backend needs httpd — install Apache");
-        var (domain, root, phpKey) = ParseVhost(conf);
-        if (server == "nginx") Apache.RemoveVhost(name);   // leaving apache → drop its vhost
-        RenderSite(name, domain, root, phpKey, server, cfg, VhostAliases(conf, domain));
-        if (Nginx.Running()) Nginx.Reload(cfg);
-        Apache.Reload();
+        var change = WriteSites(new[] { v with { Kind = server } }, cfg);
+        if (server == "apache")
+        {
+            var (ok, msg) = Apache.Running() ? Apache.Reload() : Apache.Start();
+            if (!ok) { change.Undo(); throw new BhException($"{name} was not changed: {msg}"); }
+        }
+        Load(cfg);
+        if (server == "nginx") LoadApache();
         Ok($"{name} now served by {server}");
     }
 
-    /// <summary>Render a site's vhost(s) for the chosen backend + ensure its php-cgi is up.</summary>
-    private void RenderSite(string name, string domain, string root, string phpKey, string server, Config cfg, IEnumerable<string>? aliases = null)
-    {
-        // NEVER render an empty root: nginx refuses the whole config over one bad vhost
-        // ("invalid number of arguments in \"root\" directive") — one broken site took nginx
-        // down for EVERY site. If root was lost (a past render wrote `root ;`, which ParseVhost
-        // then re-reads as empty forever), self-heal to the conventional <SitesRoot>\<name>
-        // when that folder exists; otherwise fail THIS action with a clear message.
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            var guess = Path.Combine(cfg.SitesRoot, name);
-            if (Directory.Exists(guess)) { root = guess; Warn($"{name}: document root was missing — restored to {guess}"); }
-            else throw new BhException($"site '{name}' has no document root — fix it with:  bhserve site root {name} <folder>");
-        }
-        PhpCgi.Start(Services.PhpVersion(phpKey, cfg));
-        if (server == "apache")
-        {
-            Apache.RenderVhost(name, domain, root, phpKey, cfg);
-            Apache.Start();
-            NginxConfig.RenderApacheFront(name, domain, root, phpKey, Apache.Port, cfg, aliases);
-        }
-        else NginxConfig.RenderPhpVhost(name, domain, root, phpKey, cfg, aliases);
-    }
-
-    public IReadOnlyList<string> SiteSubdomains(string name)
-    {
-        NeedInit();
-        var conf = SiteConfPath(name) ?? throw new BhException($"no such site: {name}");
-        var domain = VhostDomains(conf).FirstOrDefault() ?? $"{name}.{Config.Load().Tld}";
-        return VhostAliases(conf, domain);
-    }
+    public IReadOnlyList<string> SiteSubdomains(string name) { NeedInit(); return SiteOf(name).Aliases; }
 
     public void SiteSubdomainAdd(string name, string labelOrHost)
     {
         NeedInit();
-        var conf = SiteConfPath(name) ?? throw new BhException($"no such site: {name}");
-        var domain = VhostDomains(conf).FirstOrDefault() ?? $"{name}.{Config.Load().Tld}";
-        var host = NormalizeAlias(name, domain, labelOrHost);
-        var aliases = VhostAliases(conf, domain).ToList();
-        if (aliases.Contains(host, StringComparer.OrdinalIgnoreCase)) throw new BhException($"{host} already exists on {name}");
-        if (AllDomains().Any(x => !string.Equals(x.site, name, StringComparison.OrdinalIgnoreCase) && string.Equals(x.domain, host, StringComparison.OrdinalIgnoreCase)))
-            throw new BhException($"{host} is already used by another site");
-        aliases.Add(host);
-        RewriteServerName(conf, domain, aliases);
+        var v = SiteOf(name);
+        var host = NormalizeAlias(v.Domain, labelOrHost);
+        if (v.Aliases.Contains(host, StringComparer.OrdinalIgnoreCase)) throw new BhException($"{host} already exists on {name}");
+        RequireFree(host, name);
+        SetAliases(v, v.Aliases.Append(host).ToList());
         EnsureHosts(host);
-        ReissueSiteCertificateIfSecure(conf, domain);
-        RestartOrReloadAfterAliasChange(conf);
-        Ok($"subdomain added: {host} → {domain}");
+        Ok($"subdomain added: {host} → {v.Domain}");
     }
 
     public void SiteSubdomainRemove(string name, string labelOrHost)
     {
         NeedInit();
-        var conf = SiteConfPath(name) ?? throw new BhException($"no such site: {name}");
-        var domain = VhostDomains(conf).FirstOrDefault() ?? $"{name}.{Config.Load().Tld}";
-        var host = NormalizeAlias(name, domain, labelOrHost);
-        var aliases = VhostAliases(conf, domain).ToList();
-        if (!aliases.RemoveAll(a => string.Equals(a, host, StringComparison.OrdinalIgnoreCase)).Equals(1))
-            throw new BhException($"{host} is not a subdomain of {name}");
-        RewriteServerName(conf, domain, aliases);
-        if (!Hosts.Remove(host) && Hosts.Has(host)) Elevation.Run("hosts-remove", host);
-        ReissueSiteCertificateIfSecure(conf, domain);
-        RestartOrReloadAfterAliasChange(conf);
+        var v = SiteOf(name);
+        // One that is there can always go, whatever it ends in.
+        var given = labelOrHost.Trim().ToLowerInvariant();
+        var host = v.Aliases.Contains(given) ? given : NormalizeAlias(v.Domain, labelOrHost);
+        if (!v.Aliases.Contains(host)) throw new BhException($"{host} is not a subdomain of {name}");
+        SetAliases(v, v.Aliases.Where(a => a != host).ToList());
+        SetHosts(Array.Empty<string>(), new[] { host });
         Ok($"subdomain removed: {host}");
     }
 
-    private static void RestartOrReloadAfterAliasChange(string conf)
+    private void SetAliases(Vhost v, IReadOnlyList<string> aliases)
     {
-        if (!Nginx.Running()) return;
+        if (v.Kind.Length == 0) throw new BhException($"the nginx file of '{v.Name}' was not written by BHServe — change it by hand");
         var cfg = Config.Load();
-        if (File.ReadAllText(conf).Contains("ssl_certificate "))
+        v = v with { Aliases = aliases };
+        WriteSites(new[] { v }, cfg);
+        var secure = File.Exists(CertFiles(v.Domain)[0]);
+        if (secure)
         {
-            Nginx.Stop();
-            System.Threading.Thread.Sleep(300);
-            Nginx.Start(cfg);
+            if (Tools.MkcertExe() is not { } mkc) Warn($"mkcert not installed — HTTPS for the subdomains needs: bhserve resecure {v.Domain}");
+            else
+                try { MakeCert(mkc, v.Domain, v.Aliases); Ok($"certificate reissued for {string.Join(" ", v.Hosts)}"); }
+                catch (BhException e) { Warn($"the certificate does not cover the change: {e.Message}"); }
         }
-        else Nginx.Reload(cfg);
+        if (v.Kind == "apache") LoadApache();
+        Load(cfg, restart: secure);
     }
 
-    private static string VhostServer(string conf) =>
-        File.ReadAllText(conf).Contains("server=apache") ? "apache" : "nginx";
+    // ── https ────────────────────────────────────────────────────────────────────
+    private static string[] CertFiles(string domain) => new[] { Path.Combine(Paths.Certs, $"{domain}.pem"), Path.Combine(Paths.Certs, $"{domain}-key.pem") };
 
-    private static bool AnyApacheSite() =>
-        Directory.Exists(Paths.NginxSites) &&
-        Directory.EnumerateFiles(Paths.NginxSites, "*.conf").Any(f => File.ReadAllText(f).Contains("server=apache"));
+    private static void MakeCert(string mkc, string domain, IEnumerable<string> aliases)
+    {
+        Directory.CreateDirectory(Paths.Certs);
+        var names = new[] { domain }.Concat(aliases).Distinct().ToList();
+        if (names.FirstOrDefault(n => !Hosts.IsValidDomain(n)) is { } bad) throw new BhException($"invalid domain '{bad}'");
+        var (code, o, e) = Proc.Capture(mkc,
+            $"-cert-file \"{domain}.pem\" -key-file \"{domain}-key.pem\" {string.Join(" ", names.Select(d => $"\"{d}\""))}", Paths.Certs, dialogs: true);
+        if (code != 0 || !CertFiles(domain).All(File.Exists)) throw new BhException("mkcert failed:\n" + (o + e).Trim());
+    }
+
+    /// <summary>The site a domain belongs to, by its main name or a subdomain.</summary>
+    private static Vhost? SiteByDomain(string domain)
+    {
+        var all = SiteFiles.LoadAll();
+        return all.FirstOrDefault(v => v.Domain == domain) ?? all.FirstOrDefault(v => v.Aliases.Contains(domain));
+    }
 
     public void Secure(string domain)
     {
         NeedInit();
         var mkc = Tools.MkcertExe() ?? throw new BhException("mkcert not installed — run: bhserve install mkcert");
-        Directory.CreateDirectory(Paths.Certs);
+        var site = SiteByDomain(domain);
+        if (site is not null) domain = site.Domain;   // the certificate belongs to the site and covers all its names
+        if (!Hosts.IsValidDomain(domain)) throw new BhException($"invalid domain '{domain}'");
         Hdr($"Provisioning trusted cert for {domain}");
 
         EnsureMkcertCa(mkc);
+        MakeCert(mkc, domain, site?.Aliases ?? Array.Empty<string>());
+        Ok($"cert: {CertFiles(domain)[0]}");
 
-        var certNames = new[] { domain }.Concat(SiteConfByDomain(domain) is { } cf ? VhostAliases(cf, domain) : Array.Empty<string>());
-        var (_, outp) = RunCapture(mkc,
-            $"-cert-file \"{domain}.pem\" -key-file \"{domain}-key.pem\" {string.Join(" ", certNames.Select(d => $"\"{d}\""))}", Paths.Certs);
-        if (!File.Exists(Path.Combine(Paths.Certs, $"{domain}.pem")))
-            throw new BhException("mkcert failed:\n" + outp);
-        Ok($"cert: {Path.Combine(Paths.Certs, domain + ".pem")}");
-
-        RerenderVhostAndRestart(domain);
+        if (site is not null)
+        {
+            var cfg = Config.Load();
+            WriteSites(new[] { site }, cfg);
+            Load(cfg, restart: true);
+        }
         Ok($"secured: https://{domain}");
     }
 
@@ -884,74 +1096,24 @@ public sealed class Engine
     public void Unsecure(string domain)
     {
         NeedInit();
+        var site = SiteByDomain(domain);
+        if (site is not null) domain = site.Domain;
+        if (!Hosts.IsValidDomain(domain)) throw new BhException($"invalid domain '{domain}'");
         Hdr($"Removing HTTPS from {domain}");
-        var cert = Path.Combine(Paths.Certs, $"{domain}.pem");
-        var key  = Path.Combine(Paths.Certs, $"{domain}-key.pem");
-        var had = File.Exists(cert);
-        try { File.Delete(cert); } catch { }
-        try { File.Delete(key); } catch { }
+        var had = File.Exists(CertFiles(domain)[0]);
+        var certs = new FileChange(CertFiles(domain).Select(f => new KeyValuePair<string, string?>(f, null)));
+        var cfg = Config.Load();
+        try { if (site is not null) WriteSites(new[] { site }, cfg); }
+        catch { certs.Undo(); throw; }
         Ok(had ? "certificate removed" : "no certificate found (already http-only)");
-        RerenderVhostAndRestart(domain);
+        if (site is not null) Load(cfg, restart: true);
         Ok($"unsecured: http://{domain}");
     }
 
-    /// <summary>Reinstall HTTPS: drop the old cert + key and issue a completely fresh one
-    /// (new key + new serial). This is the GUI remedy when a site's certificate shows as
-    /// untrusted — e.g. after an AV/OS trust hiccup — without touching anything else.</summary>
-    public void Resecure(string domain)
-    {
-        NeedInit();
-        Hdr($"Reinstalling HTTPS for {domain}");
-        try { File.Delete(Path.Combine(Paths.Certs, $"{domain}.pem")); } catch { }
-        try { File.Delete(Path.Combine(Paths.Certs, $"{domain}-key.pem")); } catch { }
-        Secure(domain);
-    }
-
-    /// <summary>Re-render a site's vhost (proxy-aware) after a cert change and fully RESTART
-    /// nginx. Restart, NOT reload: old workers keep serving the PREVIOUS certs on kept-alive
-    /// connections after a reload, which left stale certs live for hours — an HTTPS-scanning
-    /// AV then kept flagging them as untrusted. Stop+start guarantees fresh certs are served.</summary>
-    private void RerenderVhostAndRestart(string domain)
-    {
-        // Site name = domain minus the ".<tld>" suffix — NOT Split('.')[0], which broke
-        // multi-label sites (api.amarmedi.test → "api" → api.conf not found → re-render
-        // silently skipped, so those sites never got their vhost refreshed on secure).
-        var tldSuffix = "." + Config.Load().Tld;
-        var name = domain.EndsWith(tldSuffix, StringComparison.OrdinalIgnoreCase)
-            ? domain[..^tldSuffix.Length]
-            : domain.Split('.')[0];
-        var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        if (!File.Exists(conf)) return;
-        var cfg = Config.Load();
-        if (NodeSite.Load(name) is { } nc)
-        {
-            NodeSite.RenderVhost(nc, domain, cfg, VhostAliases(conf, domain));
-            Ok("re-rendered node vhost");
-        }
-        else if (PySite.Load(name) is { } pc)
-        {
-            PySite.RenderVhost(pc, domain, cfg, VhostAliases(conf, domain));
-            Ok("re-rendered python vhost");
-        }
-        else
-        {
-            // A proxy vhost (Mailpit, or any ported service) has a proxy_pass and no PHP root —
-            // re-render it with the proxy renderer; RenderPhpVhost would produce a broken vhost.
-            var pm = Regex.Match(File.ReadAllText(conf), @"proxy_pass http://127\.0\.0\.1:(\d+)");
-            if (pm.Success)
-            {
-                NginxConfig.RenderProxyVhost(name, domain, int.Parse(pm.Groups[1].Value), cfg, VhostAliases(conf, domain));
-                Ok("re-rendered proxy vhost");
-            }
-            else
-            {
-                var (dom, root, phpKey) = ParseVhost(conf);
-                NginxConfig.RenderPhpVhost(name, dom, root, phpKey, cfg, VhostAliases(conf, dom));
-                Ok("re-rendered vhost");
-            }
-        }
-        if (Nginx.Running()) { Nginx.Stop(); System.Threading.Thread.Sleep(300); Nginx.Start(cfg); }
-    }
+    /// <summary>Reinstall HTTPS: a completely fresh certificate (new key + new serial) in place of the old one.
+    /// This is the GUI remedy when a site's certificate shows as untrusted — e.g. after an AV/OS trust
+    /// hiccup — without touching anything else.</summary>
+    public void Resecure(string domain) => Secure(domain);
 
     // ── status / api ────────────────────────────────────────────────────────────
     public Snapshot Api()
@@ -978,7 +1140,7 @@ public sealed class Engine
             };
             return new Service(s.Key, s.Role, installed, running, "", Services.Enabled(s.Key, cfg));
         }).ToList();
-        return new Snapshot(services, ListSites(cfg));
+        return new Snapshot(services, ListSites());
     }
 
     public void Status()
@@ -994,28 +1156,41 @@ public sealed class Engine
     }
 
     // ── elevation-backed helpers ────────────────────────────────────────────────
-    /// <summary>Ensure 127.0.0.1 → domain in the hosts file (direct if admin, else one UAC prompt).</summary>
-    private void EnsureHosts(string domain)
+    /// <summary>Bring the hosts file in line (direct if admin, else one UAC prompt for all names).
+    /// Returns the names that are still missing. An old one that stays is only untidy, so it is just mentioned.</summary>
+    private List<string> SetHosts(IReadOnlyList<string> add, IReadOnlyList<string> remove)
     {
-        if (Hosts.Has(domain)) { Ok($"hosts: {domain} (already mapped)"); return; }
+        add = add.Where(d => !Hosts.Has(d)).ToList();
+        remove = remove.Where(Hosts.Has).ToList();
+        if (add.Count + remove.Count == 0) return new List<string>();
         // Escape hatch for CI/automation where no one can click the UAC prompt.
         if (Environment.GetEnvironmentVariable("BHSERVE_SKIP_HOSTS") is { Length: > 0 })
         {
-            Warn($"hosts skipped (BHSERVE_SKIP_HOSTS) — add manually: 127.0.0.1 {domain}");
-            return;
+            foreach (var d in add) Warn($"hosts skipped (BHSERVE_SKIP_HOSTS) — add manually: 127.0.0.1 {d}");
+            return new List<string>();
         }
-        if (Hosts.Add(domain)) { Ok($"hosts: {domain} → 127.0.0.1"); return; }
-        Info("requesting admin to update the hosts file (UAC)…");
-        Elevation.Run("hosts-add", domain);
-        // Judge success by READING THE HOSTS FILE BACK, not the elevated child's exit code: the exit
-        // code of a runas child launched from a non-elevated process is unreliable (it can throw/misreport
-        // on some Windows builds → a false "not updated" even when the write succeeded). Re-check briefly
-        // in case the helper's handle returned before the write flushed.
-        var added = false;
-        for (var i = 0; i < 6 && !(added = Hosts.Has(domain)); i++) System.Threading.Thread.Sleep(300);
-        if (added)
-            Ok($"hosts: {domain} → 127.0.0.1 (elevated)");
-        else
+        var needAdd = add.Where(d => !Hosts.Add(d)).ToList();
+        var needRemove = remove.Where(d => !Hosts.Remove(d)).ToList();
+        if (needAdd.Count + needRemove.Count > 0)
+        {
+            Info("requesting admin to update the hosts file (UAC)…");
+            Elevation.Hosts(needAdd, needRemove);
+            // Judge success by READING THE HOSTS FILE BACK, not the elevated child's exit code: the exit
+            // code of a runas child launched from a non-elevated process is unreliable (it can throw/misreport
+            // on some Windows builds → a false "not updated" even when the write succeeded). Re-check briefly
+            // in case the helper's handle returned before the write flushed.
+            for (var i = 0; i < 6 && !(needAdd.All(Hosts.Has) && !needRemove.Any(Hosts.Has)); i++) System.Threading.Thread.Sleep(300);
+        }
+        foreach (var d in add.Where(Hosts.Has)) Ok($"hosts: {d} → 127.0.0.1");
+        foreach (var d in remove.Where(Hosts.Has)) Warn($"hosts: {d} is still there (harmless; remove the line by hand if you like)");
+        return add.Where(d => !Hosts.Has(d)).ToList();
+    }
+
+    /// <summary>Ensure 127.0.0.1 → domain in the hosts file.</summary>
+    private void EnsureHosts(string domain)
+    {
+        if (Hosts.Has(domain)) { Ok($"hosts: {domain} (already mapped)"); return; }
+        if (SetHosts(new[] { domain }, Array.Empty<string>()).Count > 0)
             Warn($"hosts not updated — add manually: 127.0.0.1 {domain}  " +
                  "(some antivirus/security tools block edits to the hosts file — allow hosts changes there, or add the line by hand)");
     }
@@ -1026,8 +1201,7 @@ public sealed class Engine
     /// MACHINE store. Verify the store by thumbprint before skipping the install.</summary>
     private void EnsureMkcertCa(string mkc)
     {
-        var (_, caroot) = RunCapture(mkc, "-CAROOT", null);
-        caroot = caroot.Trim();
+        var caroot = Proc.Capture(mkc, "-CAROOT").stdout.Trim();
         var rootPem = string.IsNullOrEmpty(caroot) ? null : Path.Combine(caroot, "rootCA.pem");
         if (rootPem is not null && File.Exists(rootPem) && CaTrusted(rootPem)) return;
 
@@ -1057,21 +1231,6 @@ public sealed class Engine
             return true;
         }
         catch { return false; }   // can't verify → run the installer (idempotent)
-    }
-
-    private static (int code, string output) RunCapture(string exe, string args, string? cwd)
-    {
-        var psi = new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = exe, Arguments = args,
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = cwd ?? Path.GetDirectoryName(exe)!,
-        };
-        var p = System.Diagnostics.Process.Start(psi)!;
-        var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, outp);
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────
@@ -1105,79 +1264,17 @@ public sealed class Engine
         return set;
     }
 
-    private static (string domain, string root, string phpKey) ParseVhost(string conf)
-    {
-        var text = File.ReadAllText(conf);
-        var domain = VhostDomainsFromText(text).FirstOrDefault() ?? "";
-        var root   = VhostRoot(text);
-        var phpKey = Regex.Match(text, @"php=(\S+)").Groups[1].Value.Trim();
-        if (string.IsNullOrEmpty(phpKey)) phpKey = "php";
-        return (domain, root, phpKey);
-    }
-
-    private static string? SiteConfPath(string name)
-    {
-        var on = Path.Combine(Paths.NginxSites, $"{name}.conf");
-        if (File.Exists(on)) return on;
-        var off = Path.Combine(Paths.NginxSites, $"{name}.conf.disabled");
-        return File.Exists(off) ? off : null;
-    }
-
     /// <summary>Reject a document root that would corrupt the vhost or a later re-parse. A folder
     /// PICKER can hand us almost anything, and an unvalidated value lands in an nginx directive
-    /// (a `;` or newline = config injection / fatal error) and, via ParseVhost, in the delete path.
+    /// (a `;` or newline = config injection / fatal error) and, via the site file, in the delete path.
     /// Spaces ARE allowed — the renderers quote the value.</summary>
     private static void ValidateSiteRoot(string root)
     {
-        if (string.IsNullOrWhiteSpace(root)) return;   // empty is handled by RenderSite's guard
-        if (root.IndexOfAny(new[] { ';', '"', '{', '}', '\n', '\r' }) >= 0)
-            throw new BhException($"invalid document root '{root}' (must not contain ; \" {{ }} or a newline)");
+        if (root.IndexOfAny(new[] { ';', '"', '{', '}', '$', '\n', '\r' }) >= 0)
+            throw new BhException($"invalid document root '{root}' (must not contain ; \" {{ }} $ or a newline)");
     }
 
-    /// <summary>Read a vhost's document root, accepting BOTH the quoted form we render now
-    /// (root "C:/My Sites/shop";) and the LEGACY unquoted form still on disk in every install
-    /// created before the quoting fix. Paths with spaces are the reason for the quotes: a bare
-    /// `root C:/My Sites/shop;` is a FATAL nginx config error that stops every site.</summary>
-    private static string VhostRoot(string text)
-    {
-        var raw = Regex.Match(text, @"(?m)^\s*root\s+([^;]+);").Groups[1].Value.Trim();
-        if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"') raw = raw[1..^1];
-        return raw;
-    }
-
-    private static IReadOnlyList<string> VhostDomains(string conf) => VhostDomainsFromText(File.ReadAllText(conf));
-
-    private static IReadOnlyList<string> VhostDomainsFromText(string text)
-    {
-        var raw = Regex.Match(text, @"server_name\s+([^;]+);").Groups[1].Value.Trim();
-        return raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-                  .Where(d => d != "_")
-                  .ToList();
-    }
-
-    private static IReadOnlyList<string> VhostAliases(string conf, string domain) =>
-        VhostDomains(conf).Where(d => !string.Equals(d, domain, StringComparison.OrdinalIgnoreCase)).ToList();
-
-    private static string? SiteConfByDomain(string domain)
-    {
-        if (!Directory.Exists(Paths.NginxSites)) return null;
-        return Directory.EnumerateFiles(Paths.NginxSites, "*.conf*")
-            .FirstOrDefault(f => VhostDomains(f).Any(d => string.Equals(d, domain, StringComparison.OrdinalIgnoreCase)));
-    }
-
-    private static IEnumerable<(string site, string domain)> AllDomains()
-    {
-        if (!Directory.Exists(Paths.NginxSites)) yield break;
-        foreach (var f in Directory.EnumerateFiles(Paths.NginxSites, "*.conf*"))
-        {
-            var fname = Path.GetFileName(f);
-            if (!fname.EndsWith(".conf") && !fname.EndsWith(".conf.disabled")) continue;
-            var site = fname.EndsWith(".conf") ? fname[..^".conf".Length] : fname[..^".conf.disabled".Length];
-            foreach (var d in VhostDomains(f)) yield return (site, d);
-        }
-    }
-
-    private static string NormalizeAlias(string site, string domain, string raw)
+    private static string NormalizeAlias(string domain, string raw)
     {
         var cfg = Config.Load();
         raw = raw.Trim().ToLowerInvariant();
@@ -1190,49 +1287,11 @@ public sealed class Engine
         return host;
     }
 
-    private static void RewriteServerName(string conf, string domain, IEnumerable<string> aliases)
-    {
-        var names = string.Join(" ", new[] { domain }.Concat(aliases).Distinct(StringComparer.OrdinalIgnoreCase));
-        var text = File.ReadAllText(conf);
-        File.WriteAllText(conf, Regex.Replace(text, @"(?m)^\s*server_name\s+[^;]+;", $"    server_name {names};"));
-    }
-
-    private void ReissueSiteCertificateIfSecure(string conf, string domain)
-    {
-        if (!File.ReadAllText(conf).Contains("ssl_certificate ")) return;
-        var mkc = Tools.MkcertExe();
-        if (mkc is null) { Warn($"mkcert not installed — HTTPS aliases need: bhserve resecure {domain}"); return; }
-        Directory.CreateDirectory(Paths.Certs);
-        var names = VhostDomains(conf);
-        var (_, outp) = RunCapture(mkc,
-            $"-cert-file \"{domain}.pem\" -key-file \"{domain}-key.pem\" {string.Join(" ", names.Select(d => $"\"{d}\""))}", Paths.Certs);
-        if (File.Exists(Path.Combine(Paths.Certs, $"{domain}.pem"))) Ok($"certificate reissued for {string.Join(" ", names)}");
-        else Warn($"could not reissue HTTPS certificate: {outp}");
-    }
-
-    private static IReadOnlyList<Site> ListSites(Config cfg)
-    {
-        var list = new List<Site>();
-        if (!Directory.Exists(Paths.NginxSites)) return list;
-        // enabled (*.conf) and disabled (*.conf.disabled) vhosts
-        foreach (var f in Directory.EnumerateFiles(Paths.NginxSites, "*.conf*"))
-        {
-            var fname = Path.GetFileName(f);
-            if (!fname.EndsWith(".conf") && !fname.EndsWith(".conf.disabled")) continue;
-            var enabled = fname.EndsWith(".conf");
-            var name = enabled ? fname[..^".conf".Length] : fname[..^".conf.disabled".Length];
-            var text = File.ReadAllText(f);
-            var domains = VhostDomainsFromText(text);
-            var domain = domains.FirstOrDefault() ?? "";
-            var aliases = domains.Skip(1).ToList();
-            var php    = Regex.Match(text, @"php=(\S+)").Groups[1].Value.Trim();
-            var root   = VhostRoot(text);
-            var secure = text.Contains("ssl_certificate ");
-            list.Add(new Site(name, domain, aliases, php, root, secure, enabled,
-                              text.Contains("server=apache") ? "apache" : "nginx"));
-        }
-        return list;
-    }
+    // enabled (*.conf) and disabled (*.conf.disabled) vhosts
+    private static IReadOnlyList<Site> ListSites() => SiteFiles.LoadAll().Select(v =>
+        new Site(v.Name, v.Domain, v.Aliases, v.Php, v.Root,
+                 File.ReadAllText(SiteFiles.Find(v.Name)!).Contains("ssl_certificate "), v.Enabled,
+                 v.Kind == "apache" ? "apache" : "nginx")).ToList();
 
     // ── not-yet-on-Windows (phase 4/5) ─────────────────────────────────────────────
     public string PhpIniPath(string version) => Php.IniPath(version);
@@ -1247,10 +1306,9 @@ public sealed class Engine
     {
         var versions = new HashSet<string> { Services.PhpVersion(Services.PhpKey("default", cfg), cfg) };
         var root = Path.GetFullPath(Path.Combine(cfg.SitesRoot, "adminer"));
-        if (SiteConfPath("adminer") is { } conf && AdminerLogin.Present(root))
+        if (SiteFiles.Load("adminer") is { } site && AdminerLogin.Present(root))
         {
-            var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(conf), @"php=php@(\d+\.\d+)");
-            if (m.Success) versions.Add(m.Groups[1].Value);
+            versions.Add(Services.PhpVersion(site.Php, cfg));
             AdminerMongo(root);
             HealAdminerLogin(cfg);
         }
@@ -1300,9 +1358,15 @@ public sealed class Engine
         }
         if (name == "") name = "nginx-error.log";
         if (name.Contains('/') || name.Contains('\\') || name.Contains("..")) throw new BhException("invalid log name");
-        var path = Path.Combine(Paths.Logs, name);
+        var path = LogPath(name);
         if (!File.Exists(path)) { Info($"(no log yet: {name})"); return; }
-        foreach (var line in File.ReadLines(path).TakeLast(lines)) Out(line);
+        foreach (var line in LogTailer.Lines(path, lines)) Out(line);
+    }
+
+    private static string LogPath(string name)
+    {
+        var path = Path.Combine(Paths.Logs, name);
+        return File.Exists(path) ? path : Path.Combine(Paths.Logs, LogTailer.WindowsName(name));
     }
 
     public IReadOnlyList<string> LogFiles() =>
@@ -1313,8 +1377,9 @@ public sealed class Engine
     public string LogText(string name, int lines = 400)
     {
         if (name.Contains('/') || name.Contains('\\') || name.Contains("..")) return "";
-        var path = Path.Combine(Paths.Logs, name);
-        return File.Exists(path) ? string.Join("\n", File.ReadLines(path).TakeLast(lines)) : "(empty)";
+        var path = LogPath(name);
+        try { return File.Exists(path) ? string.Join("\n", LogTailer.Lines(path, lines)) : "(empty)"; }
+        catch (IOException e) { return $"(could not be read: {e.Message})"; }
     }
 
     // ── doctor ──────────────────────────────────────────────────────────────────
@@ -1377,11 +1442,11 @@ public sealed class Engine
         switch (key)
         {
             case "tld":
-                if (!Regex.IsMatch(val, "^[a-z][a-z0-9-]*$")) throw new BhException("tld must be lowercase letters/digits/hyphen");
+                if (!Regex.IsMatch(val, @"\A[a-z][a-z0-9-]*\z")) throw new BhException("tld must be lowercase letters/digits/hyphen");
                 cfg.Tld = val; break;
             case "http_port":  cfg.HttpPort  = ParsePort(val, key); break;
             case "https_port": cfg.HttpsPort = ParsePort(val, key); break;
-            case "default_php": cfg.DefaultPhp = Services.PhpVersion(Services.PhpKey(val, cfg), cfg); break;
+            case "default_php": cfg.DefaultPhp = Services.PhpVersion(PhpKeyOf(val, cfg), cfg); break;
             case "default_web":
                 if (val is not ("nginx" or "apache")) throw new BhException("default_web must be nginx|apache");
                 cfg.DefaultWeb = val; break;
@@ -1393,39 +1458,56 @@ public sealed class Engine
                 cfg.Autostart = val == "true"; break;
             default: throw new BhException($"unknown/uneditable key: {key}");
         }
-        cfg.Save();
+        if (key is not ("http_port" or "https_port" or "tld")) { cfg.Save(); Ok($"set {key} = {val}"); return; }
+
+        ReaddressSites(cfg);
         Ok($"set {key} = {val}");
-        if (key is "http_port" or "https_port" or "tld")
-        {
-            RegenVhosts(cfg);
-            NginxConfig.RenderMain(cfg);
-            Warn("restart nginx to apply: bhserve restart nginx");
-            if (key == "tld") Warn($"TLD changed — re-issue HTTPS per site: bhserve secure <name>.{val}");
-        }
+        if (cfg.HttpPort == cfg.HttpsPort) Warn("HTTP and HTTPS have the same port now — change one of them");
+        Warn("restart nginx to apply: bhserve restart nginx");
     }
 
     private static int ParsePort(string v, string key) =>
         int.TryParse(v, out var p) && p is > 0 and < 65536 ? p : throw new BhException($"{key} must be a port number");
 
-    /// <summary>Re-render every site vhost (e.g. after a TLD/port change), proxy sites included.</summary>
-    private static void RegenVhosts(Config cfg)
+    /// <summary>New ports or a new domain ending for every site, the disabled ones too: site files, certificates,
+    /// hosts names and the setting itself change together, or nothing does.</summary>
+    private void ReaddressSites(Config cfg)
     {
-        if (!Directory.Exists(Paths.NginxSites)) return;
-        foreach (var f in Directory.EnumerateFiles(Paths.NginxSites, "*.conf"))
+        var old = Config.Load();
+        var before = SiteFiles.LoadAll().Select(WithRoot).ToList();
+        foreach (var v in before.Where(v => v.Kind.Length == 0 || v.Kind is "nginx" or "apache" && v.Root.Length == 0).ToList())
         {
-            var name = Path.GetFileNameWithoutExtension(f);
-            var text = File.ReadAllText(f);
-            var domain = $"{name}.{cfg.Tld}";
-            var oldDomain = VhostDomainsFromText(text).FirstOrDefault() ?? domain;
-            var aliases = VhostAliases(f, oldDomain);
-            var pm = Regex.Match(text, @"proxy_pass http://127\.0\.0\.1:(\d+)");
-            if (NodeSite.Load(name) is { } nc) { NodeSite.RenderVhost(nc, domain, cfg, aliases); continue; }
-            if (PySite.Load(name) is { } pc) { PySite.RenderVhost(pc, domain, cfg, aliases); continue; }
-            if (pm.Success) { NginxConfig.RenderProxyVhost(name, domain, int.Parse(pm.Groups[1].Value), cfg, aliases); continue; }
-            var (_, root, phpKey) = ParseVhost(f);
-            if (root.Length > 0) NginxConfig.RenderPhpVhost(name, domain, root, phpKey, cfg, aliases);
+            Warn(v.Kind.Length == 0 ? $"{v.Name}: its nginx file was not written by BHServe — change it by hand"
+                                    : $"{v.Name}: left out, it has no document root — fix it with: bhserve site root {v.Name} <folder>");
+            before.Remove(v);
         }
+        var after = before.Select(v => SiteFiles.Retarget(v, cfg.Tld)).ToList();
+        if (after.SelectMany(v => v.Hosts.Distinct()).GroupBy(h => h).FirstOrDefault(g => g.Count() > 1) is { } twice)
+            throw new BhException($"nothing was changed: two sites would get the address {twice.Key}");
+
+        // A certificate is for one name, so sites with HTTPS need a new one to keep it.
+        foreach (var (was, now) in before.Zip(after).Where(p => p.First.Domain != p.Second.Domain && File.Exists(CertFiles(p.First.Domain)[0])))
+            try
+            {
+                MakeCert(Tools.MkcertExe() ?? throw new BhException("mkcert is not installed"), now.Domain, now.Aliases);
+            }
+            catch (BhException e) { Warn($"{now.Domain} works over http only ({e.Message}) — bhserve secure {now.Domain}"); }
+
+        var change = WriteSites(after, cfg);
+        try
+        {
+            var (add, remove) = SiteFiles.HostChanges(before, after);
+            if (SetHosts(add, remove) is { Count: > 0 } missing)
+            {
+                SetHosts(remove, add.Except(missing).ToList());   // back to the old names, if some were changed
+                throw new BhException($"nothing was changed: the hosts file could not be updated ({string.Join(", ", missing)} missing)");
+            }
+            cfg.Save();
+        }
+        catch { change.Undo(); NginxConfig.RenderMain(old); throw; }
+        if (cfg.Tld != old.Tld && after.Any(v => v.Kind == "apache")) LoadApache();
     }
+
     public void Db(string sub, params string[] args)
     {
         NeedInit();
@@ -1517,22 +1599,18 @@ public sealed class Engine
             "uninstall" or "rm" or "uni" => $"uninstall {v}",
             _ => throw new BhException("usage: bhserve node {list|install|use|uninstall} [version]"),
         };
-        if (sub is "install" or "i" or "use" or "default" or "uninstall" or "rm" or "uni" && v == "")
+        if (sub is not ("" or "list" or "ls") && !Regex.IsMatch(v, @"\A[A-Za-z0-9./*-]+\z"))
             throw new BhException($"usage: bhserve node {sub} <version>");
 
         var psi = new System.Diagnostics.ProcessStartInfo
         {
-            FileName = fnm, Arguments = fnmArgs,
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = nodeDir,
+            FileName = fnm, Arguments = fnmArgs, WorkingDirectory = nodeDir,
         };
         psi.Environment["FNM_DIR"] = nodeDir;
-        var p = System.Diagnostics.Process.Start(psi)!;
-        var outp = (p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()).TrimEnd();
-        p.WaitForExit();
+        var (code, o, e) = Proc.Capture(psi, timeoutSeconds: 1800);
+        var outp = (o + e).TrimEnd();
         if (outp.Length > 0) Out(outp);
-        if (p.ExitCode != 0) throw new BhException($"fnm {fnmArgs} failed");
+        if (code != 0) throw new BhException($"fnm {fnmArgs} failed");
         if (sub is "install" or "i") Ok($"node {v} installed — run with: fnm use {v} (FNM_DIR={nodeDir})");
     }
 
@@ -1545,12 +1623,11 @@ public sealed class Engine
         var nodeDir = Path.Combine(Paths.Home, "node");
         var psi = new System.Diagnostics.ProcessStartInfo
         {
-            FileName = fnm, Arguments = "list", UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = nodeDir,
+            FileName = fnm, Arguments = "list", WorkingDirectory = nodeDir,
         };
         psi.Environment["FNM_DIR"] = nodeDir;
         string outp;
-        try { var p = System.Diagnostics.Process.Start(psi)!; outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd(); p.WaitForExit(); }
+        try { var (_, o, e) = Proc.Capture(psi, timeoutSeconds: 30); outp = o + e; }
         catch { return Array.Empty<(string, bool)>(); }
         var list = new List<(string, bool)>();
         foreach (var line in outp.Replace("\r", "").Split('\n'))
@@ -1562,47 +1639,73 @@ public sealed class Engine
     }
 
     // ── Node-app sites (supervised frontend/backend behind an nginx reverse proxy) ──
+    /// <summary>Adding an existing app is an edit: its old processes end first (they have the old command, folder and
+    /// port, and a backend can be gone now), its subdomains stay.</summary>
+    /// <param name="apiPath">what goes to the backend: "api|storage"</param>
     public void NodeSiteAdd(string name, string feDir, string feCmd, int fePort,
                             string? beDir, string? beCmd, int bePort, string apiPath)
     {
         NeedInit();
-        if (!Regex.IsMatch(name, "^[a-z0-9][a-z0-9-]*$")) throw new BhException($"invalid name '{name}'");
         if (string.IsNullOrWhiteSpace(feDir) || string.IsNullOrWhiteSpace(feCmd) || fePort <= 0)
             throw new BhException("frontend dir, cmd and port are required");
-        var cfg = Config.Load();
-        var domain = $"{name}.{cfg.Tld}";
-        // sanitize the api path (guard against a shell mangling "/api" into a drive path)
-        var api = Regex.Replace(apiPath ?? "", "[^a-zA-Z0-9/_-]", "").Trim('/');
-        if (api.Length == 0 || apiPath!.Contains(':') || apiPath.Contains(' ')) api = "api";
-        var nc = new NodeSiteConfig
+        NodeProc? backend = null;
+        if (!string.IsNullOrWhiteSpace(beDir))
         {
-            Name = name, ApiPath = "/" + api,
-            Frontend = new NodeProc { Dir = feDir, Cmd = feCmd, Port = fePort },
-            Backend = (!string.IsNullOrWhiteSpace(beDir) && !string.IsNullOrWhiteSpace(beCmd) && bePort > 0)
-                ? new NodeProc { Dir = beDir!, Cmd = beCmd!, Port = bePort } : null,
-        };
-        NodeSite.Save(nc);
-        NodeSite.RenderVhost(nc, domain, cfg);
-        Ok($"node-app vhost: {Path.Combine(Paths.NginxSites, name + ".conf")}");
-        var (ok, msg) = NodeSite.Start(name); if (ok) Ok(msg); else Warn(msg);
-        if (Nginx.Running()) Nginx.Reload(cfg); else { var (nok, nmsg) = Nginx.Start(cfg); if (!nok) Warn(nmsg); }
-        EnsureHosts(domain);
-        Hdr($"Node-app '{name}' added");
+            if (string.IsNullOrWhiteSpace(beCmd) || bePort <= 0) throw new BhException("the backend needs a folder, a command and a port");
+            if (bePort == fePort) throw new BhException("frontend and backend need different ports");
+            backend = new NodeProc { Dir = beDir, Cmd = beCmd, Port = bePort };
+        }
+        var api = string.Join("|", NodeSite.ParseApiPaths(apiPath));
+        var domain = SaveApp(name, "node", NodeSite.SettingsFile(name), () => NodeSite.Stop(name), () => NodeSite.Save(new NodeSiteConfig
+        {
+            Name = name, ApiPath = api.Length > 0 ? api : "api",
+            Frontend = new NodeProc { Dir = feDir, Cmd = feCmd, Port = fePort }, Backend = backend,
+        }), fePort, bePort);
+        Hdr($"Node-app '{name}' saved");
         Info($"url    : http://{domain}");
         Info($"frontend: {feCmd}  (dir {feDir}, :{fePort})");
-        if (nc.Backend is not null) Info($"backend : {beCmd}  (dir {beDir}, :{bePort})  · {nc.ApiPath} → backend");
+        if (backend is not null) Info($"backend : {beCmd}  (dir {beDir}, :{bePort})  · {api} → backend");
+        NodeSiteStart(name);
     }
 
-    public void NodeSiteStart(string name)   { NeedInit(); var (ok, msg) = NodeSite.Start(name); if (ok) Ok(msg); else No(msg); }
-    public void NodeSiteStop(string name)    { NeedInit(); NodeSite.Stop(name); Ok($"node-app {name} stopped"); }
+    /// <summary>The common part of adding or changing a Node or Python app: stop the old one, save the settings and the
+    /// site file, load it and map the name. When nginx refuses the new site the old settings are back.</summary>
+    private string SaveApp(string name, string kind, string settings, Action stop, Action save, params int[] ports)
+    {
+        if (!Regex.IsMatch(name, @"\A[a-z0-9][a-z0-9-]*\z")) throw new BhException($"invalid name '{name}'");
+        if (ports.Any(p => p > 65535)) throw new BhException("a port is a number up to 65535");
+        var cfg = Config.Load();
+        var before = SiteFiles.Load(name);
+        if (before is not null && !File.Exists(settings)) throw new BhException($"there is already a site named '{name}'");
+        var domain = before?.Domain ?? $"{name}.{cfg.Tld}";
+        RequireFree(domain, name);
+        if (kind == "node" ? PySite.Load(name) is not null : NodeSite.Load(name) is not null) throw new BhException($"'{name}' is already the name of another app");
+
+        stop();
+        var old = File.Exists(settings) ? File.ReadAllText(settings) : null;
+        try
+        {
+            save();
+            WriteSites(new[] { new Vhost(name, kind, domain, before?.Aliases ?? Array.Empty<string>(), "", "-", ports[0], before?.Enabled ?? true) }, cfg);
+        }
+        catch { _ = new FileChange(new Dictionary<string, string?> { [settings] = old }); throw; }
+        Ok($"{kind}-app vhost: {SiteFiles.Find(name)}");
+        LoadOrStart(cfg);
+        EnsureHosts(domain);
+        return domain;
+    }
+
+    public void NodeSiteStart(string name)   { NeedInit(); var (ok, msg) = NodeSite.Start(name); if (ok) Ok(msg); else throw new BhException(msg); }
+    public void NodeSiteStop(string name)    { NeedInit(); if (NodeSite.Load(name) is null) throw new BhException($"no node-app '{name}'"); NodeSite.Stop(name); Ok($"node-app {name} stopped"); }
     public void NodeSiteRestart(string name) { NodeSiteStop(name); System.Threading.Thread.Sleep(400); NodeSiteStart(name); }
 
     /// <summary>`npm install` in a node-app's frontend ("frontend") or backend ("backend") dir.</summary>
     public (bool ok, string output) NodeSiteNpm(string name, string which)
     {
         NeedInit();
+        which = NodeSite.Part(which);
         var (ok, output) = NodeSite.Npm(name, which);
-        if (ok) Ok($"npm install ({which}) complete for {name}"); else No($"npm install ({which}) failed for {name}");
+        if (ok) Ok($"npm install ({which}) complete for {name}");
         return (ok, output);
     }
 
@@ -1617,36 +1720,19 @@ public sealed class Engine
     {
         NeedInit();
         var nc = NodeSite.Load(name) ?? throw new BhException($"no node-app '{name}'");
-        var appCfg = Config.Load();
-        var domain = $"{name}.{appCfg.Tld}";
-        NodeSite.Stop(name);
-        if (!string.IsNullOrWhiteSpace(feCmd)) nc.Frontend.Cmd = feCmd;
-        if (fePort > 0) nc.Frontend.Port = fePort;
-        if (nc.Backend is not null)
-        {
-            if (!string.IsNullOrWhiteSpace(beCmd)) nc.Backend.Cmd = beCmd!;
-            if (bePort > 0) nc.Backend.Port = bePort;
-        }
-        var api = Regex.Replace(apiPath ?? "", "[^a-zA-Z0-9/_-]", "").Trim('/');
-        if (api.Length > 0 && !(apiPath!.Contains(':') || apiPath.Contains(' '))) nc.ApiPath = "/" + api;
-        NodeSite.Save(nc);
-        NodeSite.RenderVhost(nc, domain, appCfg, SiteConfPath(name) is { } cf ? VhostAliases(cf, domain) : null);
-        if (Nginx.Running()) Nginx.Reload(appCfg);
-        var (ok, msg) = NodeSite.Start(name); if (ok) Ok(msg); else Warn(msg);
-        Ok($"node-app {name} updated");
+        NodeSiteAdd(name, nc.Frontend.Dir,
+            string.IsNullOrWhiteSpace(feCmd) ? nc.Frontend.Cmd : feCmd, fePort > 0 ? fePort : nc.Frontend.Port,
+            nc.Backend?.Dir, string.IsNullOrWhiteSpace(beCmd) ? nc.Backend?.Cmd : beCmd, bePort > 0 ? bePort : nc.Backend?.Port ?? 0,
+            string.IsNullOrWhiteSpace(apiPath) ? nc.ApiPath : apiPath);
     }
 
     public void NodeSiteRemove(string name)
     {
         NeedInit();
+        if (NodeSite.Load(name) is null) throw new BhException($"no node-app '{name}'");
         NodeSite.Stop(name);
         NodeSite.Delete(name);
-        var domains = SiteConfPath(name) is { } cf ? VhostDomains(cf).ToList() : new List<string> { $"{name}.{Config.Load().Tld}" };
-        try { File.Delete(Path.Combine(Paths.NginxSites, $"{name}.conf")); } catch { }
-        var cfg = Config.Load();
-        foreach (var d in domains)
-            if (!Hosts.Remove(d) && Hosts.Has(d)) Elevation.Run("hosts-remove", d);
-        if (Nginx.Running()) Nginx.Reload(cfg);
+        if (SiteFiles.Load(name) is { } site) RemoveSiteFiles(site, Config.Load());
         Ok($"removed node-app {name}");
     }
 
@@ -1665,51 +1751,46 @@ public sealed class Engine
     }
 
     // ── Python-app sites (one supervised process behind an nginx reverse proxy) ──
+    /// <summary>Adding an existing app is an edit, as with Node apps.</summary>
     public void PySiteAdd(string name, string dir, string cmd, int port, bool venv)
     {
         NeedInit();
-        if (!Regex.IsMatch(name, "^[a-z0-9][a-z0-9-]*$")) throw new BhException($"invalid name '{name}'");
         if (string.IsNullOrWhiteSpace(dir) || port <= 0) throw new BhException("a project folder and a port are required");
         if (!Directory.Exists(dir)) throw new BhException($"folder not found: {dir}");
-        var cfg = Config.Load();
-        var domain = $"{name}.{cfg.Tld}";
         var pc = new PySiteConfig
         {
             Name = name, Dir = dir, Port = port, Venv = venv,
             Cmd = string.IsNullOrWhiteSpace(cmd) ? "python app.py" : cmd,
             PyVer = Tools.PythonVersion() ?? "",
         };
-        PySite.Save(pc);
+        var isNew = PySite.Load(name) is null;
+        var domain = SaveApp(name, "python", PySite.SettingsFile(name), () => PySite.Stop(name), () => PySite.Save(pc), port);
+        if (isNew && Tools.MkcertExe() is not null)
+            try { Secure(domain); } catch (BhException e) { Warn($"HTTPS is not on: {e.Message} (the app works over http)"); }
 
         if (venv)
         {
             Hdr("Creating virtualenv (.venv)");
             var (vok, vout) = PySite.MakeVenv(dir);
-            if (vok) Ok("virtualenv ready (.venv) — run 'pip install' from the row menu for requirements.txt");
-            else Warn("virtualenv not created: " + vout);
+            if (!vok) throw new BhException("the app is saved, but its virtualenv could not be made: " + vout);
+            Ok("virtualenv ready (.venv) — run 'pip install' from the row menu for requirements.txt");
         }
-
-        TryIssueCert(domain);                  // best-effort HTTPS; RenderVhost picks up the cert
-        PySite.RenderVhost(pc, domain, cfg);
-        Ok($"python-app vhost: {Path.Combine(Paths.NginxSites, name + ".conf")}");
-        var (ok, msg) = PySite.Start(name); if (ok) Ok(msg); else Warn(msg);
-        if (Nginx.Running()) Nginx.Reload(cfg); else { var (nok, nmsg) = Nginx.Start(cfg); if (!nok) Warn(nmsg); }
-        EnsureHosts(domain);
-        Hdr($"Python-app '{name}' added");
-        Info($"url : https://{domain}");
+        Hdr($"Python-app '{name}' saved");
+        Info($"url : {(File.Exists(CertFiles(domain)[0]) ? "https" : "http")}://{domain}");
         Info($"run : {pc.Cmd}  (dir {dir}, :{port})");
         Info("tip : the PORT env var is set for your app — read os.environ['PORT'] in code, or use %PORT% in the command (e.g. \"gunicorn app:app -b 127.0.0.1:%PORT%\").");
+        PySiteStart(name);
     }
 
-    public void PySiteStart(string name)   { NeedInit(); var (ok, msg) = PySite.Start(name); if (ok) Ok(msg); else No(msg); }
-    public void PySiteStop(string name)    { NeedInit(); PySite.Stop(name); Ok($"python-app {name} stopped"); }
+    public void PySiteStart(string name)   { NeedInit(); var (ok, msg) = PySite.Start(name); if (ok) Ok(msg); else throw new BhException(msg); }
+    public void PySiteStop(string name)    { NeedInit(); if (PySite.Load(name) is null) throw new BhException($"no python-app '{name}'"); PySite.Stop(name); Ok($"python-app {name} stopped"); }
     public void PySiteRestart(string name) { PySiteStop(name); System.Threading.Thread.Sleep(400); PySiteStart(name); }
 
     public (bool ok, string output) PySitePip(string name)
     {
         NeedInit();
         var (ok, output) = PySite.Pip(name);
-        if (ok) Ok($"pip install complete for {name}"); else No($"pip install failed for {name}");
+        if (ok) Ok($"pip install complete for {name}");
         return (ok, output);
     }
 
@@ -1722,30 +1803,16 @@ public sealed class Engine
     {
         NeedInit();
         var pc = PySite.Load(name) ?? throw new BhException($"no python-app '{name}'");
-        var appCfg = Config.Load();
-        var domain = $"{name}.{appCfg.Tld}";
-        PySite.Stop(name);
-        if (!string.IsNullOrWhiteSpace(cmd)) pc.Cmd = cmd;
-        if (port > 0) pc.Port = port;
-        if (venv is bool v) pc.Venv = v;
-        PySite.Save(pc);
-        PySite.RenderVhost(pc, domain, appCfg, SiteConfPath(name) is { } cf ? VhostAliases(cf, domain) : null);
-        if (Nginx.Running()) Nginx.Reload(appCfg);
-        var (ok, msg) = PySite.Start(name); if (ok) Ok(msg); else Warn(msg);
-        Ok($"python-app {name} updated");
+        PySiteAdd(name, pc.Dir, string.IsNullOrWhiteSpace(cmd) ? pc.Cmd : cmd, port > 0 ? port : pc.Port, venv ?? pc.Venv);
     }
 
     public void PySiteRemove(string name)
     {
         NeedInit();
+        if (PySite.Load(name) is null) throw new BhException($"no python-app '{name}'");
         PySite.Stop(name);
         PySite.Delete(name);
-        var domains = SiteConfPath(name) is { } cf ? VhostDomains(cf).ToList() : new List<string> { $"{name}.{Config.Load().Tld}" };
-        try { File.Delete(Path.Combine(Paths.NginxSites, $"{name}.conf")); } catch { }
-        var cfg = Config.Load();
-        foreach (var d in domains)
-            if (!Hosts.Remove(d) && Hosts.Has(d)) Elevation.Run("hosts-remove", d);
-        if (Nginx.Running()) Nginx.Reload(cfg);
+        if (SiteFiles.Load(name) is { } site) RemoveSiteFiles(site, Config.Load());
         Ok($"removed python-app {name}");
     }
 
@@ -1763,21 +1830,6 @@ public sealed class Engine
         if (!any) Info("none — bhserve pysite add <name> --dir … --port … [--cmd …] [--venv yes]");
     }
 
-    /// <summary>Best-effort: issue a trusted cert for the domain (mkcert) WITHOUT touching the vhost —
-    /// PySite/NodeSite RenderVhost picks it up. No-op if mkcert isn't installed.</summary>
-    private void TryIssueCert(string domain)
-    {
-        try
-        {
-            var mkc = Tools.MkcertExe();
-            if (mkc is null) return;
-            Directory.CreateDirectory(Paths.Certs);
-            EnsureMkcertCa(mkc);
-            RunCapture(mkc, $"-cert-file \"{domain}.pem\" -key-file \"{domain}-key.pem\" {domain}", Paths.Certs);
-        }
-        catch { }
-    }
-
     /// <summary>Cloudflare quick tunnel — share a local site on a public https URL (no account).</summary>
     public void Tunnel(string sub, params string[] args)
     {
@@ -1793,8 +1845,8 @@ public sealed class Engine
             case "start":
             {
                 if (name == "") throw new BhException("usage: bhserve tunnel start <site>");
-                var conf = Path.Combine(Paths.NginxSites, $"{name}.conf");
-                if (!File.Exists(conf)) throw new BhException($"no site '{name}'");
+                var site = SiteOf(name);
+                if (!site.Enabled) throw new BhException($"'{name}' is disabled — enable it first");
                 if (!Nginx.Running()) throw new BhException("nginx not running — start it first (bhserve start nginx)");
                 // First share auto-installs cloudflared — the user never has to run a command.
                 if (Tools.CloudflaredExe() is null)
@@ -1803,13 +1855,13 @@ public sealed class Engine
                     Ok($"cloudflared installed: {Downloader.InstallCloudflared().GetAwaiter().GetResult()}");
                 }
                 var cfg = Config.Load();
-                var domain = $"{name}.{cfg.Tld}";
-                var origin = File.ReadAllText(conf).Contains($"listen 127.0.0.1:{cfg.HttpsPort} ssl")
+                var domain = site.Domain;
+                var origin = File.ReadAllText(SiteFiles.Find(name)!).Contains($"listen 127.0.0.1:{cfg.HttpsPort} ssl")
                     ? $"https://127.0.0.1:{cfg.HttpsPort}" : $"http://127.0.0.1:{cfg.HttpPort}";
                 Hdr($"Cloudflare tunnel → {domain}");
                 var (ok, msg) = BHServe.Core.Tunnel.Start(name, domain, origin);
-                if (ok) { Ok($"public URL: {msg}"); Info($"origin: {origin} (Host: {domain})"); }
-                else No(msg);
+                if (!ok) throw new BhException(msg);
+                Ok($"public URL: {msg}"); Info($"origin: {origin} (Host: {domain})");
                 break;
             }
             case "stop":
@@ -1886,7 +1938,7 @@ public sealed class Engine
         try
         {
             var root = Path.GetFullPath(Path.Combine(cfg.SitesRoot, "adminer"));
-            if (SiteConfPath("adminer") is null || !AdminerLogin.Present(root)) return;
+            if (SiteFiles.Find("adminer") is null || !AdminerLogin.Present(root)) return;
             RequireOurTool("adminer", root);
             AdminerLogin.Write(root);
         }
@@ -1895,7 +1947,7 @@ public sealed class Engine
 
     private void RequireOurTool(string tool, string ours)
     {
-        if (SiteConfPath(tool) is { } conf && !string.Equals(Path.GetFullPath(ParseVhost(conf).root), ours, StringComparison.OrdinalIgnoreCase))
+        if (SiteFiles.Load(tool) is { } site && !(site.Root.Length > 0 && string.Equals(Path.GetFullPath(site.Root), ours, StringComparison.OrdinalIgnoreCase)))
             throw new BhException($"the site '{tool}' is your own — change it under Sites");
     }
 
@@ -1942,10 +1994,10 @@ public sealed class Engine
         NeedInit();
         var ours = Path.GetFullPath(Path.Combine(Config.Load().SitesRoot, tool));
         RequireOurTool(tool, ours);
-        ToolSet(tool, false);
+        if (SiteFiles.Find(tool) is not null) ToolSet(tool, false);
         if (tool == "phpmyadmin")
         {
-            if (Directory.Exists(ours) && File.Exists(Path.Combine(ours, "config.sample.inc.php")) && SafeToDelete(ours)) Directory.Delete(ours, true);
+            if (Directory.Exists(ours) && File.Exists(Path.Combine(ours, "config.sample.inc.php")) && PlanFor(tool, ours).Path.Length > 0) SitePlanner.DeleteFolder(ours);
         }
         else if (AdminerLogin.Present(ours))
         {
@@ -1969,13 +2021,14 @@ public sealed class Engine
         }
         if (BHServe.Core.MailpitServer.Start())
             Ok($"mailpit running — SMTP :{BHServe.Core.MailpitServer.SmtpPort}, UI :{BHServe.Core.MailpitServer.UiPort}");
-        else { No("mailpit failed to start"); return; }
+        else throw new BhException("mailpit is not installed");
 
         var domain = $"mailpit.{cfg.Tld}";
-        NginxConfig.RenderProxyVhost("mailpit", domain, BHServe.Core.MailpitServer.UiPort, cfg);
+        var before = SiteFiles.Load("mailpit");
+        if (before is { Kind: not "proxy" }) throw new BhException("the site 'mailpit' is your own — change it under Sites");
+        WriteSites(new[] { new Vhost("mailpit", "proxy", domain, before?.Aliases ?? Array.Empty<string>(), "", "-", BHServe.Core.MailpitServer.UiPort, true) }, cfg);
         Ok($"site vhost: mailpit.conf (proxy → :{BHServe.Core.MailpitServer.UiPort})");
-        if (Nginx.Running()) Nginx.Reload(cfg);
-        else { var (ok, msg) = Nginx.Start(cfg); if (ok) Ok(msg); else Warn(msg); }
+        LoadOrStart(cfg);
         EnsureHosts(domain);
 
         Hdr("Mailpit ready");
@@ -2009,7 +2062,7 @@ public sealed class Engine
         else
         {
             if (tool == "mailpit" && MailpitServer.Running()) { MailpitServer.Stop(); Ok("mailpit stopped"); }
-            SiteRemove(tool);   // unmap the vhost/hosts; keep the downloaded files for a fast re-enable
+            if (SiteFiles.Find(tool) is not null) SiteRemove(tool);   // unmap the vhost/hosts; keep the downloaded files for a fast re-enable
         }
     }
 }

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.Sockets;
 using System.Text.Json;
 
 namespace BHServe.Core;
@@ -17,46 +16,60 @@ public static class DbServer
 
     private static string DataDirFor(string engine) => Path.Combine(Paths.Home, engine == "mariadb" ? "data-mariadb" : "data");
     private static bool InitializedFor(string engine) => Directory.Exists(Path.Combine(DataDirFor(engine), "mysql"));
-    private static string DefaultEngine() => Tools.MysqlInstalled ? "mysql" : Tools.MariadbInstalled ? "mariadb" : "mysql";
-
-    public static bool Running()
+    /// <summary>The engine started last: with both installed, that is the one the databases are in.</summary>
+    private static string ChoiceFile => Path.Combine(Paths.Config, "db-engine");
+    private static string Choice() { try { return File.ReadAllText(ChoiceFile).Trim(); } catch { return ""; } }
+    public static void Choose(string engine)
     {
-        try { using var c = new TcpClient(); var ok = c.ConnectAsync("127.0.0.1", Port).Wait(600); return ok && c.Connected; }
-        catch { return false; }
+        if (engine is not ("mysql" or "mariadb") || Choice() == engine) return;
+        try { Directory.CreateDirectory(Paths.Config); File.WriteAllText(ChoiceFile, engine); } catch { }
     }
 
-    /// <summary>The engine ACTUALLY running on :3306 (from the run-file), or null if nothing is.</summary>
+    /// <summary>Which engine to use: one that is installed, and switched on when that is asked for. With two left
+    /// it is the chosen one, else the only one that has data, else MariaDB.</summary>
+    public static string? Pick(Func<string, bool> installed, Func<string, bool> enabled, Func<string, bool> hasData, string chosen)
+    {
+        var left = new[] { "mariadb", "mysql" }.Where(e => installed(e) && enabled(e)).ToList();
+        if (left.Count < 2) return left.FirstOrDefault();
+        if (left.Contains(chosen)) return chosen;
+        var used = left.Where(hasData).ToList();
+        return used.Count == 1 ? used[0] : left[0];
+    }
+
+    private static bool Installed(string engine) => Tools.MysqldExe(engine) is not null;
+
+    /// <summary>The engine "start all" brings up; null = none is installed and switched on.</summary>
+    public static string? AutoEngine(Config cfg) => Pick(Installed, e => Services.Enabled(e, cfg), InitializedFor, Choice());
+
+    /// <summary>The engine a new site uses: the running one, else the one that would start; null = none installed.</summary>
+    public static string? EngineForSites(Config cfg) =>
+        ActiveEngine() ?? AutoEngine(cfg) ?? Pick(Installed, _ => true, InitializedFor, Choice());
+
+    private static string DefaultEngine() => EngineForSites(Config.Load()) ?? "mariadb";
+
+    /// <summary>BHServe's own server answers. Another MySQL on this computer (XAMPP, a Windows service) is not it:
+    /// that one is never listed, changed or stopped.</summary>
+    public static bool Running() => ActiveEngine() is not null;
+
+    /// <summary>The engine ACTUALLY running on :3306, told by the program folder it runs from, or null.</summary>
     public static string? ActiveEngine()
     {
-        if (!Running()) return null;
-        try
-        {
-            if (File.Exists(RunFile))
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(RunFile));
-                if (doc.RootElement.TryGetProperty("engine", out var e) && e.GetString() is { } s) return s;
-            }
-        }
-        catch { }
-        return "mysql";   // a legacy run-file (no engine field) was the MySQL default
+        if (!CacheProc.PortOpen(Port)) return null;
+        foreach (var engine in new[] { "mariadb", "mysql" })
+            if (Proc.Find(engine, "mysqld", "mariadbd").Count > 0) return engine;
+        return null;
     }
 
     public static bool ActiveIsMariadb => ActiveEngine() == "mariadb";
     public static bool Initialized => InitializedFor(DefaultEngine());
 
     /// <summary><paramref name="pw"/>: the database password. It goes in MYSQL_PWD, never on the command line.</summary>
-    private static (int code, string output) RunWait(string exe, string args, string pw = "")
+    private static (int code, string output) RunWait(string exe, string args, string pw = "", int timeoutSeconds = 1800)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe, Arguments = args, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(exe)!,
-        };
+        var psi = new ProcessStartInfo { FileName = exe, Arguments = args, WorkingDirectory = Path.GetDirectoryName(exe)! };
         if (pw.Length > 0) psi.Environment["MYSQL_PWD"] = pw;
-        using var p = ChildProc.Start(psi)!;   // dispose: each call otherwise leaks a handle + 2 pipes
-        var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, outp);
+        var (code, o, e) = Proc.Capture(psi, timeoutSeconds);
+        return (code, o + e);
     }
 
     public static (bool ok, string msg) EnsureInitialized(string engine)
@@ -138,10 +151,12 @@ public static class DbServer
         if (Running())
         {
             var cur = ActiveEngine();
+            if (cur == engine) Choose(engine);
             return cur == engine
                 ? (true, $"{engine} already running")
                 : (false, $"{cur} is already running on :{Port} — stop it before starting {engine}");
         }
+        if (CacheProc.PortOpen(Port)) return (false, $"another program already uses port {Port} (a MySQL of its own?) — stop it first");
         var mysqld = Tools.MysqldExe(engine);
         if (mysqld is null) return (false, $"{engine} not installed");
         var init = EnsureInitialized(engine);
@@ -167,7 +182,7 @@ public static class DbServer
 
         for (var i = 0; i < 30; i++)
         {
-            if (Running()) return (true, $"{engine} started on :{Port} (root · no password)");
+            if (Running()) { Choose(engine); return (true, $"{engine} started on :{Port} (root · no password)"); }
             if (proc.HasExited) return (false, $"{engine} stopped right after starting (see {DataDirFor(engine)}\\*.err)");
             System.Threading.Thread.Sleep(500);
         }
@@ -200,40 +215,11 @@ public static class DbServer
         }
     }
 
-    /// <summary>One readiness probe: does the server answer `SELECT 1`?
-    /// Deliberately NOT routed through RunWait:
-    /// - The password goes in via <c>MYSQL_PWD</c>, never argv. RunWait passes a single Arguments
-    ///   STRING, so `-p{pw}` splits on whitespace — a root password of "correct horse" would send
-    ///   `-pcorrect` plus a stray `horse` and could never authenticate, so this loop would burn its
-    ///   whole budget and report "not ready" about a perfectly healthy server. It also keeps the
-    ///   password off the child's visible command line.
-    /// - The wait is BOUNDED and the child is killed if it overruns. RunWait's WaitForExit() has no
-    ///   timeout, so a client that connects and then stalls would hang the caller forever.
-    /// - Both pipes are drained concurrently and discarded; reading stdout fully and only then stderr
-    ///   (as RunWait does) can deadlock if the child fills stderr first — and this client does write
-    ///   to stderr (the passwordless-login SSL warning).</summary>
+    /// <summary>One readiness probe: does the server answer `SELECT 1`? A client that connects and then stalls
+    /// is ended after five seconds.</summary>
     private static bool ProbeAnswersQuery(string cli, string pw)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = cli,
-            Arguments = $"-u root -h 127.0.0.1 -P {Port} --connect-timeout=2 -e \"SELECT 1\"",
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = Path.GetDirectoryName(cli)!,
-        };
-        if (pw.Length > 0) psi.Environment["MYSQL_PWD"] = pw;
-        try
-        {
-            using var p = ChildProc.Start(psi);
-            if (p is null) return false;
-            p.OutputDataReceived += static (_, _) => { };   // drain + discard, concurrently
-            p.ErrorDataReceived  += static (_, _) => { };
-            p.BeginOutputReadLine();
-            p.BeginErrorReadLine();
-            if (!p.WaitForExit(5000)) { try { p.Kill(true); } catch { } return false; }
-            return p.ExitCode == 0;
-        }
+        try { return RunWait(cli, $"-u root -h 127.0.0.1 -P {Port} --connect-timeout=2 -e \"SELECT 1\"", pw, 5).code == 0; }
         catch { return false; }
     }
 
@@ -246,39 +232,31 @@ public static class DbServer
         if (engine != "mariadb" || !Running()) return "";
         var exe = Tools.MariadbUpgradeExe();
         if (exe is null) return "";
-        // The port being open is not the same as the server being ready — see WaitReady. If it never
-        // becomes ready we still RUN the upgrade: waiting exists to avoid a FALSE failure, not to
-        // replace a real diagnosis. Returning a "not ready" string here instead would be worse than
-        // the bug it fixes — Engine.Update prints ANY non-empty return through Ok(), so a wrong saved
-        // root password (every probe fails identically) would have printed as a success line while the
-        // system-table upgrade silently never happened. Running it surfaces mariadb-upgrade's own
-        // error text, which is what we had before the wait was added.
+        // The port being open is not the same as the server being ready — see WaitReady. If it never becomes
+        // ready the upgrade still runs: its own error text says what is wrong (a wrong saved root password).
         WaitReady();
         var pw = Config.Load().RootPassword;
         var (code, outp) = RunWait(exe, $"-u root -h 127.0.0.1 -P {Port}", pw);
         return code == 0 ? "system tables upgraded (mariadb-upgrade)"
-                         : $"mariadb-upgrade reported: {outp.Trim()}";
+                         : throw new BhException($"MariaDB runs, but its system tables were not upgraded: {outp.Trim()}");
     }
 
+    /// <summary>Stop our server: asked politely first (it has files to close), then ended.</summary>
     public static void Stop()
     {
-        var admin = Tools.MysqlClientExe() is { } cli ? Path.Combine(Path.GetDirectoryName(cli)!, "mysqladmin.exe") : null;
-        if (admin is not null && File.Exists(admin) && Running())
+        List<int> Ours() => new[] { "mariadb", "mysql" }.SelectMany(e => Proc.Find(e, "mysqld", "mariadbd")).ToList();
+        if (ActiveEngine() is { } engine && Tools.MysqlClientFor(engine) is { } cli)
         {
-            var pw = Config.Load().RootPassword;
-            RunWait(admin, $"-u root -h 127.0.0.1 -P {Port} --connect-timeout=5 shutdown", pw);
-        }
-        try
-        {
-            if (File.Exists(RunFile))
+            var dir = Path.GetDirectoryName(cli)!;
+            var admin = new[] { "mysqladmin.exe", "mariadb-admin.exe" }.Select(f => Path.Combine(dir, f)).FirstOrDefault(File.Exists);
+            if (admin is not null)
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(RunFile));
-                var pid = doc.RootElement.GetProperty("pid").GetInt32();
-                System.Threading.Thread.Sleep(500);
-                if (Running()) { try { Process.GetProcessById(pid).Kill(true); } catch { } }   // graceful shutdown didn't take → force it
+                var (code, _) = RunWait(admin, $"-u root -h 127.0.0.1 -P {Port} --connect-timeout=5 shutdown", Config.Load().RootPassword, 30);
+                for (var i = 0; code == 0 && i < 40 && Ours().Count > 0; i++) System.Threading.Thread.Sleep(250);
             }
         }
-        catch { }
+        foreach (var pid in Ours()) { Proc.KillOurs(pid, "mariadb"); Proc.KillOurs(pid, "mysql"); }
+        if (Ours().Count > 0) throw new BhException("the database server could not be stopped");
         try { File.Delete(RunFile); } catch { }
     }
 }

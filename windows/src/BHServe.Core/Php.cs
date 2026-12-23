@@ -1,33 +1,20 @@
-using System.Diagnostics;
-
 namespace BHServe.Core;
 
 /// <summary>php.ini editing, ionCube loader install, and per-version status — the
 /// Windows analog of the mac engine's <c>php ini</c> / <c>php ioncube</c> / <c>php status</c>.</summary>
 public static class Php
 {
-    private static (int code, string output) Run(string exe, string args, (string k, string v)? env = null)
+    private static (int code, string output) Run(string exe, string args)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe, Arguments = args,
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = Path.GetDirectoryName(exe)!,
-        };
-        if (env is { } e) psi.Environment[e.k] = e.v;
-        var p = Process.Start(psi)!;
-        var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, outp);
+        var (code, o, e) = Proc.Capture(exe, args, timeoutSeconds: 60);
+        return (code, o + e);
     }
 
     /// <summary>Resolve (seeding if needed) the loaded php.ini for a version.</summary>
     public static string IniPath(string version)
     {
         var exe = Tools.PhpExe(version) ?? throw new BhException($"php {version} not installed");
-        var (_, loaded) = Run(exe, "-r \"echo php_ini_loaded_file();\"");
-        loaded = loaded.Trim();
+        var loaded = Proc.Capture(exe, "-r \"echo php_ini_loaded_file();\"", timeoutSeconds: 60).stdout.Trim();
         if (loaded.Length > 0 && File.Exists(loaded)) return loaded;
 
         var dir = Path.GetDirectoryName(exe)!;
@@ -47,7 +34,7 @@ public static class Php
     {
         if (!PhpCgi.Running(version)) return false;
         PhpCgi.Stop(version);
-        return PhpCgi.Start(version);
+        return PhpCgi.Start(version) ? true : throw new BhException(PhpCgi.WhyNotStarted(version));
     }
 
     /// <summary>The MSVC toolset windows.php.net builds each PHP branch with — it selects the matching

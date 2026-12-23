@@ -411,8 +411,13 @@ cmd_install() {
         else rm -rf "$_ft"; no "install fnm failed"; failed=1; fi ;;
       mailpit)
         hdr "Installing Mailpit"
-        if curl $_CURL_HTTPS -fsSL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh | $SUDO bash >/dev/null 2>&1 \
-           && [ -x /usr/local/bin/mailpit ]; then ok "mailpit installed"; _mailpit_unit; else no "install mailpit failed (download blocked?)"; failed=1; fi ;;
+        # `install` puts a new file in place, so this also works while Mailpit is running (an update).
+        local _mt; _mt="$(mktemp -d)"
+        if curl $_CURL_HTTPS -fsSL "https://github.com/axllent/mailpit/releases/latest/download/mailpit-linux-$(dpkg --print-architecture).tar.gz" -o "$_mt/m.tar.gz" \
+           && tar -xzf "$_mt/m.tar.gz" -C "$_mt" mailpit \
+           && $SUDO install -o root -g root -m 0755 "$_mt/mailpit" /usr/local/bin/mailpit; then
+          rm -rf "$_mt"; ok "mailpit installed"; _mailpit_unit
+        else rm -rf "$_mt"; no "install mailpit failed (download blocked?)"; failed=1; fi ;;
       postgresql@*)
         hdr "Installing $pkg  (apt)"
         if _apt install -y "$pkg"; then ok "$key installed"; _pg_user_role start; _disable_system_unit postgresql; else no "install $key failed"; failed=1; fi ;;

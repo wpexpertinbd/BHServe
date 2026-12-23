@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- dotnet run -c Release (on Windows, macOS or Linux; no packages). Exit code 0 = all passed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>BHServe.Core.Tests</RootNamespace>
+    <!-- also runs where only a newer .NET is installed -->
+    <RollForward>Major</RollForward>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BHServe.Core\BHServe.Core.csproj" />
+    <!-- the CLI's JSON is part of the contract with the app -->
+    <Compile Include="..\..\src\BHServe.Cli\Contract.cs" Link="Contract.cs" />
+  </ItemGroup>
+</Project>

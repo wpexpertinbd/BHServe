@@ -125,6 +125,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 8.0.x }
       - run: cargo test -p bhserve
+      - name: engine logic (sites, settings, removal, updates)
+        run: dotnet run --project windows/tests/BHServe.Core.Tests -c Release
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -161,6 +163,27 @@ jobs:
             $p.WaitForExit(); "$($o.Result) $($e.Result)"; if ($p.ExitCode -ne 0) { throw "start $k failed" }
           }
           foreach ($port in 80, 3306, 8080, 6379, 11211, 8025, 5432, 27017) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port" } }
+          # Remove with files and database: only what was shown, and only what BHServe made.
+          & $cli db create mine; if ($LASTEXITCODE -ne 0) { throw "db create" }
+          foreach ($n in "e2e", "mine") { & $cli site add $n --type php --server nginx --https off; if ($LASTEXITCODE -ne 0) { throw "site add $n" } }
+          $plan = & $cli site plan e2e --json | ConvertFrom-Json
+          if (-not $plan.files.delete -or -not $plan.database.delete -or $plan.database.name -ne "e2e") { throw "plan: $($plan | ConvertTo-Json)" }
+          if ((& $cli site plan mine --json | ConvertFrom-Json).database.delete) { throw "a database from before the site would go" }
+          & $cli site rm e2e --purge --expect-path $plan.files.path --expect-db other; if ($LASTEXITCODE -eq 0) { throw "a changed plan was not refused" }
+          if (-not (Test-Path $plan.files.path)) { throw "files went although it was refused" }
+          & $cli site rm e2e --purge --expect-path $plan.files.path --expect-db e2e; if ($LASTEXITCODE -ne 0) { throw "purge" }
+          if (Test-Path $plan.files.path) { throw "files left" }
+          $names = (& $cli db list --json | ConvertFrom-Json).name
+          if ($names -contains "e2e" -or $names -notcontains "mine") { throw "databases after the purge: $names" }
+          & $cli site rm mine; if ($LASTEXITCODE -ne 0) { throw "site rm" }; & $cli db drop mine
+          # An update while the server runs, and somebody else's nginx, which must survive everything we do.
+          $other = Join-Path $env:RUNNER_TEMP "other nginx"; $src = Split-Path (Get-ChildItem "$env:LOCALAPPDATA\BHServe\bin\nginx" -Recurse -Filter nginx.exe | Select-Object -First 1).FullName
+          Copy-Item $src $other -Recurse; (Get-Content "$other\conf\nginx.conf") -replace "listen +80;", "listen 127.0.0.1:8099;" | Set-Content -Encoding ascii "$other\conf\nginx.conf"
+          $foreign = Start-Process "$other\nginx.exe" -WorkingDirectory $other -PassThru -WindowStyle Hidden; Start-Sleep 2
+          if (-not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "the other nginx did not start (test)" }
+          foreach ($k in "nginx", "mailpit", "php@8.5") { & $cli update $k; if ($LASTEXITCODE -ne 0) { throw "update $k" } }
+          & $cli start all; if ($LASTEXITCODE -ne 0) { throw "start all after the updates" }
+          foreach ($port in 80, 8025) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port after the update" } }
           # A database password with a space, both quotes and a backslash works everywhere, then goes again.
           $env:BHSERVE_DB_PASSWORD = "a b'c`"d\e"
           & $cli db root-passwd; if ($LASTEXITCODE -ne 0) { throw "root password" }
@@ -207,6 +230,26 @@ jobs:
           & $cli db drop shopm --engine mongodb; if ($LASTEXITCODE -ne 0) { throw "mongodb drop" }
           & $cli stop all
           if (Get-Process mongod -ErrorAction SilentlyContinue) { throw "mongodb still runs after stop all" }
+          if (Get-NetTCPConnection -State Listen -LocalPort 80 -ErrorAction SilentlyContinue) { throw "our nginx still runs after stop all" }
+          if ($foreign.HasExited -or -not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "stop all ended somebody else's nginx" }
+          Stop-Process -Id $foreign.Id -Force; Get-Process nginx -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: install and uninstall
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $path = { [Environment]::GetEnvironmentVariable("Path", "Machine") }; $app = "$env:ProgramFiles\BHServe"; $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          $before = & $path
+          $setup = (Get-ChildItem app\dist-windows\BHServe-Setup-*.exe).FullName
+          $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=addtopath" -Wait -PassThru; if ($p.ExitCode -ne 0) { throw "setup: $($p.ExitCode)" }
+          if (-not (Test-Path "$app\bhserve.exe") -or (& $path) -notlike "*$app*") { throw "not installed or not on PATH" }
+          & "$app\bhserve.exe" loginitem enable; if ($LASTEXITCODE -ne 0) { throw "loginitem" }
+          if ((Get-ItemProperty $run).BHServe -notlike "*$app*") { throw "(control) no start-at-login entry: $((Get-ItemProperty $run).BHServe)" }
+          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path "$app\bhserve.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$app\bhserve.exe") { throw "still installed" }
+          Start-Sleep 2
+          if ((Get-ItemProperty $run).BHServe) { throw "start-at-login entry left" }
+          if ((& $path) -ne $before) { throw "PATH is not as before: $(& $path)" }
       - name: checksums
         shell: pwsh
         run: |
