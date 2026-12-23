@@ -9,7 +9,7 @@ import { EditNodeSheet, EnvEditorSheet, LogsSheet, Menu, RemoveSiteSheet, ShareS
 import { openFolder, openInEditor, openTerminal, pickFolder } from "./bridge";
 import "../sites.css";
 import { Icon, type IconName } from "../../icons";
-import { hasBackend, nodeRunning, phpChoices, rootError, runDot, serverKind, siteUrl, tunnelUrl } from "./common";
+import { hasBackend, nodeRunning, phpChoices, rootError, runDot, serverChoices, serverKind, serverName, siteUrl, tunnelUrl } from "./common";
 
 type Sheet = null | "logs" | "share" | "remove" | "subdomains" | "editNode" | "envFe" | "envBe" | "confirmDelete" | "confirmUnsecure";
 
@@ -20,8 +20,6 @@ function Circle({ icon, tint, label, onClick, disabled }: { icon: IconName; tint
     </button>
   );
 }
-
-const open = (fn: () => Promise<void>) => { fn().catch(() => undefined); };
 
 export function WebsiteRow({ site }: { site: Site }) {
   const s = useStore();
@@ -38,7 +36,7 @@ export function WebsiteRow({ site }: { site: Site }) {
   const changeRoot = async () => {
     const p = await pickFolder(site.root, err);
     if (!p || p === site.root) return;
-    const bad = rootError(p);
+    const bad = rootError(p, s.info?.os);
     if (bad) { err(`Can't use ${p}: ${bad}`); return; }
     await act.setSiteRoot(site.name, p);
   };
@@ -57,11 +55,11 @@ export function WebsiteRow({ site }: { site: Site }) {
       </div>
       <div className="site-badges">
         {aliases.length > 0 && <span className="badge alias">{aliases.length} aliases</span>}
-        <span className={`badge kind-${kind}`}>{kind}</span>
+        <span className={`badge kind-${kind}`}>{serverName(kind)}</span>
         {versionBadge && <span className="badge mono">{versionBadge}</span>}
       </div>
       <div className="site-actions">
-        <Circle icon="external" tint="blue" label="Open in browser" disabled={busy} onClick={() => open(() => openUrl(siteUrl(site)))} />
+        <Circle icon="external" tint="blue" label="Open in browser" disabled={busy} onClick={() => openUrl(siteUrl(s.snap?.config, site)).catch((e) => err(String(e)))} />
         {site.node ? (
           <>
             <Circle icon="folder" tint="amber" label="Open frontend folder" disabled={busy} onClick={() => openFolder(site.feDir, err)} />
@@ -144,9 +142,9 @@ export function WebsiteRow({ site }: { site: Site }) {
                     </button>
                   ))}
                   <button onClick={() => { c(); void changeRoot(); }}>Change root folder…</button>
-                  {kind === "apache"
-                    ? <button onClick={() => { c(); act.setSiteServer(site.name, "nginx"); }}>Switch to nginx</button>
-                    : <button onClick={() => { c(); act.setSiteServer(site.name, "apache"); }}>Switch to apache</button>}
+                  {serverChoices(s.snap).filter((x) => x !== kind).map((x) => (
+                    <button key={x} onClick={() => { c(); void act.setSiteServer(site.name, x); }}>Switch to {serverName(x)}</button>
+                  ))}
                   <hr />
                   {!site.secure ? (
                     <button onClick={() => { c(); act.secure(site.domain); }}>🔒 Install SSL (HTTPS)</button>

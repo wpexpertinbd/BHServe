@@ -6,10 +6,9 @@ import { shortVersion, type Site } from "../types";
 import { Dot } from "../ui";
 import { Icon, type IconName } from "../icons";
 import { openFolder } from "./sites/bridge";
+import { SYSTEM_SITES, serverKind, serverName, siteUrl } from "./sites/common";
 import { LoginBlockedCard, RootNginxCard } from "./MacHints";
 import "./dashboard.css";
-
-export const SYSTEM_SITES = ["phpmyadmin", "adminer", "mailpit"];
 
 const TOOLS: { name: string; title: string; sub: string; icon: IconName; tint: string }[] = [
   { name: "phpmyadmin", title: "phpMyAdmin", sub: "MySQL / MariaDB", icon: "database", tint: "orange" },
@@ -47,11 +46,11 @@ const rate = (b: number) => {
 
 const SIZES = [5, 10] as const;
 const SIZE_KEY = "bhserve.dashboard.pageSize";
-const url = (s: Site) => `${s.secure ? "https" : "http"}://${s.domain}`;
 
 export default function Dashboard({ go }: { go(page: string): void }) {
   const s = useStore();
   const snap = s.snap!;
+  const open = (x: Site) => void openUrl(siteUrl(snap.config, x)).catch((e) => s.setError(String(e)));
   const m = useMetrics();
   const os = s.info?.os;
   const machine = os === "macos" ? "This Mac" : "This computer";
@@ -134,11 +133,11 @@ export default function Dashboard({ go }: { go(page: string): void }) {
                 <div className="row-main">
                   <div className="site-name">{site.domain}</div>
                   <div className="muted small">
-                    {site.node ? "Node" : site.python ? "Python" : [site.php && site.php !== "-" ? site.php : "", site.server ?? "nginx"].filter(Boolean).join(" · ")}
+                    {site.node ? "Node" : site.python ? "Python" : [site.php && site.php !== "-" ? site.php : "", serverName(serverKind(site))].filter(Boolean).join(" · ")}
                     {site.secure ? " · HTTPS" : ""}
                   </div>
                 </div>
-                <button className="btn small" onClick={() => openUrl(url(site)).catch(() => undefined)}>
+                <button className="btn small" onClick={() => open(site)}>
                   Open <Icon name="external" size={13} />
                 </button>
               </div>
@@ -166,7 +165,7 @@ export default function Dashboard({ go }: { go(page: string): void }) {
           {tools.map((t) => (
             <button key={t.name} className={`card tool ${t.site ? "" : "unset"}`}
               title={t.site ? `Open ${t.site.domain}` : `Set up ${t.title} on the Services page`}
-              onClick={() => (t.site ? void openUrl(url(t.site)).catch(() => undefined) : go("services"))}>
+              onClick={() => (t.site ? open(t.site) : go("services"))}>
               <span className={`tile ${t.tint}`}><Icon name={t.icon} size={18} /></span>
               <span className="tool-text"><span className="tool-name">{t.title}</span><span className="muted small">{t.site ? t.sub : "Not set up · Install"}</span></span>
             </button>

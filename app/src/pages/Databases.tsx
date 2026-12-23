@@ -10,6 +10,7 @@ import { makePassword } from "./db/passwordGen";
 import { useToolRun } from "./Services";
 import "./databases.css";
 import { Icon } from "../icons";
+import { adminerLink, engineLabel, nginxRunning, siteUrl } from "./sites/common";
 
 interface Database {
   name: string;
@@ -20,21 +21,15 @@ interface Database {
 
 // macOS/Linux name it postgresql@17, Windows postgresql — take whichever the engine reports.
 const DEFAULT_PG_KEY = "postgresql@17";
-const engineLabel = (db: Database) => (db.engine === "pg" ? "PostgreSQL" : db.engine === "mongodb" ? "MongoDB" : "MySQL / MariaDB");
-/** Our engine names → Adminer's (the ?bhs= link of engine/adminer-login.php logs in to that server at once). */
-const ADMINER: Record<string, string> = { mysql: "server", pg: "pgsql", mongodb: "mongo" };
 
 /** A web tool's address while it can be opened, else "". */
 function useToolUrl() {
-  const s = useStore();
-  const nginx = !!s.snap?.services.some((x) => x.key === "nginx" && x.running);
+  const { snap } = useStore();
   return (name: string) => {
-    const t = s.snap?.sites.find((x) => x.name === name && x.enabled !== false);
-    return nginx && t ? `${t.secure ? "https" : "http"}://${t.domain}/` : "";
+    const t = snap?.sites.find((x) => x.name === name && x.enabled !== false);
+    return nginxRunning(snap) && t ? siteUrl(snap?.config, t) : "";
   };
 }
-const adminerLink = (base: string, engine: string, db = "") =>
-  `${base}?bhs=${ADMINER[engine]}${db ? `&bhsdb=${encodeURIComponent(db)}` : ""}`;
 const pwEnv = (pw: string): Record<string, string> | undefined => (pw ? { BHSERVE_DB_PASSWORD: pw } : undefined);
 
 export default function Databases() {
@@ -97,8 +92,9 @@ export default function Databases() {
       if (!Array.isArray(list)) throw new Error("db list: unexpected output");
       setDatabases(list);
       setDbLoaded(true);
+      setError(null, "db list");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e), "db list");
     }
     await reloadRootStatus();
   }, [q, setError, mysqlRunning, pgRunning, mongoRunning, reloadRootStatus]);
@@ -130,8 +126,8 @@ export default function Databases() {
     const clean = newName.trim();
     if (!clean) return;
     const pw = newEngine === "pg" && !pgUsers ? "" : newPassword;
-    await s.runUser(["db", "create", clean, "--engine", newEngine], `creating ${clean}…`, pwEnv(pw));
-    setNewName(""); setNewPassword(""); setShowNewPw(false);
+    if (await s.runUser(["db", "create", clean, "--engine", newEngine], `creating ${clean}…`, pwEnv(pw))) setNewName("");
+    setNewPassword(""); setShowNewPw(false);
     await reloadDatabases();
   };
 
@@ -340,7 +336,7 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
       <div className="row-main">
         <div className="mono" title={db.name}>{db.name}</div>
         <div className="muted small">
-          {engineLabel(db)}
+          {engineLabel(db.engine)}
           {db.hasUser && <> · 🔑 user: {db.user}</>}
         </div>
       </div>
@@ -359,8 +355,8 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
       </div>
       {confirming && (
         <Confirm
-          title={`Drop database “${db.name}”?`}
-          body="This cannot be undone."
+          title={`Drop ${engineLabel(db.engine)} database “${db.name}”?`}
+          body={`Only the ${engineLabel(db.engine)} database with this name is deleted. This cannot be undone.`}
           action={`Drop ${db.name}`}
           onNo={() => setConfirming(false)}
           onYes={() => void drop()}
@@ -425,7 +421,7 @@ function PasswordSheet({ db, onSave, onClose }: { db: Database; onSave(pw: strin
     <Modal title={db.hasUser ? "Change password" : "Set password"} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); save(); }}>
         <p className="muted small" style={{ marginTop: 0, overflowWrap: "anywhere" }}>
-          User “{db.name}”{db.engine === "mysql" ? "@localhost" : ""} · {engineLabel(db)}
+          User “{db.name}”{db.engine === "mysql" ? "@localhost" : ""} · {engineLabel(db.engine)}
         </p>
         <div className="form-row">
           <PasswordField value={pw} onChange={setPw} shown={shown} setShown={setShown} placeholder="password" autoFocus />

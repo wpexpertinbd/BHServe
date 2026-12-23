@@ -13,6 +13,8 @@ import { Modal } from "./ui";
 import Setup, { needsSetup, skipSetup } from "./pages/Setup";
 import { useUpdater, UpdateConfirm } from "./updater";
 import { Icon } from "./icons";
+import type { Site } from "./types";
+import { SYSTEM_SITES, siteUrl } from "./pages/sites/common";
 
 const PAGES = [
   { key: "dashboard", title: "Dashboard", icon: "dashboard" },
@@ -38,13 +40,13 @@ export default function App() {
   // Menu-bar links: the tools that are set up + up to 10 running sites (Rust rebuilds only on change).
   useEffect(() => {
     if (!s.snap) return;
-    const url = (x: { secure?: boolean; domain: string }) => `${x.secure ? "https" : "http"}://${x.domain}`;
+    const url = (x: Site) => siteUrl(s.snap!.config, x);
     const tools = [["phpmyadmin", "phpMyAdmin"], ["adminer", "Adminer"], ["mailpit", "Mailpit"]]
       .map(([k, title]) => ({ site: s.snap!.sites.find((x) => x.name === k), title }))
       .filter((t) => t.site)
       .map((t) => ({ title: t.title, url: url(t.site!), kind: "tool" }));
     const sites = s.snap.sites
-      .filter((x) => !["phpmyadmin", "adminer", "mailpit"].includes(x.name))
+      .filter((x) => !SYSTEM_SITES.includes(x.name))
       .filter((x) => (x.node ? !!x.feRunning : x.python ? !!x.pyRunning : x.enabled !== false))
       .slice(0, 10)
       .map((x) => ({ title: x.domain, url: url(x), kind: "site" }));
@@ -93,15 +95,16 @@ export default function App() {
           {s.note && <span className="busy-note"><span className="spinner" /> {s.note}</span>}
           <button className="btn icon" title="Refresh" aria-label="Refresh" onClick={() => s.reload()}><Icon name="restart" /></button>
         </header>
-        {s.error && (
-          <div className="banner error">
-            <span>{s.error}</span>
-            <button className="btn small" onClick={() => s.setError(null)}>Dismiss</button>
+        {s.errors.map((e) => (
+          <div className={`banner ${e.warn ? "warn" : "error"}`} role="alert" key={e.key}>
+            <span>{e.text}</span>
+            <button className="btn small" onClick={() => s.setError(null, e.key)}>Dismiss</button>
           </div>
-        )}
+        ))}
+        {s.refreshError && <div className="banner error" role="alert"><span>Couldn't refresh: {s.refreshError}</span></div>}
         <div className="page">
           {!s.snap ? (
-            <div className="empty">{s.error ? "Couldn't read BHServe's state." : "Loading…"}</div>
+            <div className="empty">{s.refreshError ? "Couldn't read BHServe's state." : "Loading…"}</div>
           ) : setup ? (
             <Setup onDone={() => { setSetup(false); setPage("dashboard"); }} />
           ) : page === "dashboard" ? (

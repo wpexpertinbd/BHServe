@@ -28,6 +28,7 @@
 .badge.alias { background: color-mix(in srgb, var(--amber) var(--tint), transparent); color: var(--amber); }
 .badge.kind-nginx { background: color-mix(in srgb, var(--green) var(--tint), transparent); color: var(--green); }
 .badge.kind-apache { background: color-mix(in srgb, var(--orange) var(--tint), transparent); color: var(--orange); }
+.badge.kind-ols { background: color-mix(in srgb, var(--sky) var(--tint), transparent); color: var(--sky); }
 .badge.kind-node { background: color-mix(in srgb, var(--violet) var(--tint), transparent); color: var(--violet); }
 .badge.kind-python { background: color-mix(in srgb, var(--sky) var(--tint), transparent); color: var(--sky); }
 
@@ -91,9 +92,11 @@
 .sx-port { width: 90px; flex: none; }
 .sx-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px 10px; margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; background: var(--hover); }
 .sx-box legend { color: var(--muted); font-weight: 600; padding: 0 4px; }
-.sx-check { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+.sx-check { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
 .sx-check input { width: 16px; height: 16px; flex: none; }
-.sx-err { color: var(--red); }
+.sx-err { color: var(--red); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sx-plan ul { margin: 2px 0 8px; padding-left: 20px; }
+.sx-plan li { overflow-wrap: anywhere; user-select: text; }
 .sx-warn { color: #d97a00; }
 .sx-ok { color: var(--green); }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

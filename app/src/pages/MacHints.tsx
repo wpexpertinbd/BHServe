@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import type { RunResult } from "../types";
 import { Icon } from "../icons";
 import "./dashboard.css";
 
@@ -34,19 +33,7 @@ export function LoginBlockedCard() {
 /** Installs from before 2.0.3: nginx still runs as root through the old password rule. */
 export function RootNginxCard() {
   const s = useStore();
-  const [working, setWorking] = useState(false);
   if (s.info?.os !== "macos" || !s.snap?.rootNginx) return null;
-  const change = async () => {
-    setWorking(true);
-    try {
-      const r = await invoke<RunResult>("engine_run", { args: ["helper", "install"], admin: true });
-      if (!r.ok) s.setError(r.stderr.trim() || r.stdout.trim() || "the change failed");
-    } catch (e) {
-      s.setError(String(e));
-    }
-    await s.reload();
-    setWorking(false);
-  };
   return (
     <div className="card dash-hint">
       <span className="tile amber"><Icon name="bolt" size={18} /></span>
@@ -54,9 +41,7 @@ export function RootNginxCard() {
         <div>Run nginx as you, not as root</div>
         <div className="muted small">Safer, and your sites work the same. It asks for your password one last time and restarts nginx.</div>
       </div>
-      <button className="btn primary" disabled={s.busy || working} onClick={() => void change()}>
-        {working ? <><span className="spinner" /> Changing…</> : "Change now"}
-      </button>
+      <button className="btn primary" disabled={s.busy} onClick={() => void s.runAdmin(["helper", "install"], "changing how nginx runs…")}>Change now</button>
     </div>
   );
 }

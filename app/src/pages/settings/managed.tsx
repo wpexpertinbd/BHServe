@@ -6,28 +6,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "../../store";
 import type { Site } from "../../types";
+import { useFormRun } from "../../useFormRun";
+import { useSiteActions } from "../sites/actions";
+import { openInEditor, pickFolder } from "../sites/bridge";
+import {
+  DEFAULT_API_PATHS, cleanName, dirError, hasBackend, isAbsPath, nameError, nodeRunning, oneLine, pathExample, siteUrl, validApiPaths, validPort,
+} from "../sites/common";
 import { Confirm, Dot, Modal, MenuPanel } from "../../ui";
 import "../settings.css";
 import { Icon } from "../../icons";
-
-export const SYSTEM_SITES = ["phpmyadmin", "adminer", "mailpit"];
-export const DEFAULT_API_PATHS = "api|storage|sanctum|admin|livewire|vendor|build|up";
-
-// ── input checks (same rules the engine enforces; we check first so nothing unchecked is passed) ──
-/** AddPythonAppSheet/AddNodeAppSheet `cleanName`: trim, lowercase, spaces → "-". */
-export const cleanName = (n: string) => n.trim().toLowerCase().replace(/ /g, "-");
-/** Engine: `^[a-z0-9][a-z0-9-]*$` (pysite_add / nodesite_add). */
-export const validName = (n: string) => /^[a-z0-9][a-z0-9-]*$/.test(n);
-/** A TCP port 1–65535 (the engine only checks "non-empty"; it lands in an nginx proxy_pass). */
-export const validPort = (p: string) => /^[0-9]{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65535;
-/** `--api-paths` is pasted into an nginx `location ~ ^/(…)` regex: only plain segments joined by `|`. */
-export const validApiPaths = (s: string) => /^[A-Za-z0-9_.-]+(\|[A-Za-z0-9_.-]+)*$/.test(s);
-/** Folder / command text: one line, no control characters. */
-export const oneLine = (s: string) => !/[\u0000-\u001f\u007f]/.test(s);
-
-export const siteUrl = (s: Site) => `${s.secure ? "https" : "http"}://${s.domain}`;
-export const hasBackend = (s: Site) => !!(s.beDir ?? "").trim();
-export const nodeRunning = (s: Site) => !!s.node && !!s.feRunning && (!hasBackend(s) || !!s.beRunning);
 
 /** Close a popup menu on any click outside it (no hover-only dismissal). */
 export function useOutside(open: boolean, close: () => void) {
@@ -105,6 +92,7 @@ export function ManagedApps({ title, apps, emptyText, addLabel, onAdd }: {
 
 function AppRow({ site }: { site: Site }) {
   const s = useStore();
+  const act = useSiteActions();
   const [menu, setMenu] = useState(false);
   const [askRemove, setAskRemove] = useState(false);
   const [logs, setLogs] = useState(false);
@@ -132,7 +120,7 @@ function AppRow({ site }: { site: Site }) {
       <span className={`pg-badge ${node ? "node" : "py"}`}>{node ? "node" : "python"}</span>
       <span className="pg-badge mono">{ports}</span>
       <div className="pg-actions">
-        <button className="btn small" onClick={() => openUrl(siteUrl(site))}>Open</button>
+        <button className="btn small" onClick={() => openUrl(siteUrl(s.snap?.config, site)).catch((e) => s.setError(String(e)))}>Open</button>
         {running ? (
           <button className="btn small" disabled={s.busy}
             onClick={() => s.runUser([verb, "stop", site.name], `stopping ${site.name}…`)}>Stop</button>
@@ -174,10 +162,7 @@ function AppRow({ site }: { site: Site }) {
           body="Project files are kept on disk."
           action={`Remove ${site.name}`}
           onNo={() => setAskRemove(false)}
-          onYes={async () => {
-            await s.runUser([verb, "rm", site.name], `removing ${site.name}…`);
-            await s.control("restart", "nginx");
-          }}
+          onYes={() => void (node ? act.removeNodeSite(site.name) : act.removePySite(site.name))}
         />
       )}
       {logs && <LogsModal site={site} onClose={() => setLogs(false)} />}
@@ -231,19 +216,18 @@ export function AppFields({ title, dir, cmd, port, cmdHint, startDir, onDir, onC
   startDir?: string;
   onDir(v: string): void; onCmd(v: string): void; onPort(v: string): void;
 }) {
+  const os = useStore().info?.os;
   const [pickErr, setPickErr] = useState<string | null>(null);
   return (
     <fieldset className="pg-fields">
       <legend>{title}</legend>
       <div className="pg-inline">
-        <input className="pg-input mono pg-grow" placeholder="/path/to/app" value={dir} spellCheck={false}
+        <input className="pg-input mono pg-grow" placeholder={pathExample(os)} value={dir} spellCheck={false}
           onChange={(e) => onDir(e.target.value)} />
         <button type="button" className="btn" onClick={async () => {
           setPickErr(null);
-          try {
-            const p = await invoke<string | null>("pick_folder", dir.trim().startsWith("/") || /^[A-Za-z]:[\\/]/.test(dir.trim()) ? { start: dir.trim() } : startDir ? { start: startDir } : {});
-            if (p) onDir(p);
-          } catch (e) { setPickErr(String(e)); }
+          const p = await pickFolder(isAbsPath(dir, os) ? dir : startDir, setPickErr);
+          if (p) onDir(p);
         }}>Choose…</button>
       </div>
       {pickErr && <div className="pg-warn small">{pickErr}</div>}
@@ -257,9 +241,19 @@ export function AppFields({ title, dir, cmd, port, cmdHint, startDir, onDir, onC
   );
 }
 
+/** What a form's own work is doing, or why it failed. */
+export function FormState({ form }: { form: ReturnType<typeof useFormRun> }) {
+  const { note } = useStore();
+  if (form.problem) return <div className="pg-warn small pg-lines" role="alert">{form.problem}</div>;
+  return form.running ? <p className="busy-note pg-working" role="status"><span className="spinner" /> <span>{note ?? "Working…"} You can close this window, the work goes on.</span></p> : null;
+}
+
 /** AddNodeAppSheet (edit == undefined) and EditNodeSheet (edit = the site). */
 export function NodeAppModal({ edit, onClose }: { edit?: Site; onClose(): void }) {
   const s = useStore();
+  const act = useSiteActions();
+  const form = useFormRun(onClose);
+  const os = s.info?.os;
   const tld = s.snap?.config.tld ?? "test";
   const [name, setName] = useState(edit?.name ?? "");
   const [feDir, setFeDir] = useState(edit?.feDir ?? "");
@@ -273,23 +267,19 @@ export function NodeAppModal({ edit, onClose }: { edit?: Site; onClose(): void }
   const n = edit ? edit.name : cleanName(name);
   const withBe = beDir.trim() !== "";
   const problems: string[] = [];
-  if (!edit && n && !validName(n)) problems.push("Name: lowercase letters, digits and hyphens only.");
+  const badName = edit ? null : nameError(n, true);
+  if (badName) problems.push(badName);
+  for (const e of new Set([dirError(feDir, os), dirError(beDir, os)])) if (e) problems.push(e);
   if (fePort && !validPort(fePort)) problems.push("Frontend port must be a number 1–65535.");
   if (withBe && bePort && !validPort(bePort)) problems.push("Backend port must be a number 1–65535.");
   if (withBe && apiPaths.trim() && !validApiPaths(apiPaths.trim())) problems.push("API paths: words separated by | (e.g. api|storage).");
-  if (![feDir, feCmd, beDir, beCmd].every(oneLine)) problems.push("Folders and commands must be a single line.");
-  const ready = !!n && validName(n) && feDir.trim() !== "" && validPort(fePort)
+  if (![feCmd, beCmd].every(oneLine)) problems.push("Commands must be a single line.");
+  const ready = !!n && feDir.trim() !== "" && validPort(fePort)
     && (!withBe || validPort(bePort)) && problems.length === 0;
 
-  const submit = async () => {
-    if (!ready) return;
-    onClose();
-    const args = ["nodesite", "add", n, "--fe-dir", feDir.trim(), "--fe-cmd", feCmd, "--fe-port", fePort];
-    if (withBe) args.push("--be-dir", beDir.trim(), "--be-cmd", beCmd, "--be-port", bePort);
-    if (withBe && apiPaths.trim()) args.push("--api-paths", apiPaths.trim());
-    if (await s.runUser(args, `adding Node site ${n}…`)) {
-      await s.runUser(["nodesite", "start", n], `starting ${n}…`);
-    }
+  const submit = () => {
+    if (ready) void form.run(async () => (!!edit || (await act.ensureSiteServices("node", "", "")))
+      && act.addNodeSite({ name: n, feDir, feCmd, fePort, beDir, beCmd, bePort, apiPaths }));
   };
 
   return (
@@ -316,23 +306,14 @@ export function NodeAppModal({ edit, onClose }: { edit?: Site; onClose(): void }
           </label>
         )}
         {problems.map((p) => <div key={p} className="pg-warn small">{p}</div>)}
+        <FormState form={form} />
       </div>
       <div className="modal-actions">
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={!ready || s.busy} onClick={submit}>{edit ? "Save & Restart" : "Create"}</button>
+        <button className="btn" onClick={onClose}>{form.running ? "Close" : "Cancel"}</button>
+        <button className="btn primary" disabled={!ready || s.busy || form.running} onClick={submit}>{edit ? "Save & Restart" : "Create"}</button>
       </div>
     </Modal>
   );
-}
-
-/** AppState.openInEditor: VS Code / Cursor / Sublime / PhpStorm, else fall back to opening the folder. */
-export async function openInEditor(path: string, onError: (e: string) => void) {
-  try {
-    const label = await invoke<string | null>("open_in_editor", { path });
-    if (label === null) await invoke("open_folder", { path });
-  } catch (e) {
-    onError(String(e));
-  }
 }
 
 /** EnvEditorSheet: edit a Node app's frontend/backend `.env`; saving restarts the site. */

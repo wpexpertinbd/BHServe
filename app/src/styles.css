@@ -158,6 +158,8 @@ button { font: inherit; color: inherit; }
 .banner { display: flex; align-items: center; gap: 10px; margin: 14px 24px 0; padding: 10px 14px; border-radius: 10px; }
 .banner span { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
 .banner.error { background: color-mix(in srgb, var(--red) var(--tint), transparent); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 22%, transparent); }
+.banner.warn { background: color-mix(in srgb, var(--amber) var(--tint), transparent); border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent); }
+.banner span { max-height: 30vh; overflow-y: auto; }
 .busy-note { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .spinner { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-top-color: var(--brand); border-radius: 50%; animation: spin 0.8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -181,6 +183,10 @@ button { font: inherit; color: inherit; }
   .topbar { padding: 10px 14px; }
   .page { padding: 14px; }
   .banner { margin: 12px 14px 0; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .btn, .btn.small, .btn.icon, .menu button, .linkish { min-height: 36px; }
+  .btn.icon { min-width: 36px; }
 }
 .ini-path { margin: -6px 0 8px; overflow-wrap: anywhere; }
 .ini-editor { width: 100%; min-height: 50vh; resize: vertical; font-size: 12px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); color: var(--text); }

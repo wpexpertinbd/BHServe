@@ -2,12 +2,20 @@
 // anything, so every destructive action goes through <Confirm>, never confirm().
 import { useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
 
+/** Escape closes only the dialog on top: a result shown over a form must not take the form with it. */
+const openModals: object[] = [];
+
 export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose(): void }) {
+  const me = useRef({}).current;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    openModals.push(me);
+    return () => { openModals.splice(openModals.indexOf(me), 1); };
+  }, [me]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && openModals.at(-1) === me && onClose();
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  }, [onClose, me]);
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>

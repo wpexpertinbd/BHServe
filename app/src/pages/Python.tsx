@@ -2,7 +2,10 @@
 import { useState } from "react";
 import { useStore } from "../store";
 import { Modal } from "../ui";
-import { AppFields, ManagedApps, SYSTEM_SITES, cleanName, oneLine, validName, validPort } from "./settings/managed";
+import { AppFields, FormState, ManagedApps } from "./settings/managed";
+import { SYSTEM_SITES, cleanName, dirError, nameError, oneLine, validPort } from "./sites/common";
+import { useSiteActions } from "./sites/actions";
+import { useFormRun } from "../useFormRun";
 import "./settings.css";
 import { Icon } from "../icons";
 
@@ -59,6 +62,8 @@ export default function Python() {
 /** AddPythonAppSheet. */
 function AddPythonApp({ pyInstalled, onClose }: { pyInstalled: boolean; onClose(): void }) {
   const s = useStore();
+  const act = useSiteActions();
+  const form = useFormRun(onClose);
   const tld = s.snap?.config.tld ?? "test";
   const [name, setName] = useState("");
   const [dir, setDir] = useState("");
@@ -68,22 +73,13 @@ function AddPythonApp({ pyInstalled, onClose }: { pyInstalled: boolean; onClose(
 
   const n = cleanName(name);
   const problems: string[] = [];
-  if (n && !validName(n)) problems.push("Name: lowercase letters, digits and hyphens only.");
+  for (const e of [nameError(n, true), dirError(dir, s.info?.os)]) if (e) problems.push(e);
   if (port && !validPort(port)) problems.push("Port must be a number 1–65535.");
-  if (!oneLine(dir) || !oneLine(cmd)) problems.push("Folder and run command must be a single line.");
-  const ready = !!n && validName(n) && dir.trim() !== "" && validPort(port) && problems.length === 0;
+  if (!oneLine(cmd)) problems.push("The run command must be a single line.");
+  const ready = !!n && dir.trim() !== "" && validPort(port) && problems.length === 0;
 
-  const create = async () => {
-    if (!ready) return;
-    onClose();
-    if (!pyInstalled && !(await s.runCapturing(["install", "python"], "installing python…", "Install python"))) return;
-    // AppState.addPySite: empty command → "python app.py"; python 3.13; then start.
-    const runCmd = cmd.trim() === "" ? "python app.py" : cmd;
-    const ok = await s.runUser(
-      ["pysite", "add", n, "--dir", dir.trim(), "--port", port, "--cmd", runCmd, "--venv", venv ? "yes" : "no", "--python", "3.13"],
-      `adding Python app ${n}…`,
-    );
-    if (ok) await s.runUser(["pysite", "start", n], `starting ${n}…`);
+  const create = () => {
+    if (ready) void form.run(async () => (await act.ensureSiteServices("python", "", "")) && act.addPySite(n, dir, port, cmd, venv));
   };
 
   return (
@@ -103,10 +99,11 @@ function AddPythonApp({ pyInstalled, onClose }: { pyInstalled: boolean; onClose(
         </label>
         {!pyInstalled && <div className="muted small">ⓘ Python isn’t installed yet — it’ll be installed when you create this app.</div>}
         {problems.map((p) => <div key={p} className="pg-warn small">{p}</div>)}
+        <FormState form={form} />
       </div>
       <div className="modal-actions">
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={!ready || s.busy} onClick={create}>Create</button>
+        <button className="btn" onClick={onClose}>{form.running ? "Close" : "Cancel"}</button>
+        <button className="btn primary" disabled={!ready || s.busy || form.running} onClick={create}>Create</button>
       </div>
     </Modal>
   );

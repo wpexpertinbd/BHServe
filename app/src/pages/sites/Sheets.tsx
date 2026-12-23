@@ -4,15 +4,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "../../store";
-import type { Site } from "../../types";
+import type { Site, SitePlan } from "../../types";
 import { Modal, MenuPanel } from "../../ui";
+import { failText } from "../../notices";
+import { useFormRun } from "../../useFormRun";
+import { FormState } from "../settings/managed";
 import { useSiteActions } from "./actions";
 import { envRead, envWrite, pickFolder } from "./bridge";
 import "../sites.css";
 import { Icon } from "../../icons";
 import {
-  DEFAULT_API_PATHS, cleanName, hasBackend, missingForSite, nameError, nginxRunning, phpChoices,
-  rootError, tunnelUrl, validPort, validSubdomain, type Requirement,
+  DEFAULT_API_PATHS, cleanName, defaultPhp, defaultServer, dirError, engineLabel, hasBackend, hostUrl, isAbsPath,
+  missingForSite, nameError, nginxRunning, parsePlan, pathExample, phpChoices, rootError, serverChoices,
+  tunnelUrl, validApiPaths, validPort, validSubdomain, type Requirement,
 } from "./common";
 
 /** Click-to-open menu (never hover-only); closes on outside click, Escape or picking an item. */
@@ -46,22 +50,22 @@ export function Menu({ label, children, disabled }: { label: ReactNode; children
 const Field = ({ label, children }: { label: string; children: ReactNode }) => (
   <label className="sx-field"><span className="muted small">{label}</span>{children}</label>
 );
-const Err = ({ text }: { text: string | null }) => (text ? <div className="sx-err small">{text}</div> : null);
+const Err = ({ text }: { text: string | null }) => (text ? <div className="sx-err small" role="alert">{text}</div> : null);
 
 /** Path text field + "Choose…" (native folder picker, bhChooseFolder). Starts at the typed path when it
  *  is one, else at `start`. */
 function PathInput({ value, onChange, placeholder, start, autoFocus }: {
-  value: string; onChange(v: string): void; placeholder: string; start?: string; autoFocus?: boolean;
+  value: string; onChange(v: string): void; placeholder?: string; start?: string; autoFocus?: boolean;
 }) {
   const s = useStore();
   const choose = async () => {
-    const from = value.trim().startsWith("/") ? value.trim() : start;
+    const from = isAbsPath(value, s.info?.os) ? value.trim() : start;
     const p = await pickFolder(from, s.setError);
     if (p) onChange(p);
   };
   return (
     <div className="sx-name">
-      <input className="sx-input mono" placeholder={placeholder} value={value} autoFocus={autoFocus} onChange={(e) => onChange(e.target.value)} />
+      <input className="sx-input mono" placeholder={placeholder ?? pathExample(s.info?.os)} value={value} autoFocus={autoFocus} onChange={(e) => onChange(e.target.value)} />
       <button type="button" className="btn" onClick={() => void choose()}>Choose…</button>
     </div>
   );
@@ -72,23 +76,30 @@ export function NodeAppFields({ title, dir, cmd, port, setDir, setCmd, setPort }
   title: string; dir: string; cmd: string; port: string;
   setDir(v: string): void; setCmd(v: string): void; setPort(v: string): void;
 }) {
+  const os = useStore().info?.os;
   return (
     <fieldset className="sx-box">
       <legend className="small">{title}</legend>
-      <PathInput placeholder="/path/to/app" value={dir} onChange={setDir} />
+      <PathInput value={dir} onChange={setDir} />
       <div className="sx-pair">
         <input className="sx-input mono" placeholder="run command (e.g. npm run dev)" value={cmd} onChange={(e) => setCmd(e.target.value)} />
         <input className="sx-input mono sx-port" placeholder="port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} />
       </div>
-      {dir.trim() !== "" && !dir.trim().startsWith("/") && <Err text="Use an absolute folder path (starting with /)." />}
+      <Err text={dirError(dir, os)} />
       {port.trim() !== "" && !validPort(port) && <Err text="Port must be a number from 1 to 65535." />}
     </fieldset>
   );
 }
 
-const absDir = (d: string) => d.trim().startsWith("/");
-const nodeFieldsOk = (feDir: string, fePort: string, beDir: string, bePort: string) =>
-  absDir(feDir) && validPort(fePort) && (beDir.trim() === "" || (absDir(beDir) && validPort(bePort)));
+const dirOk = (d: string, os?: string) => d.trim() !== "" && !dirError(d, os);
+const nodeFieldsOk = (i: { feDir: string; fePort: string; beDir: string; bePort: string; apiPaths: string }, os?: string) =>
+  dirOk(i.feDir, os) && validPort(i.fePort)
+  && (i.beDir.trim() === "" || (dirOk(i.beDir, os) && validPort(i.bePort) && !apiError(i.apiPaths)));
+const apiError = (v: string) => (v.trim() && !validApiPaths(v.trim()) ? "API paths: words separated by | (e.g. api|storage)." : null);
+
+const SERVER_TEXT: Record<string, string> = {
+  nginx: "nginx (serves PHP)", apache: "Apache (+ nginx, for .htaccess)", ols: "OpenLiteSpeed (+ nginx, for .htaccess and LSCache)",
+};
 
 // ───────────────────────── Add Site ─────────────────────────
 export function AddSiteSheet({ onClose }: { onClose(): void }) {
@@ -97,12 +108,13 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
   const snap = s.snap;
   const tld = snap?.config.tld ?? "test";
   const choices = phpChoices(snap);
-  const defPhp = snap?.config.default_php?.startsWith("php") ? snap.config.default_php : choices[0] ?? "php@8.5";
+  const os = s.info?.os;
+  const form = useFormRun(onClose);
 
   const [name, setName] = useState("");
   const [type, setType] = useState("php");
-  const [php, setPhp] = useState(defPhp);
-  const [server, setServer] = useState("nginx");
+  const [php, setPhp] = useState(() => defaultPhp(snap));
+  const [server, setServer] = useState(() => defaultServer(snap));
   const [rootMode, setRootMode] = useState<"default" | "custom">("default");
   const [customRoot, setCustomRoot] = useState("");
   const [https, setHttps] = useState(true);
@@ -116,27 +128,23 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
   const isNode = type === "node", isPython = type === "python", isApp = isNode || isPython;
   const clean = cleanName(name);
   const nErr = nameError(clean, isApp);
-  const rErr = rootMode === "custom" ? rootError(customRoot) : null;
-  const defaultRoot = `${snap?.config.sites_root ?? "~/BHServe/www"}/${clean || "<name>"}`;
+  const rErr = rootMode === "custom" ? rootError(customRoot, os) : null;
+  const defaultRoot = `${snap?.config.sites_root ?? "~/BHServe/www"}${os === "windows" ? "\\" : "/"}${clean || "<name>"}`;
 
   const ready =
     clean !== "" && !nErr &&
-    (isNode ? nodeFieldsOk(feDir, fePort, beDir, bePort)
-      : isPython ? absDir(pyDir) && validPort(pyPort)
-        : php !== "" && (rootMode === "default" || (customRoot.trim().startsWith("/") && !rErr)));
+    (isNode ? nodeFieldsOk({ feDir, fePort, beDir, bePort, apiPaths }, os)
+      : isPython ? dirOk(pyDir, os) && validPort(pyPort)
+        : php !== "" && (rootMode === "default" || (customRoot.trim() !== "" && !rErr)));
 
   const perform = (ensureFirst: boolean) => {
-    const n = clean, p = php, sv = server, t = type, h = https;
-    const r = rootMode === "custom" ? customRoot.trim() : null;
-    const node = { name: n, feDir: feDir.trim(), feCmd, fePort, beDir: beDir.trim(), beCmd, bePort, apiPaths };
-    const py = { dir: pyDir.trim(), port: pyPort, cmd: pyCmd, venv: pyVenv };
-    onClose(); // the sheet closes at once, like the Swift dismiss(); progress shows in the top bar
-    void (async () => {
-      if (ensureFirst) await act.ensureSiteServices(t, p, sv);
-      if (t === "node") await act.addNodeSite(node);
-      else if (t === "python") await act.addPySite(n, py.dir, py.port, py.cmd, py.venv);
-      else await act.addSite(n, p, sv, t, r, h);
-    })();
+    setMissing(null);
+    void form.run(async () => {
+      if (ensureFirst && !(await act.ensureSiteServices(type, php, server))) return false;
+      if (isNode) return act.addNodeSite({ name: clean, feDir, feCmd, fePort, beDir, beCmd, bePort, apiPaths });
+      if (isPython) return act.addPySite(clean, pyDir, pyPort, pyCmd, pyVenv);
+      return act.addSite({ name: clean, php, server, type, root: rootMode === "custom" ? customRoot.trim() : null, https });
+    });
   };
 
   const add = () => {
@@ -189,14 +197,15 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
             {beDir.trim() !== "" && (
               <Field label="API paths → backend">
                 <input className="sx-input mono" placeholder="api|storage|…" value={apiPaths} onChange={(e) => setApiPaths(e.target.value)} />
+                <Err text={apiError(apiPaths)} />
               </Field>
             )}
           </>
         ) : isPython ? (
           <>
             <p className="muted small">A managed Python web app (Flask / Django / FastAPI / Gunicorn / Uvicorn). BHServe supervises the process on a port and reverse-proxies it at the domain. Your run command can use $PORT.</p>
-            <PathInput placeholder="/path/to/app" value={pyDir} onChange={setPyDir} start={snap?.config.sites_root} />
-            {pyDir.trim() !== "" && !absDir(pyDir) && <Err text="Use an absolute folder path (starting with /)." />}
+            <PathInput value={pyDir} onChange={setPyDir} start={snap?.config.sites_root} />
+            <Err text={dirError(pyDir, os)} />
             <Field label="Run command">
               <input className="sx-input mono" placeholder="uvicorn main:app --port $PORT" value={pyCmd} onChange={(e) => setPyCmd(e.target.value)} />
             </Field>
@@ -223,12 +232,11 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
             </Field>
             <Field label="Web server">
               <select className="sx-input" value={server} onChange={(e) => setServer(e.target.value)}
-                title="nginx serves PHP on its own — all you need for PHP/WordPress. Apache is only for sites needing native .htaccess; it runs behind nginx, so choosing it uses nginx too.">
-                <option value="nginx">nginx (serves PHP)</option>
-                <option value="apache">Apache (+ nginx, for .htaccess)</option>
+                title="nginx serves PHP on its own — all you need for PHP/WordPress. The others are only for sites needing native .htaccess; they run behind nginx, so choosing one uses nginx too.">
+                {serverChoices(snap).map((x) => <option key={x} value={x}>{SERVER_TEXT[x]}</option>)}
               </select>
             </Field>
-            {server === "apache" && <p className="muted small">Apache runs behind nginx for native .htaccess support — BHServe will use both.</p>}
+            {server !== "nginx" && <p className="muted small">{server === "ols" ? "OpenLiteSpeed" : "Apache"} runs behind nginx for native .htaccess support — BHServe will use both.</p>}
             <Field label="Site root">
               <select className="sx-input" value={rootMode} onChange={(e) => setRootMode(e.target.value as "default" | "custom")}>
                 <option value="default">Default folder</option>
@@ -239,7 +247,7 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
               <div className="muted small mono ellipsis" title={defaultRoot}>{defaultRoot}</div>
             ) : (
               <>
-                <PathInput placeholder="/path/to/site" value={customRoot} onChange={setCustomRoot} start={snap?.config.sites_root} />
+                <PathInput value={customRoot} onChange={setCustomRoot} start={snap?.config.sites_root} />
                 <Err text={rErr} />
               </>
             )}
@@ -248,11 +256,12 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
         )}
 
         {clean !== "" && !nErr && (
-          <div className="muted small ellipsis">ⓘ Will be served at {isApp || https ? "https" : "http"}://{clean}.{tld}</div>
+          <div className="muted small ellipsis">ⓘ Will be served at {hostUrl(snap?.config, isApp ? os !== "windows" : https, `${clean}.${tld}`)}</div>
         )}
+        <FormState form={form} />
         <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn primary" disabled={!ready || s.busy}>Add</button>
+          <button type="button" className="btn" onClick={onClose}>{form.running ? "Close" : "Cancel"}</button>
+          <button type="submit" className="btn primary" disabled={!ready || s.busy || form.running}>Add</button>
         </div>
       </form>
     </Modal>
@@ -261,22 +270,65 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
 
 // ───────────────────────── Remove (PHP site, with purge) ─────────────────────────
 export function RemoveSiteSheet({ site, onClose }: { site: Site; onClose(): void }) {
+  const { query } = useStore();
   const act = useSiteActions();
   const [purge, setPurge] = useState(false);
+  const [plan, setPlan] = useState<SitePlan | null>(null);
+  const [planErr, setPlanErr] = useState<string | null>(null);
+
+  // What a purge deletes is the engine's answer, never a guess of this page.
+  useEffect(() => {
+    let live = true;
+    query(["site", "plan", site.name, "--json"])
+      .then((r) => {
+        if (!r.ok) throw new Error(failText(r, "no answer"));
+        const p = parsePlan(r.stdout, site.name);
+        if (live) setPlan(p);
+      })
+      .catch((e) => { if (live) setPlanErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [query, site.name]);
+
+  const nothing = !!plan && !plan.files.delete && !plan.database.delete;
   return (
     <Modal title="Remove site" onClose={onClose}>
       <p className="muted">Remove ‘{site.name}’? By default this removes only the site mapping and keeps your files and database.</p>
-      <label className="sx-check"><input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} /> Also delete the site files and drop its database</label>
-      {purge && (
-        <p className="sx-warn small">⚠ This permanently deletes {site.root || "the site folder"} and the ‘{site.name}’ database. This cannot be undone.</p>
-      )}
+      <label className="sx-check">
+        <input type="checkbox" checked={purge} disabled={!plan || nothing} onChange={(e) => setPurge(e.target.checked)} />
+        Also delete the site files and drop its database
+      </label>
+      {planErr ? (
+        <Err text={`Files and database can't be deleted from here: ${planErr}`} />
+      ) : !plan ? (
+        <p className="busy-note" role="status"><span className="spinner" /> Checking what belongs to this site…</p>
+      ) : (purge || nothing) && <PurgeList plan={plan} />}
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn danger" onClick={() => { onClose(); void act.removeSite(site.name, purge); }}>
-          {purge ? "Delete everything" : "Remove"}
+        <button className="btn danger" onClick={() => { onClose(); void act.removeSite(site.name, purge ? plan : null); }}>
+          {purge ? "Remove and delete" : "Remove"}
         </button>
       </div>
     </Modal>
+  );
+}
+
+function PurgeList({ plan: { files, database: db } }: { plan: SitePlan }) {
+  const goes: ReactNode[] = [], stays: ReactNode[] = [];
+  (files.delete ? goes : stays).push(
+    <li key="files">
+      {files.delete ? (files.kind === "project" ? "The whole project folder" : "The site folder") : "The files"}
+      {files.path && <> <span className="mono">{files.path}</span></>}{!files.delete && files.reason && `: ${files.reason}`}
+    </li>);
+  (db.delete ? goes : stays).push(
+    <li key="db">
+      {db.name ? <>{engineLabel(db.engine)} database <span className="mono">{db.name}</span></> : "The database"}
+      {db.delete ? db.user && " and its user" : db.reason && `: ${db.reason}`}
+    </li>);
+  return (
+    <div className="sx-plan small">
+      {goes.length > 0 && <><div className="sx-warn">⚠ This is deleted for good and cannot be undone:</div><ul>{goes}</ul></>}
+      {stays.length > 0 && <><div className="muted">This stays:</div><ul>{stays}</ul></>}
+    </div>
   );
 }
 
@@ -353,19 +405,20 @@ export function SubdomainsSheet({ site, onClose }: { site: Site; onClose(): void
   const s = useStore();
   const act = useSiteActions();
   const [value, setValue] = useState("");
-  const scheme = site.secure ? "https" : "http";
+  const url = (alias: string) => hostUrl(s.snap?.config, site.secure, alias);
   const v = value.trim().toLowerCase();
   const bad = v !== "" && !validSubdomain(v);
   const aliases = site.aliases ?? [];
   return (
     <Modal title="Subdomains" onClose={onClose}>
       <div className="muted small ellipsis">{site.domain}</div>
-      <form className="sx-name sx-gap" onSubmit={(e) => { e.preventDefault(); if (v && !bad && !s.busy) { setValue(""); void act.addSubdomain(site.name, v); } }}>
+      <form className="sx-name sx-gap" onSubmit={(e) => { e.preventDefault(); if (v && !bad && !s.busy) void act.addSubdomain(site.name, v).then((ok) => ok && setValue("")); }}>
         <input className="sx-input" placeholder={`api or api.${site.domain}`} value={value} onChange={(e) => setValue(e.target.value)}
           autoCapitalize="off" autoCorrect="off" spellCheck={false} />
         <button type="submit" className="btn primary" disabled={!v || bad || s.busy}>Add</button>
       </form>
       <Err text={bad ? "Use lowercase letters, digits, hyphens and dots." : null} />
+      {s.errors.filter((e) => e.key.startsWith("site subdomain ") && e.key.endsWith(` ${site.name}`)).map((e) => <Err key={e.key} text={e.text} />)}
       {aliases.length === 0 ? (
         <p className="muted">No subdomains yet.</p>
       ) : (
@@ -373,7 +426,7 @@ export function SubdomainsSheet({ site, onClose }: { site: Site; onClose(): void
           {aliases.map((alias) => (
             <div className="row" key={alias}>
               <div className="row-main">
-                <button className="linkish" onClick={() => openUrl(`${scheme}://${alias}`)}>{scheme}://{alias}</button>
+                <button className="linkish" onClick={() => openUrl(url(alias)).catch((e) => s.setError(String(e)))}>{url(alias)}</button>
               </div>
               <button className="btn small danger" disabled={s.busy} onClick={() => act.removeSubdomain(site.name, alias)}>⊖ Remove</button>
             </div>
@@ -480,15 +533,15 @@ export function EditNodeSheet({ site, onClose }: { site: Site; onClose(): void }
   const act = useSiteActions();
   const [feDir, setFeDir] = useState(site.feDir ?? ""); const [feCmd, setFeCmd] = useState(site.feCmd ?? "npm run dev"); const [fePort, setFePort] = useState(site.fePort ?? "");
   const [beDir, setBeDir] = useState(site.beDir ?? ""); const [beCmd, setBeCmd] = useState(site.beCmd ?? ""); const [bePort, setBePort] = useState(site.bePort ?? "");
-  const [apiPaths, setApiPaths] = useState(site.apiPaths ?? DEFAULT_API_PATHS);
-  const ok = nodeFieldsOk(feDir, fePort, beDir, bePort);
+  const [apiPaths, setApiPaths] = useState(site.apiPaths || DEFAULT_API_PATHS);
+  const form = useFormRun(onClose);
+  const ok = nodeFieldsOk({ feDir, fePort, beDir, bePort, apiPaths }, s.info?.os);
   return (
     <Modal title={`Edit Node site — ${site.name}`} onClose={onClose}>
       <form className="sx-form" onSubmit={(e) => {
         e.preventDefault();
         if (!ok || s.busy) return;
-        onClose();
-        void act.addNodeSite({ name: site.name, feDir: feDir.trim(), feCmd, fePort, beDir: beDir.trim(), beCmd, bePort, apiPaths });
+        void form.run(() => act.addNodeSite({ name: site.name, feDir, feCmd, fePort, beDir, beCmd, bePort, apiPaths }));
       }}>
         <div className="muted small ellipsis">{site.domain}</div>
         <NodeAppFields title="Frontend" dir={feDir} cmd={feCmd} port={fePort} setDir={setFeDir} setCmd={setFeCmd} setPort={setFePort} />
@@ -496,10 +549,12 @@ export function EditNodeSheet({ site, onClose }: { site: Site; onClose(): void }
         {beDir.trim() !== "" && (
           <Field label="API paths → backend">
             <input className="sx-input mono" placeholder="api|storage|…" value={apiPaths} onChange={(e) => setApiPaths(e.target.value)} />
+            <Err text={apiError(apiPaths)} />
           </Field>
         )}
+        <FormState form={form} />
         <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn" onClick={onClose}>{form.running ? "Close" : "Cancel"}</button>
           <button type="submit" className="btn primary" disabled={!ok || s.busy}>Save &amp; Restart</button>
         </div>
       </form>

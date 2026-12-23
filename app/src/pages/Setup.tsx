@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import type { RunResult, Snapshot } from "../types";
-import { realSites } from "./sites/common";
+import type { Snapshot } from "../types";
+import { phpKey, realSites, startsWithComputer } from "./sites/common";
 import { AddSiteSheet } from "./sites/Sheets";
 import { Icon, type IconName } from "../icons";
 import "./setup.css";
@@ -39,15 +39,15 @@ export default function Setup({ onDone }: { onDone(): void }) {
   const brew = s.snap?.brew !== false;
 
   const phps = (s.snap?.services ?? []).filter((x) => x.role === "php" && x.key.startsWith("php@")).map((x) => x.key);
-  const raw = s.snap?.config.default_php ?? "8.5";
-  const defPhp = raw.startsWith("php@") ? raw : `php@${raw}`;
+  const defPhp = phpKey(s.snap?.config.default_php ?? "8.5");
   const [php, setPhp] = useState(linux ? "auto" : defPhp);
   const [web, setWeb] = useState(s.snap?.config.default_web === "apache" ? "apache" : "nginx");
   // MariaDB and MySQL replace each other, so with one installed the other is not offered.
   const haveDb = ["mariadb", "mysql"].find((k) => has(s.snap, k));
   const [db, setDb] = useState(haveDb ?? "mariadb");
   const [tools, setTools] = useState({ phpmyadmin: true, adminer: false, mailpit: false });
-  const [boot, setBoot] = useState(true);
+  // On is the advice for a new install; on a later run the choice shows, and changes, what is set now.
+  const [boot, setBoot] = useState(() => needsSetup(s.snap) || startsWithComputer(s.snap, os));
 
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [running, setRunning] = useState(false);
@@ -72,8 +72,13 @@ export default function Setup({ onDone }: { onDone(): void }) {
   const chosen = (Object.keys(tools) as (keyof typeof tools)[]).filter((k) => tools[k] && (db !== "none" || k === "mailpit"));
   // Tools come after the start: phpMyAdmin needs the database and web server up.
   const plan = () => [
-    "web", "php", ...(db !== "none" ? ["db"] : []), "https", ...(os === "windows" ? [] : ["nopassword"]), "start", ...chosen, ...(boot ? ["boot"] : []),
+    "web", "php", ...(db !== "none" ? ["db"] : []), "https", ...(os === "windows" ? [] : ["nopassword"]), "start", ...chosen, ...(boot || startsWithComputer(s.latest(), os) ? ["boot"] : []),
   ];
+
+  const applyBoot = async () =>
+    (await s.runUser(["loginitem", boot ? "enable" : "disable"], "saving…"))
+    && (await s.runUser(["config", "set", "autostart", String(boot)], "saving…"))
+    && startsWithComputer(s.latest(), os) === boot;
 
   /** Linux: one engine run = one password; the engine reports each step in logs/setup.log. */
   const runLinux = async () => {
@@ -87,16 +92,10 @@ export default function Setup({ onDone }: { onDone(): void }) {
       for (const m of text.matchAll(/^@@step (\w+) (run|ok|fail)$/gm)) mark(m[1], m[2] as State);
     };
     const t = window.setInterval(() => void poll(), 1500);
-    try { return await s.runUser(args, "setting up BHServe…"); }
+    try { await s.runUser(args, "setting up BHServe…"); }
     finally { window.clearInterval(t); await poll(); }
-  };
-
-  const adminHelper = async () => {
-    try {
-      const r = await invoke<RunResult>("engine_run", { args: ["helper", "install"], admin: true });
-      if (!r.ok) s.setError(r.stderr.trim() || r.stdout.trim());
-      return r.ok;
-    } catch (e) { s.setError(String(e)); return false; }
+    // Turning it off is not one of the steps the engine reports.
+    if (!boot) mark("boot", !startsWithComputer(s.latest(), os) || (await applyBoot()) ? "ok" : "fail");
   };
 
   /** macOS + Windows: step by step (installs need no admin there; the start asks at most once).
@@ -117,15 +116,15 @@ export default function Setup({ onDone }: { onDone(): void }) {
       php: async () => (await install(php)) && (await s.runUser(["enable", php], "saving…")) && (await s.runUser(["config", "set", "default_php", php], "saving…")),
       db: async () => (await install(db)) && (await s.runUser(["enable", db], "saving…")),
       https: async () => (await install("mkcert")) && (!mac || (await install("dnsmasq"))),
-      nopassword: async () => !!s.snap?.helper || adminHelper(),
-      start: async () => { const snap = await s.reload(); await s.control("start", "all", snap);
+      nopassword: async () => !!s.latest()?.helper || s.runAdmin(["helper", "install"], "turning on password-less control…"),
+      start: async () => { await s.reload(); await s.control("start", "all");
         const now = await s.reload();
         return up(now, "nginx") && (web !== "apache" || up(now, "httpd") || up(now, "apache")) && up(now, php) && (db === "none" || up(now, db));
       },
       phpmyadmin: () => toolSite("phpmyadmin", ["pma", "install"]),
       adminer: () => toolSite("adminer", ["adminer", "install"]),
       mailpit: async () => (await install("mailpit")) && toolSite("mailpit", ["mailpit", "setup"]),
-      boot: async () => (await s.runUser(["loginitem", "enable"], "saving…")) && (await s.runUser(["config", "set", "autostart", "true"], "saving…")),
+      boot: applyBoot,
     };
     let ok = true;
     for (const k of plan()) {
@@ -135,14 +134,13 @@ export default function Setup({ onDone }: { onDone(): void }) {
       ok = ok && good;
       if (!good && (k === "web" || k === "php")) return false; // nothing works without these
     }
-    if (chosen.length) await s.control("restart", "nginx", await s.reload()); // load the tools' addresses
+    if (chosen.length) await s.control("restart", "nginx"); // load the tools' addresses
     return ok;
   };
 
   const go = async () => {
-    setSteps(plan().map((key) => ({ key, title: TITLES[key], state: "wait" })));
+    setSteps(plan().map((key) => ({ key, title: key === "boot" && !boot ? "Do not start with the computer" : TITLES[key], state: "wait" })));
     setRunning(true);
-    s.setError(null);
     try { await (linux ? runLinux() : runSteps()); } finally { setRunning(false); }
   };
 
@@ -235,8 +233,8 @@ export default function Setup({ onDone }: { onDone(): void }) {
                 <Check label="Mailpit" on={tools.mailpit} set={(v) => setTools({ ...tools, mailpit: v })} />
               </div>
             </Choice>
-            <Choice icon="bolt" tint="amber" title="Start with the computer" sub="Your sites are up after every restart">
-              <Check label="On" on={boot} set={setBoot} />
+            <Choice icon="bolt" tint="amber" title="Start with the computer" sub={boot ? "Your sites are up after every restart" : "You start your sites yourself after a restart"}>
+              <Check label={boot ? "On" : "Off"} on={boot} set={setBoot} />
             </Choice>
             <Choice icon="check" tint="green" title="Always included" sub={`HTTPS certificates (mkcert) and .${s.snap?.config.tld ?? "test"} names (${mac ? "dnsmasq" : "hosts file"})`}>
               <span className="badge">Included</span>

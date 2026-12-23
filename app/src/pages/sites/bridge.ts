@@ -4,11 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 
 type OnError = (e: string) => void;
 
-/** bhChooseFolder: the picked absolute path, or null if cancelled / failed. Starts at `start` when it is a path. */
+/** bhChooseFolder: the picked absolute path, or null if cancelled / failed. Starts at `start` when that folder exists. */
 export async function pickFolder(start: string | undefined, onError: OnError): Promise<string | null> {
   try {
     const s = start?.trim();
-    return await invoke<string | null>("pick_folder", s && s.startsWith("/") ? { start: s } : {});
+    return await invoke<string | null>("pick_folder", s ? { start: s } : {});
   } catch (e) {
     onError(String(e));
     return null;

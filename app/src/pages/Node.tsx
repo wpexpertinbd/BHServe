@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useStore } from "../store";
 import { Confirm } from "../ui";
-import { ManagedApps, NodeAppModal, SYSTEM_SITES } from "./settings/managed";
+import { ManagedApps, NodeAppModal } from "./settings/managed";
+import { SYSTEM_SITES } from "./sites/common";
 import "./settings.css";
 import { Icon } from "../icons";
 

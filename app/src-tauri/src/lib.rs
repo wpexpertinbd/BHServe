@@ -358,6 +358,7 @@ struct TrayLink {
 }
 
 /// The usage lines of the current tray menu, updated in place by the sampler.
+#[derive(Clone)]
 struct TrayItems {
     cpu: tauri::menu::MenuItem<tauri::Wry>,
     mem: tauri::menu::MenuItem<tauri::Wry>,
@@ -365,6 +366,11 @@ struct TrayItems {
     bat: Option<tauri::menu::MenuItem<tauri::Wry>>,
 }
 static TRAY_ITEMS: std::sync::Mutex<Option<TrayItems>> = std::sync::Mutex::new(None);
+/// The items, with the lock already released. Tauri runs menu work on the main thread and waits for it, and
+/// the main thread needs this lock to replace the menu: never call Tauri while holding it.
+fn unlocked<T: Clone>(slot: &std::sync::Mutex<Option<T>>) -> Option<T> {
+    slot.lock().ok().and_then(|t| t.clone())
+}
 static TRAY_LINKS: std::sync::Mutex<Vec<TrayLink>> = std::sync::Mutex::new(Vec::new());
 
 fn usage_text(m: &metrics::Metrics) -> (String, String, String, Option<String>) {
@@ -437,9 +443,8 @@ fn rebuild_tray(app: &tauri::AppHandle) {
     let Some(tray) = app.tray_by_id("main") else { return };
     if let Ok((menu, items)) = build_menu(app) {
         let _ = tray.set_menu(Some(menu));
-        if let Ok(mut t) = TRAY_ITEMS.lock() {
-            *t = Some(items);
-        }
+        // The old items are dropped after the lock is released: that calls Tauri too.
+        let _old = TRAY_ITEMS.lock().ok().and_then(|mut t| t.replace(items));
     }
 }
 
@@ -507,22 +512,50 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let h = app.clone();
     metrics::start(move |m| {
         let (c, r, d, b) = usage_text(m);
-        let has_bat = TRAY_ITEMS.lock().ok().and_then(|t| t.as_ref().map(|t| t.bat.is_some())).unwrap_or(false);
-        if has_bat != b.is_some() {
+        let Some(t) = unlocked(&TRAY_ITEMS) else { return };
+        if t.bat.is_some() != b.is_some() {
             let h2 = h.clone();
             let _ = h.run_on_main_thread(move || rebuild_tray(&h2));
             return;
         }
-        if let Ok(t) = TRAY_ITEMS.lock() {
-            if let Some(t) = t.as_ref() {
-                let _ = t.cpu.set_text(c);
-                let _ = t.mem.set_text(r);
-                let _ = t.disk.set_text(d);
-                if let (Some(bi), Some(bt)) = (&t.bat, b) {
-                    let _ = bi.set_text(bt);
-                }
-            }
+        let _ = t.cpu.set_text(c);
+        let _ = t.mem.set_text(r);
+        let _ = t.disk.set_text(d);
+        if let (Some(bi), Some(bt)) = (&t.bat, b) {
+            let _ = bi.set_text(bt);
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unlocked;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+
+    /// The sampler waits for the "main thread", which first replaces the menu and needs the same lock.
+    #[test]
+    fn a_sample_and_a_menu_rebuild_do_not_block_each_other() {
+        let slot = Arc::new(Mutex::new(Some(1)));
+        let (to_main, main_rx) = mpsc::channel::<mpsc::Sender<()>>();
+        let (done, finished) = mpsc::channel();
+        let (s, d) = (slot.clone(), done.clone());
+        std::thread::spawn(move || {
+            let _item = unlocked(&s);
+            let (reply, wait) = mpsc::channel();
+            to_main.send(reply).unwrap(); // set_text: run on the main thread …
+            wait.recv().unwrap(); // … and wait for it
+            d.send(()).unwrap();
+        });
+        std::thread::spawn(move || {
+            let reply = main_rx.recv().unwrap(); // the sampler is waiting now
+            let _old = slot.lock().unwrap().replace(2); // the rebuild comes first
+            reply.send(()).unwrap();
+            done.send(()).unwrap();
+        });
+        for _ in 0..2 {
+            finished.recv_timeout(Duration::from_secs(5)).expect("deadlock");
+        }
+    }
 }

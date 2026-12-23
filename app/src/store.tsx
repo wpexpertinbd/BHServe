@@ -3,13 +3,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RunResult, Snapshot } from "./types";
+import { actionKey, dropNotice, failText, putNotice, resultSteps, type Notice, type Step } from "./notices";
 
 if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
   // A dead bridge must never look like an empty-but-working app.
   throw new Error("BHServe: the Tauri bridge is missing — this page only runs inside the app.");
 }
 
-export interface Step { ok: boolean | null; text: string }
 export interface ActionResult { title: string; ok: boolean; steps: Step[] }
 
 interface Info { path: string; os: string; version: string; startPage?: string }
@@ -19,15 +19,24 @@ interface Store {
   info: Info | null;
   busy: boolean;
   note: string | null;
-  error: string | null;
+  /** Failed actions. Each stays until it is dismissed or that action succeeds; a refresh never clears it. */
+  errors: Notice[];
+  /** The last refresh failed; gone with the next good one. */
+  refreshError: string | null;
   result: ActionResult | null;
-  setError(e: string | null): void;
+  /** `key` names the action. null removes that action's error, or all of them without a key. */
+  setError(text: string | null, key?: string, warn?: boolean): void;
   setResult(r: ActionResult | null): void;
   /** Refresh; resolves to the fresh snapshot (null when it could not be read). */
   reload(): Promise<Snapshot | null>;
-  /** `fresh`: a snapshot just read, when the caller's render is older (e.g. right after an install). */
-  control(action: string, target: string, fresh?: Snapshot | null): Promise<void>;
-  runUser(args: string[], note: string, env?: Record<string, string>): Promise<boolean>;
+  /** The newest snapshot, for code that runs on after its render (the actions refresh it themselves). */
+  latest(): Snapshot | null;
+  /** All run helpers resolve to false when the action failed; its error is then on screen. */
+  control(action: string, target: string): Promise<boolean>;
+  /** `warn`: a step that may fail; makes a warning out of the reason. */
+  runUser(args: string[], note: string, env?: Record<string, string>, warn?: (reason: string) => string): Promise<boolean>;
+  /** `helper install|uninstall`: through the OS admin prompt (the Rust side allows it only for these). */
+  runAdmin(args: string[], note: string): Promise<boolean>;
   runCapturing(args: string[], note: string, title: string, env?: Record<string, string>): Promise<boolean>;
   query(args: string[]): Promise<RunResult>;
 }
@@ -41,37 +50,27 @@ export const useStore = () => {
 
 const envList = (env?: Record<string, string>) => (env ? Object.entries(env) : undefined);
 
-/** Engine output → ✓/✗ steps for the result sheet (AppState.parseSteps). */
-export function parseSteps(out: string): Step[] {
-  return out
-    .split("\n")
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim() !== "")
-    .map((l): Step | null => {
-      const t = l.trim();
-      let text = t;
-      for (const p of ["✓ ", "✗ ", "! ", "✓", "✗"]) {
-        if (text.startsWith(p)) { text = text.slice(p.length); break; }
-      }
-      // skip the engine's own header lines (e.g. "Site 'x' added")
-      if (text.startsWith("Site '") || text.startsWith("Installing ")) return null;
-      return { ok: t.startsWith("✓") ? true : t.startsWith("✗") ? false : null, text };
-    })
-    .filter((s): s is Step => s !== null);
-}
-
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [info, setInfo] = useState<Info | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Notice[]>([]);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [result, setResult] = useState<ActionResult | null>(null);
   const busyRef = useRef(false);
   const didInit = useRef(false);
   const lastJson = useRef("");
+  const snapRef = useRef<Snapshot | null>(null);
+  const asked = useRef(0), shown = useRef(0);
+  const latest = useCallback(() => snapRef.current, []);
+
+  const setError = useCallback((text: string | null, key?: string, warn?: boolean) => {
+    setErrors((l) => text !== null ? putNotice(l, { key: key ?? text, text, warn }) : key === undefined ? [] : dropNotice(l, key));
+  }, []);
 
   const reload = useCallback(async () => {
+    const id = ++asked.current;
     try {
       if (!didInit.current) {
         didInit.current = true;
@@ -79,15 +78,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await invoke<RunResult>("engine_run", { args: ["init"] }).catch(() => undefined);
       }
       const s = await invoke<Snapshot>("engine_api");
+      if (id < shown.current) return snapRef.current; // a newer answer is already on screen
+      shown.current = id;
       const j = JSON.stringify(s);
       if (j !== lastJson.current) {
         lastJson.current = j;
+        snapRef.current = s;
         setSnap(s);
       }
-      setError(null);
+      setRefreshError(null);
       return s;
     } catch (e) {
-      setError(String(e));
+      setRefreshError(String(e));
       return null;
     }
   }, []);
@@ -95,7 +97,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // One action at a time (like the Swift app's `busy` guard); a second click while busy says so.
   const guarded = useCallback(async <T,>(n: string, fn: () => Promise<T>): Promise<T | undefined> => {
     if (busyRef.current) {
-      setError("BHServe is busy with another action — try again in a moment.");
+      setError("BHServe is busy with another action — try again in a moment.", "busy");
       return undefined;
     }
     busyRef.current = true;
@@ -107,72 +109,76 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       busyRef.current = false;
       setBusy(false);
       setNote(null);
+      setError(null, "busy");
     }
-  }, []);
+  }, [setError]);
 
   const exec = (args: string[], env?: Record<string, string>, admin = false) =>
     invoke<RunResult>("engine_run", { args, env: envList(env), admin });
 
-  const control = useCallback(
-    async (action: string, target: string, fresh?: Snapshot | null) => {
-      const cur = fresh ?? snap;
-      await guarded(`${action} ${target}…`, async () => {
-        // Same rule as AppState.control: DNS runs as the user, only its one-time setup needs admin;
-        // nginx/all need root for :80/:443 until the password-less helper is installed.
-        let needsPrompt = false;
-        if (info?.os === "macos") {
-          const hs = await invoke<{ dnsNeedsAdmin: boolean }>("host_state", { tld: cur?.config.tld ?? "test" });
-          const dnsLike = target === "dnsmasq" || target === "dns";
-          needsPrompt =
-            (dnsLike && hs.dnsNeedsAdmin) ||
-            ((target === "nginx" || target === "all") && !cur?.helper) ||
-            (target === "all" && action === "start" && hs.dnsNeedsAdmin);
-        }
+  /** One engine run: its error stays under the action's key, its success clears it, and the page is refreshed. */
+  const act = useCallback(
+    async (args: string[], n: string, run: () => Promise<RunResult>, warn?: (reason: string) => string) =>
+      (await guarded(n, async () => {
+        const key = actionKey(args);
+        let ok = false;
         try {
-          const r = await exec([action, target], undefined, needsPrompt);
-          if (!r.ok) setError(r.stderr.trim() || r.stdout.trim() || `${action} ${target} failed`);
+          const r = await run();
+          ok = r.ok;
+          const why = failText(r, `${key} failed`);
+          setError(ok ? null : warn ? warn(why) : why, key, !!warn);
         } catch (e) {
-          setError(String(e));
+          setError(warn ? warn(String(e)) : String(e), key, !!warn);
         }
-        await reload();
-      });
-    },
-    [guarded, info, snap, reload],
+        await reload(); // after a failure too: part of the work may be done
+        return ok;
+      })) ?? false,
+    [guarded, reload, setError],
+  );
+
+  const control = useCallback(
+    (action: string, target: string) => act([action, target], `${action} ${target}…`, async () => {
+      // Same rule as AppState.control: DNS runs as the user, only its one-time setup needs admin;
+      // nginx/all need root for :80/:443 until the password-less helper is installed.
+      let needsPrompt = false;
+      if (info?.os === "macos") {
+        const cur = snapRef.current;
+        const hs = await invoke<{ dnsNeedsAdmin: boolean }>("host_state", { tld: cur?.config.tld ?? "test" });
+        const dnsLike = target === "dnsmasq" || target === "dns";
+        needsPrompt =
+          (dnsLike && hs.dnsNeedsAdmin) ||
+          ((target === "nginx" || target === "all") && !cur?.helper) ||
+          (target === "all" && action === "start" && hs.dnsNeedsAdmin);
+      }
+      return exec([action, target], undefined, needsPrompt);
+    }),
+    [act, info],
   );
 
   const runUser = useCallback(
-    async (args: string[], n: string, env?: Record<string, string>) =>
-      (await guarded(n, async () => {
-        try {
-          const r = await exec(args, env);
-          if (!r.ok) {
-            setError(r.stderr.trim() || r.stdout.trim() || `${args.join(" ")} failed`);
-            return false;
-          }
-          await reload();
-          return true;
-        } catch (e) {
-          setError(String(e));
-          return false;
-        }
-      })) ?? false,
-    [guarded, reload],
+    (args: string[], n: string, env?: Record<string, string>, warn?: (reason: string) => string) =>
+      act(args, n, () => exec(args, env), warn),
+    [act],
   );
+  const runAdmin = useCallback((args: string[], n: string) => act(args, n, () => exec(args, undefined, true)), [act]);
 
   const runCapturing = useCallback(
     async (args: string[], n: string, title: string, env?: Record<string, string>) =>
       (await guarded(n, async () => {
+        let ok = false;
         try {
           const r = await exec(args, env);
-          setResult({ title, ok: r.ok, steps: parseSteps(r.ok ? r.stdout : r.stderr || r.stdout) });
-          await reload();
-          return r.ok;
+          ok = r.ok;
+          setResult({ title, ok, steps: resultSteps(r) });
+          setError(ok ? null : failText(r, `${actionKey(args)} failed`), actionKey(args)); // stays when the sheet is closed
         } catch (e) {
           setResult({ title, ok: false, steps: [{ ok: false, text: String(e) }] });
-          return false;
+          setError(String(e), actionKey(args));
         }
+        await reload();
+        return ok;
       })) ?? false,
-    [guarded, reload],
+    [guarded, reload, setError],
   );
 
   const query = useCallback((args: string[]) => exec(args), []);
@@ -196,17 +202,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [snap, info]);
 
   useEffect(() => {
-    invoke<Info>("engine_info").then(setInfo).catch((e) => setError(String(e)));
+    invoke<Info>("engine_info").then(setInfo).catch((e) => setError(String(e), "engine_info"));
     reload();
     const t = window.setInterval(() => {
       if (!document.hidden && !busyRef.current) reload();
     }, 5000);
     return () => window.clearInterval(t);
-  }, [reload]);
+  }, [reload, setError]);
 
   const value = useMemo<Store>(
-    () => ({ snap, info, busy, note, error, result, setError, setResult, reload, control, runUser, runCapturing, query }),
-    [snap, info, busy, note, error, result, reload, control, runUser, runCapturing, query],
+    () => ({ snap, info, busy, note, errors, refreshError, result, setError, setResult, reload, latest, control, runUser, runAdmin, runCapturing, query }),
+    [snap, info, busy, note, errors, refreshError, result, setError, reload, latest, control, runUser, runAdmin, runCapturing, query],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

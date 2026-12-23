@@ -46,7 +46,7 @@ export default function Logs() {
       const r = await query(["logs", name, String(n)]);
       if (id !== seq.current) return;
       setContent(r.ok ? r.stdout : "");
-      if (!r.ok && r.stderr.trim()) setError(r.stderr.trim());
+      setError(r.ok ? null : r.stderr.trim() || null, "logs");
       // jump to the newest lines
       requestAnimationFrame(() => { const b = boxRef.current; if (b) b.scrollTop = b.scrollHeight; });
     } catch (e) {

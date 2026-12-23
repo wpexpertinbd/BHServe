@@ -64,6 +64,13 @@ export interface Snapshot {
   dbfastSupported?: boolean;
 }
 
+/** `site plan <name> --json`. `delete: false` = it stays, and `reason` says why. */
+export interface SitePlan {
+  name: string;
+  files: { path: string; delete: boolean; kind: "project" | "root"; reason: string };
+  database: { name: string; engine: string; delete: boolean; user: boolean; reason: string };
+}
+
 export interface RunResult {
   ok: boolean;
   code: number;

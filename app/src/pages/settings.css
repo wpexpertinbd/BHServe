@@ -14,6 +14,8 @@
 .pg-callout { padding: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .pg-callout p { margin: 0; line-height: 1.4; }
 .pg-warn { color: var(--red); }
+.pg-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
+.busy-note.pg-working { white-space: normal; margin: 0; }
 .pg-ok { color: var(--green); font-weight: 600; }
 .pg-err { color: var(--red); word-break: break-word; min-width: 0; }
 .pg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }

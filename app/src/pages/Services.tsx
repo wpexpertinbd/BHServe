@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import { MANAGEABLE, ROLES, serviceState, shortVersion, type Service } from "../types";
+import { MANAGEABLE, ROLES, serviceState, shortVersion, type RunResult, type Service } from "../types";
+import { failText } from "../notices";
 import { Confirm, Dot, Modal, MenuPanel } from "../ui";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../icons";
+import { siteUrl } from "./sites/common";
 
 export default function Services() {
   const s = useStore();
@@ -44,8 +46,7 @@ export function useToolRun() {
   const s = useStore();
   return async (run: () => Promise<boolean>) => {
     if (!(await run())) return;
-    const snap = await s.reload();
-    if (s.info?.os === "macos" && snap?.services.some((x) => x.key === "nginx" && x.running)) await s.control("restart", "nginx", snap);
+    if (s.info?.os === "macos" && s.latest()?.services.some((x) => x.key === "nginx" && x.running)) await s.control("restart", "nginx");
   };
 }
 
@@ -78,7 +79,7 @@ function ToolRow({ tool }: { tool: (typeof WEB_TOOLS)[number] }) {
         <button className="btn small" disabled={s.busy || !!needs} onClick={() => void install()}>Install</button>
       ) : (
         <>
-          <button className="btn small" disabled={!up} onClick={() => void openUrl(`${site.secure ? "https" : "http"}://${site.domain}`).catch(() => undefined)}>Open</button>
+          <button className="btn small" disabled={!up} onClick={() => void openUrl(siteUrl(s.snap?.config, site)).catch((e) => s.setError(String(e)))}>Open</button>
           <div className="menu-wrap">
             <button className="btn icon" aria-label="More" disabled={s.busy} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
             {menu && (
@@ -193,8 +194,8 @@ function PhpIniEditor({ svc, onClose }: { svc: Service; onClose(): void }) {
   const save = async () => {
     setSaving(true);
     try {
-      const r = await invoke<{ ok: boolean; stderr: string }>("phpini_write", { key: svc.key, content });
-      if (!r.ok) s.setError(r.stderr.trim() || `php.ini saved, but ${svc.key} didn't restart`);
+      const r = await invoke<RunResult>("phpini_write", { key: svc.key, content });
+      s.setError(r.ok ? null : `php.ini is saved, but ${svc.key} did not restart: ${failText(r, "no reason given")}`, `php.ini ${svc.key}`);
       await s.reload();
       onClose();
     } catch (e) {

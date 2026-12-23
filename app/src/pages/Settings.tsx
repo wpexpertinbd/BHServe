@@ -1,18 +1,14 @@
 // Port of SettingsView.swift (+ AppState.saveSettings / setLoginItem / setAutostart / setDbFast /
 // installHelper / uninstallHelper).
 import { useEffect, useState, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../store";
-import type { RunResult } from "../types";
 import { Confirm } from "../ui";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useUpdater, UpdateConfirm, RELEASES_PAGE } from "../updater";
-import { oneLine, validPort } from "./settings/managed";
+import { oneLine, phpKey, portNumber, portSteps } from "./sites/common";
 import { LoginBlockedCard } from "./MacHints";
 import "./settings.css";
 
-/** SettingsView.load: picker keys are "php@8.4" style. */
-const phpKey = (v: string) => (v.startsWith("php") ? v : `php@${v}`);
 const validTld = (t: string) => /^[a-z][a-z0-9-]*$/.test(t);
 /** The engine writes sites_root into bhserve.json without JSON escaping, so `"` and `\` would corrupt it. */
 // Backslashes are path separators on Windows (the engine writes JSON there); the bash engine forbids them.
@@ -31,7 +27,6 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
   const [defaultPhp, setDefaultPhp] = useState("");
   const [defaultWeb, setDefaultWeb] = useState("nginx");
   const [loaded, setLoaded] = useState(false);
-  const [helperBusy, setHelperBusy] = useState(false);
   const [askRemoveHelper, setAskRemoveHelper] = useState(false);
 
   const load = (force = false) => {
@@ -49,54 +44,48 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
   if (defaultPhp && !phpChoices.includes(defaultPhp)) phpChoices.push(defaultPhp);
 
   // AppState.saveSettings: only changed keys, in this order.
+  const http = portNumber(httpPort), https = portNumber(httpsPort);
   const changes: [string, string][] = [];
   if (loaded) {
     if (tld !== c.tld) changes.push(["tld", tld]);
-    if (httpPort !== String(c.http_port)) changes.push(["http_port", httpPort]);
-    if (httpsPort !== String(c.https_port)) changes.push(["https_port", httpsPort]);
+    if (http && https) changes.push(...portSteps(c, http, https));
     if (sitesRoot !== c.sites_root) changes.push(["sites_root", sitesRoot]);
     if (defaultPhp !== phpKey(c.default_php)) changes.push(["default_php", defaultPhp]);
     if (defaultWeb !== c.default_web) changes.push(["default_web", defaultWeb]);
   }
-  const dirty = changes.length > 0;
+  const dirty = changes.length > 0 || (loaded && (!http || !https));
   const problems: string[] = [];
   if (!validTld(tld)) problems.push("TLD: lowercase letters, digits and hyphens, starting with a letter.");
-  if (!validPort(httpPort)) problems.push("HTTP port must be a number 1–65535.");
-  if (!validPort(httpsPort)) problems.push("HTTPS port must be a number 1–65535.");
-  if (httpPort === httpsPort && validPort(httpPort)) problems.push("HTTP and HTTPS ports must differ.");
+  if (!http) problems.push("HTTP port must be a number 1–65535.");
+  if (!https) problems.push("HTTPS port must be a number 1–65535.");
+  if (http && http === https) problems.push("HTTP and HTTPS ports must differ.");
   if (!validRoot(sitesRoot, s.info?.os === "windows"))
     problems.push(s.info?.os === "windows" ? "Sites root: a single-line path without quotes." : "Sites root: a single-line path without quotes or backslashes.");
   if (!["nginx", "apache"].includes(defaultWeb)) problems.push("Web server must be nginx or apache.");
 
   const save = async () => {
     if (!dirty || problems.length || s.busy) return;
-    const needsRestart = changes.some(([k]) => ["tld", "http_port", "https_port"].includes(k));
+    setHttpPort(String(http)); setHttpsPort(String(https));
     const nginxUp = !!s.snap?.services.some((x) => x.key === "nginx" && x.running);
+    let needsRestart = false;
     for (const [k, v] of changes) {
-      if (!(await s.runUser(["config", "set", k, v], "saving settings…"))) return;
+      if (!(await s.runUser(["config", "set", k, v], "saving settings…"))) break;
+      needsRestart ||= ["tld", "http_port", "https_port"].includes(k);
     }
+    // Also when a later one was refused: nginx must match what is saved by now.
     if (needsRestart && nginxUp) await s.control("restart", "nginx");
   };
 
-  // Helper install/uninstall go through the OS admin prompt (the Rust side allows admin only for these).
-  const helper = async (verb: "install" | "uninstall") => {
-    if (s.busy || helperBusy) { s.setError("BHServe is busy with another action — try again in a moment."); return; }
-    setHelperBusy(true);
-    try {
-      const r = await invoke<RunResult>("engine_run", { args: ["helper", verb], admin: true });
-      if (!r.ok) s.setError(r.stderr.trim() || r.stdout.trim() || `helper ${verb} failed`);
-    } catch (e) {
-      s.setError(String(e));
-    }
-    await s.reload();
-    setHelperBusy(false);
-  };
+  const helper = (verb: "install" | "uninstall") =>
+    s.runAdmin(["helper", verb], verb === "install" ? "turning on password-less control…" : "removing password-less control…");
 
   const dbFast = (on: boolean) => {
-    if (s.busy) { s.setError("BHServe is busy with another action — try the Fast dev database switch again in a moment."); return; }
+    if (s.busy) { s.setError("BHServe is busy with another action — try the Fast dev database switch again in a moment.", "busy"); return; }
     s.runUser(["db", "fast", on ? "on" : "off"],
       on ? "turning on fast dev database (restarting MariaDB)…" : "turning off fast dev database (restarting MariaDB)…");
   };
+
+  const page = (u.status.kind === "available" && u.status.a.pageUrl) || RELEASES_PAGE;
 
   return (
     <div className="stack pg-settings">
@@ -129,7 +118,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
           ) : (
             <>
               <span className="muted small">v{u.status.a.version} is out, but it has no signed installer for this computer.</span>
-              <button className="btn small" onClick={() => void openUrl(RELEASES_PAGE)}>Open release page</button>
+              <button className="btn small" onClick={() => void openUrl(page).catch((e) => s.setError(String(e)))}>Open release page</button>
             </>
           ))}
           {u.status.kind === "working" && <span className="busy-note"><span className="spinner" /> downloading and checking v{u.status.a.version}…</span>}
@@ -151,19 +140,18 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
         {(mac || s.info?.os === "linux") && (s.snap?.helper ? (
           <Field label="Password-less control">
             <span className="pg-ok">✔ Enabled</span>
-            <button className="btn small" disabled={s.busy || helperBusy} onClick={() => setAskRemoveHelper(true)}>Remove</button>
+            <button className="btn small" disabled={s.busy} onClick={() => setAskRemoveHelper(true)}>Remove</button>
           </Field>
         ) : (
           <>
             <div>
-              <button className="btn" disabled={s.busy || helperBusy} onClick={() => helper("install")}>
+              <button className="btn" disabled={s.busy} onClick={() => helper("install")}>
                 🔓 Enable password-less control (one-time)
               </button>
             </div>
             <Help>{!mac ? "Start and Stop ask for your password each time. This one-time step opens ports 80 and up to normal users on this computer, so nginx and PHP run as you instead of root, and lets you start and stop the databases. Then BHServe never asks for that again, and can start by itself after a restart." : "Start and Stop ask for your password each time. This one-time step makes macOS pass ports 80 and 443 on to nginx, so nginx runs as you instead of root. Then BHServe never asks for that again, and can start by itself at login."}</Help>
           </>
         ))}
-        {helperBusy && <div className="busy-note"><span className="spinner" /> {s.snap?.helper ? "removing helper…" : "installing helper…"}</div>}
       </Section>
 
       {s.snap?.dbfastSupported && (

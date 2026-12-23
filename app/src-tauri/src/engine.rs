@@ -140,7 +140,7 @@ impl Engine {
             // The page cannot ask for root on Linux: the GTK app never forces it, and a forced
             // `nodesite start` would run a stored command as root. Only the verb rules decide.
             let _ = want_admin;
-            linux_needs_root(args, false) && !is_root() && !linux_rootless_ok(args)
+            linux_needs_root(args, ols_site_change(args)) && !is_root() && !linux_rootless_ok(args)
         } else if cfg!(target_os = "macos") {
             if want_admin && !mac_admin_allowed(args) {
                 return Err(format!("an admin prompt is not allowed for: {}", args.join(" ")));
@@ -223,6 +223,26 @@ fn linux_needs_root(args: &[String], force: bool) -> bool {
     PRIV.contains(&v)
         || (v == "site" && matches!(sub, "add" | "rm" | "remove" | "server"))
         || (matches!(v, "pysite" | "nodesite") && matches!(sub, "add" | "rm" | "remove"))
+}
+
+/// `site php|root|subdomain` on an OpenLiteSpeed site also changes that server's own config, which only root
+/// can write (the GTK app's `force_root`). The site's own file decides, not the page.
+fn ols_site_change(args: &[String]) -> bool {
+    ols_site_name(args).is_some_and(|name| {
+        let home = std::env::var_os("BHSERVE_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".bhserve"))).unwrap_or_default();
+        ["conf", "conf.disabled"].iter().any(|ext| {
+            std::fs::read_to_string(home.join("nginx/sites").join(format!("{name}.{ext}")))
+                .is_ok_and(|t| t.lines().any(|l| l.starts_with('#') && l.split_whitespace().any(|w| w == "server=ols")))
+        })
+    })
+}
+fn ols_site_name(args: &[String]) -> Option<&str> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let name = match a.as_slice() {
+        ["site", "php" | "root", name, ..] | ["site", "subdomain", "add" | "rm" | "remove", name, ..] => *name,
+        _ => return None,
+    };
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.').then_some(name)
 }
 
 /// Password-less control is on (engine `helper install`): start/stop then runs as the user.
@@ -319,6 +339,23 @@ mod tests {
         assert!(linux_needs_root(&v(&["site", "php", "x", "8.4"]), true));
         assert!(!linux_needs_root(&v(&["db", "list"]), false));
         assert!(linux_needs_root(&v(&["loginitem", "enable"]), false));
+        assert!(linux_needs_root(&v(&["site", "rm", "x", "--purge", "--expect-path", "", "--expect-db", "x"]), false));
+    }
+
+    #[test]
+    fn a_removal_plan_never_asks_for_a_password() {
+        let plan = v(&["site", "plan", "x", "--json"]);
+        assert!(VERBS.contains(&"site"));
+        assert!(!linux_needs_root(&plan, ols_site_change(&plan)) && !mac_admin_allowed(&plan));
+    }
+
+    #[test]
+    fn only_changes_to_a_site_look_for_openlitespeed() {
+        assert_eq!(ols_site_name(&v(&["site", "php", "my.shop", "8.4"])), Some("my.shop"));
+        assert_eq!(ols_site_name(&v(&["site", "subdomain", "add", "shop", "api"])), Some("shop"));
+        assert_eq!(ols_site_name(&v(&["site", "subdomain", "list", "shop"])), None);
+        assert_eq!(ols_site_name(&v(&["site", "plan", "shop"])), None);
+        assert_eq!(ols_site_name(&v(&["site", "root", "../../etc", "/x"])), None);
     }
 
     #[test]
