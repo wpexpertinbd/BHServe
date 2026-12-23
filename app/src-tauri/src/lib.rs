@@ -38,7 +38,7 @@ async fn engine_api() -> Result<serde_json::Value, String> {
 async fn engine_run(args: Vec<String>, env: Option<Vec<(String, String)>>, admin: Option<bool>) -> Result<RunResult, String> {
     let e = eng()?;
     let env = env.unwrap_or_default();
-    let _busy = replaced::Busy::new();
+    let _busy = replaced::Busy::new()?;
     tauri::async_runtime::spawn_blocking(move || e.run(&args, &env, admin.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
@@ -90,6 +90,7 @@ async fn phpini_read(key: String) -> Result<serde_json::Value, String> {
 /// Save php.ini (temp file + rename in the same folder), then let the engine restart that FPM.
 #[tauri::command]
 async fn phpini_write(key: String, content: String) -> Result<RunResult, String> {
+    let _busy = replaced::Busy::new()?;
     if content.len() > 4 * 1024 * 1024 {
         return Err("php.ini is too large".into());
     }
@@ -174,6 +175,9 @@ pub fn run() {
         if let tauri::RunEvent::Reopen { .. } = ev {
             show_main(handle);
         }
+        if let tauri::RunEvent::Exit = ev {
+            replaced::on_exit();
+        }
         let _ = (handle, ev);
     });
 }
@@ -216,6 +220,7 @@ async fn env_read(site: String, part: String) -> Result<serde_json::Value, Strin
 
 #[tauri::command]
 async fn env_write(site: String, part: String, content: String) -> Result<(), String> {
+    let _busy = replaced::Busy::new()?;
     let e = eng()?;
     tauri::async_runtime::spawn_blocking(move || host::env_write(e, &site, &part, &content)).await.map_err(|e| e.to_string())?
 }
@@ -264,7 +269,7 @@ async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
         return Err("the update is already being installed".into());
     }
     let _release = Release;
-    let _busy = replaced::Busy::new();
+    let _busy = replaced::Busy::new()?;
     let a = FOUND.lock().map_err(|e| e.to_string())?.clone().ok_or("check for updates first")?;
     let path = update::download(&a).await?;
     let version = a.version.clone();
@@ -279,7 +284,9 @@ async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
         drop(_busy);
         tauri::async_runtime::spawn_blocking(move || {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            replaced::restart_if_replaced(&app, false);
+            // Closed meanwhile: come back in the tray only.
+            let shown = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(true);
+            replaced::restart_if_replaced(&app, !shown);
         });
         Ok("installed".into())
     }

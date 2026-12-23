@@ -1,22 +1,34 @@
 //! Linux: the package was updated while the app runs (apt, dpkg, `bhserve self-update`, the app's own
 //! updater). The old program then lives on in the tray and every "open BHServe" only shows the old
 //! window, so it starts the new one in its place. macOS and Windows installers do this themselves.
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
-static BUSY: AtomicUsize = AtomicUsize::new(0);
-static RESTARTING: AtomicBool = AtomicBool::new(false);
+struct State {
+    busy: usize,
+    /// Set once: the program to become when the app has shut down, and whether to stay in the tray.
+    next: Option<(String, bool)>,
+}
+static STATE: Mutex<State> = Mutex::new(State { busy: 0, next: None });
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
-/// Held while the app installs or changes something: a restart would cut that off.
+/// Held while the app installs or changes something: a restart would cut that off. None can start any
+/// more once a restart is under way.
 pub struct Busy(());
 impl Busy {
-    pub fn new() -> Self {
-        BUSY.fetch_add(1, Ordering::SeqCst);
-        Busy(())
+    pub fn new() -> Result<Self, String> {
+        let mut s = state();
+        if s.next.is_some() {
+            return Err("BHServe was updated and is restarting — try again in a moment".into());
+        }
+        s.busy += 1;
+        Ok(Busy(()))
     }
 }
 impl Drop for Busy {
     fn drop(&mut self) {
-        BUSY.fetch_sub(1, Ordering::SeqCst);
+        state().busy -= 1;
     }
 }
 
@@ -31,32 +43,35 @@ pub fn restart_if_replaced(app: &tauri::AppHandle, hidden: bool) -> bool {
     if !cfg!(target_os = "linux") {
         return false;
     }
-    if RESTARTING.load(Ordering::SeqCst) {
-        return true;
-    }
     let Ok(exe) = std::fs::read_link("/proc/self/exe") else { return false };
     let exe = exe.to_string_lossy().into_owned();
     let Some(path) = replaced_path(&exe, |p| std::path::Path::new(p).is_file()) else { return false };
-    if BUSY.load(Ordering::SeqCst) > 0 || RESTARTING.swap(true, Ordering::SeqCst) {
-        return RESTARTING.load(Ordering::SeqCst);
+    {
+        let mut s = state();
+        if s.next.is_some() {
+            return true;
+        }
+        if s.busy > 0 {
+            return false;
+        }
+        s.next = Some((path.to_string(), hidden));
     }
-    // Only one BHServe runs at a time, so the new one waits until this one is gone.
-    let started = std::process::Command::new("/bin/sh")
-        .args(["-c", "n=0; while kill -0 \"$1\" 2>/dev/null && [ $n -lt 100 ]; do n=$((n+1)); sleep 0.1; done; if [ -n \"$3\" ]; then exec \"$2\" \"$3\"; else exec \"$2\"; fi", "sh"])
-        .arg(std::process::id().to_string())
-        .arg(path)
-        .arg(if hidden { "--background" } else { "" })
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok();
-    if started {
-        app.exit(0);
-    } else {
-        RESTARTING.store(false, Ordering::SeqCst);
+    app.exit(0);
+    true
+}
+
+/// Called when the app has shut down: become the new program, in this same process. (A helper that waits for us to
+/// end could be stopped together with us, when systemd started BHServe at login.)
+pub fn on_exit() {
+    #[cfg(target_os = "linux")]
+    if let Some((path, hidden)) = state().next.take() {
+        use std::os::unix::process::CommandExt;
+        let mut c = std::process::Command::new(path);
+        if hidden {
+            c.arg("--background");
+        }
+        eprintln!("BHServe was updated but could not start again: {}", c.exec());
     }
-    started
 }
 
 #[cfg(test)]
@@ -73,11 +88,14 @@ mod tests {
 
     #[test]
     fn busy_counts() {
-        let a = Busy::new();
-        let b = Busy::new();
+        let a = Busy::new().unwrap();
+        let b = Busy::new().unwrap();
         drop(a);
-        assert_eq!(BUSY.load(Ordering::SeqCst), 1);
+        assert_eq!(state().busy, 1);
         drop(b);
-        assert_eq!(BUSY.load(Ordering::SeqCst), 0);
+        assert_eq!(state().busy, 0);
+        state().next = Some(("/x".into(), false));
+        assert!(Busy::new().is_err());
+        state().next = None;
     }
 }
