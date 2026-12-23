@@ -197,6 +197,7 @@ jobs:
           set -x; e="/bin/bash engine/bhserve"
           $e init
           key=$($e api | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["default_php"])')
+          key="php@${key#php@}"
           brew install "$key" </dev/null
           $e install mongodb; $e start mongodb
           $e db create shopm --engine mongodb

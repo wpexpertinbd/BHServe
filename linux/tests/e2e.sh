@@ -105,9 +105,10 @@ t "PHP can use it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; v=\$(adm api | g
 t "MongoDB starts" usr start mongodb
 t "only this computer can reach MongoDB" bash -c "ss -ltnH 'sport = :27017' | grep -q '127.0.0.1:27017' && ! ss -ltnH 'sport = :27017' | grep -v '127.0.0.1:27017'"
 t "MongoDB database" usr db create shopm --engine mongodb
-t "it is in the list" bash -c "$(declare -f usr); $(declare -p E U UIDN B 2>/dev/null); usr db list --json | grep -q 'shopm\",\"engine\":\"mongodb'"
+t "it is in the list" bash -c "$(declare -f usr); $(declare -p E U H UIDN B); usr db list --json | grep -q 'shopm\",\"engine\":\"mongodb'"
 t "MongoDB's own databases are refused" not usr db create admin --engine mongodb
 t "Adminer logs in to MongoDB by itself" "$L" https://adminer.test mongo ""
+[ $FAIL = 0 ] || { echo "--- PHP says"; dpkg-query -W "php*-mongodb" mongodb-org-server; tail -n 25 "$B"/logs/*php* "$B"/logs/*fpm* "$B"/logs/*adminer* /var/log/php*fpm*.log 2>/dev/null | cut -c1-300; tail -5 /var/log/mongodb/mongod.log | cut -c1-300; }
 t "Adminer updates" adm adminer update
 t "MongoDB login after the update" "$L" https://adminer.test mongo ""
 t "MongoDB database goes" usr db drop shopm --engine mongodb
