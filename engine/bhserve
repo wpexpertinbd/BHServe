@@ -2045,6 +2045,8 @@ PLIST
     /bin/launchctl print "system/$PORTS_LABEL" >/dev/null 2>&1 || { ports_remove; warn "couldn't install the port service — nginx keeps running the old way, as root"; return 1; }
     ok "ports are passed on to nginx, which now runs as $lu"
   fi
+  # The ports changed to ones the user may open anyway: take the old hand-over away.
+  if ! grep -q '^rdr ' <<<"$want" && [ -f "$PORTS_RULES" ]; then ports_remove; fi
   # By signal only: root must not run nginx on the user's config, nor trust a pid file the user can write.
   while pgrep -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; do
     [ "$i" = 0 ] && { pkill -TERM -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" 2>/dev/null || true; }
@@ -2288,7 +2290,8 @@ brew_svc(){ # action key
 # password-less control (GitHub #9 follow-up). PHP-FPM/Apache as root also leave root-owned files in
 # ~/.bhserve. So as root we re-run ourselves as the user (inside their launchd session, so brew
 # services lands in gui/<uid>) for the user part, then do only the root part here.
-bh_self(){ local p="${BASH_SOURCE[0]}"; [ "${p#/}" != "$p" ] || p="$PWD/$p"; echo "$p"; }
+# (BHSERVE_SELF: the installer runs its own copy as root, but the user's part needs the installed one.)
+bh_self(){ local p="${BHSERVE_SELF:-${BASH_SOURCE[0]}}"; [ "${p#/}" != "$p" ] || p="$PWD/$p"; echo "$p"; }
 bh_login_user(){
   [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ] || return 1
   local u; u="$(helper_target_user)"
@@ -2767,7 +2770,9 @@ helper_install(){
   local u was=0; u="$(bh_login_user)" || die "could not determine the login user"
   if nginx_running; then was=1; fi
   ports_setup "$u" || die "password-less control isn't available here: macOS doesn't pass ports 80/443 on to nginx (a VPN or firewall app may block it)"
-  if [ "$was" = 1 ]; then bh_as_user "$u" restart nginx || true; nginx_running || die "nginx didn't come back — press Start in BHServe, or see Logs › nginx-error.log"; fi
+  if [ "$was" = 1 ]; then bh_as_user "$u" restart nginx || true
+    local i=0; until nginx_running; do i=$((i+1)); [ "$i" -lt 30 ] || break; sleep 0.1; done   # it writes its pid a moment later
+    nginx_running || die "nginx didn't come back — press Start in BHServe, or see Logs › nginx-error.log"; fi
   ok "nginx start/stop/reload no longer needs a password"
   info "with this + 'Launch at login' + autostart, BHServe comes up after reboot with no prompt"
 }

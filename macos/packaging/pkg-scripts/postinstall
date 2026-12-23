@@ -20,10 +20,11 @@ CUID=$(/usr/bin/id -u "$CUSER" 2>/dev/null) || exit 0
 
 # Up to 2.0.2, password-less start was a sudo rule that let this user run nginx as root. Replace it now, while we
 # are root anyway: nginx then runs as the user. If it can't be done here, the engine leaves all as it was.
-ENGINE="$APP/Contents/Resources/engine/bhserve"
+# This runs the package's own copy of the engine: anything of an admin user could swap the one in /Applications.
+ENGINE="$(cd "$(/usr/bin/dirname "$0")" && pwd)/engine-bhserve"
 CHOME=$(/usr/bin/dscl . -read "/Users/$CUSER" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')
 if [ -f "$ENGINE" ] && [ -d "$CHOME/.bhserve/config" ] && /usr/bin/grep -q "^$CUSER ALL=(root) NOPASSWD: .*/nginx\$" /etc/sudoers.d/bhserve 2>/dev/null; then
-    HOME="$CHOME" BHSERVE_HOME="$CHOME/.bhserve" SUDO_USER="$CUSER" /bin/bash "$ENGINE" helper install </dev/null || true
+    HOME="$CHOME" BHSERVE_HOME="$CHOME/.bhserve" SUDO_USER="$CUSER" BHSERVE_SELF="$APP/Contents/Resources/engine/bhserve" /bin/bash "$ENGINE" helper install </dev/null || true
 fi
 
 /bin/launchctl asuser "$CUID" /usr/bin/sudo -u "$CUSER" /usr/bin/env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u SUDO_HOME /usr/bin/open "$APP" 2>/dev/null || true

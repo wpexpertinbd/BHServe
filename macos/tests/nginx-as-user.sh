@@ -27,8 +27,11 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=demo.test -keyout "$
 e site php demo 8.5; e start php@8.5
 
 echo "== how it was up to 2.0.2: a sudo rule and a root nginx"
-printf '# BHServe — let %s control nginx (binds :80/:443) without a password.\n%s ALL=(root) NOPASSWD: %s/bin/nginx\n' "$USER" "$USER" "$(brew --prefix)" | sudo tee /etc/sudoers.d/bhserve >/dev/null
-sudo chmod 440 /etc/sudoers.d/bhserve
+oldrule(){
+  printf '# BHServe — let %s control nginx (binds :80/:443) without a password.\n%s ALL=(root) NOPASSWD: %s/bin/nginx\n' "$USER" "$USER" "$(brew --prefix)" | sudo tee /etc/sudoers.d/bhserve >/dev/null
+  sudo chmod 440 /etc/sudoers.d/bhserve
+}
+oldrule
 e start nginx; [ "$(owner)" = "root " ] || fail "expected a root nginx, got: $(owner)"
 serves "before"
 e api | grep '"rootNginx":true' >/dev/null || fail "api doesn't offer the change"
@@ -67,5 +70,23 @@ e config set http_port 81; r restart nginx
 e config set http_port 80; r restart nginx; serves "port 80 again"
 r helper uninstall; clean "uninstall"; [ -z "$(owner)" ] || fail "nginx after uninstall"
 r start nginx; [ "$(owner)" = "$USER " ] || fail "set up again: $(owner)"; serves "set up again"
+
+echo "== an update from 2.0.2 makes the change by itself, and never runs the copy in /Applications as root"
+r helper uninstall; clean "uninstall 2"; oldrule; e start nginx; [ "$(owner)" = "root " ] || fail "expected a root nginx again"
+APP=/Applications/BHServe.app; [ ! -e "$APP" ] || fail "$APP exists on this machine"
+sudo mkdir -p "$APP/Contents/Resources/engine"
+sudo /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.biswashost.bhserve' "$APP/Contents/Info.plist" >/dev/null
+printf '#!/bin/bash\n[ "$(id -u)" != 0 ] || touch /var/root/bhserve-canary\nexec /bin/bash %q "$@"\n' "$E" | sudo tee "$APP/Contents/Resources/engine/bhserve" >/dev/null
+P="$(mktemp -d)"; cp macos/packaging/pkg-scripts/postinstall "$P/"; cp "$E" "$P/engine-bhserve"
+sudo "$P/postinstall" x / / </dev/null || fail "postinstall"
+sudo test ! -e /var/root/bhserve-canary || fail "root ran the copy in /Applications"
+[ "$(owner)" = "$USER " ] || fail "after the update nginx runs as: $(owner)"
+[ ! -e /etc/sudoers.d/bhserve ] || fail "the old sudo rule survived the update"
+serves "after an update"
+
+echo "== ports that need no help"
+e config set http_port 8088; e config set https_port 8443; r restart nginx; clean "high ports"
+[ "$(owner)" = "$USER " ] || fail "high ports: $(owner)"
+[ "$(curl -s -m 5 --resolve demo.test:8088:127.0.0.1 http://demo.test:8088/)" = "php 8088" ] || fail "port 8088"
 r helper uninstall; clean "end"
 echo "all good"

@@ -49,10 +49,13 @@ cp -R "$APP" "$PKGROOT/Applications/"
 
 PKGTMP="$DIST/.pkg-build"
 rm -rf "$PKGTMP"; mkdir -p "$PKGTMP/res"
+# The scripts, with the engine postinstall runs as root (see there why it isn't the one in /Applications).
+cp -R packaging/pkg-scripts "$PKGTMP/scripts"
+cp "$APP/Contents/Resources/engine/bhserve" "$PKGTMP/scripts/engine-bhserve"
 # component package (the actual payload)
 pkgbuild --root "$PKGROOT" --install-location / \
   --identifier "$IDENT" --version "$VERSION" --ownership recommended \
-  --scripts packaging/pkg-scripts \
+  --scripts "$PKGTMP/scripts" \
   "$PKGTMP/component.pkg" >/dev/null
 
 # branded Welcome + Conclusion screens (BiswasHost — brand blue #0d6efd)
