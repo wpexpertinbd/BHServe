@@ -244,6 +244,8 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "glib",
+ "objc2",
+ "objc2-foundation",
  "reqwest",
  "rustls",
  "serde",

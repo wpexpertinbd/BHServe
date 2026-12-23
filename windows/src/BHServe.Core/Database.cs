@@ -17,8 +17,7 @@ public static class Database
     {
         get
         {
-            var pw = Config.Load().RootPassword;
-            return $"-u root -h 127.0.0.1 -P {DbServer.Port} --connect-timeout=5" + (pw.Length > 0 ? $" -p{pw}" : "");
+            return $"-u root -h 127.0.0.1 -P {DbServer.Port} --connect-timeout=5";   // password: MYSQL_PWD (see Mysql)
         }
     }
 
@@ -32,12 +31,14 @@ public static class Database
             $"ALTER USER 'root'@'localhost' IDENTIFIED BY '{p}';" +
             $"ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '{p}';" +
             "FLUSH PRIVILEGES;";
-        var (code, outp) = Mysql($"-e \"{sql}\"");
+        var (code, outp) = Mysql(sql);
         if (code != 0) throw new BhException("set root password failed:\n" + outp);
         var cfg = Config.Load(); cfg.RootPassword = newPw; cfg.Save();
     }
 
-    private static (int code, string output) Mysql(string sqlArgs)
+    /// <summary>Run SQL as root. Neither the root password nor the SQL (it can hold a new password) goes on the
+    /// command line, which other programs can read: the password travels in MYSQL_PWD, the SQL through stdin.</summary>
+    private static (int code, string output) Mysql(string sql)
     {
         // Use the client that MATCHES the running engine (a MariaDB client can't load MySQL's
         // caching_sha2_password plugin, and vice-versa) and tell it where its auth-plugin DLLs live —
@@ -51,14 +52,20 @@ public static class Database
         var pdArg = Directory.Exists(pdir) ? $"--plugin-dir=\"{pdir}\" " : "";
         var psi = new ProcessStartInfo
         {
-            FileName = cli, Arguments = $"{BaseArgs} {pdArg}{sqlArgs}",
+            FileName = cli, Arguments = $"{BaseArgs} {pdArg}-N",
             UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, StandardInputEncoding = new System.Text.UTF8Encoding(false),
             RedirectStandardOutput = true, RedirectStandardError = true,
             WorkingDirectory = bin,
         };
-        var p = Process.Start(psi)!;
+        var pw = Config.Load().RootPassword;
+        if (pw.Length > 0) psi.Environment["MYSQL_PWD"] = pw; else psi.Environment.Remove("MYSQL_PWD");
+        using var p = Process.Start(psi)!;
+        var errTask = p.StandardError.ReadToEndAsync();
+        // A refused login ends the client before it reads: its own message says why, not our broken pipe.
+        try { p.StandardInput.Write(sql); p.StandardInput.Close(); } catch (IOException) { }
         var outp = p.StandardOutput.ReadToEnd();
-        var err = p.StandardError.ReadToEnd();
+        var err = errTask.GetAwaiter().GetResult();
         p.WaitForExit();
         // MariaDB's client prints a harmless "--ssl-verify-server-cert is disabled … passwordless
         // login" warning to stderr on local logins. Drop it so it can't be mistaken for a database
@@ -76,7 +83,7 @@ public static class Database
     public static IReadOnlyList<string> List()
     {
         if (!DbServer.Running()) return Array.Empty<string>();
-        var (code, outp) = Mysql("-N -e \"SHOW DATABASES;\"");
+        var (code, outp) = Mysql("SHOW DATABASES;");
         if (code != 0) return Array.Empty<string>();
         return outp.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                    .Where(d => !d.StartsWith("WARNING", StringComparison.OrdinalIgnoreCase) && !d.Contains(' '))
@@ -89,7 +96,7 @@ public static class Database
         ValidName(name);
         if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
         var (code, outp) = Mysql(
-            $"-e \"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\"");
+            $"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
         if (code != 0) throw new BhException("create failed:\n" + outp);
         return name;
     }
@@ -98,7 +105,7 @@ public static class Database
     {
         ValidName(name);
         if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
-        var (code, outp) = Mysql($"-e \"DROP DATABASE IF EXISTS `{name}`;\"");
+        var (code, outp) = Mysql($"DROP DATABASE IF EXISTS `{name}`;");
         if (code != 0) throw new BhException("drop failed:\n" + outp);
     }
 
@@ -106,7 +113,7 @@ public static class Database
     public static bool HasUser(string name)
     {
         if (!DbServer.Running()) return false;
-        var (code, outp) = Mysql($"-N -e \"SELECT COUNT(*) FROM mysql.user WHERE user='{Esc(name)}';\"");
+        var (code, outp) = Mysql($"SELECT COUNT(*) FROM mysql.user WHERE user='{Esc(name)}';");
         return code == 0 && int.TryParse(outp.Trim(), out var n) && n > 0;
     }
 
@@ -134,7 +141,7 @@ public static class Database
             $"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'localhost';" +
             $"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'127.0.0.1';" +
             "FLUSH PRIVILEGES;";
-        var (code, outp) = Mysql($"-e \"{sql}\"");
+        var (code, outp) = Mysql(sql);
         if (code != 0) throw new BhException("set password failed:\n" + outp);
     }
 

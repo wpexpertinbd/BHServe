@@ -1,0 +1,71 @@
+#!/bin/bash
+# macOS: ports 80/443 handed to an nginx that runs as the user. For a throw-away CI machine with password-less
+# sudo only: it installs packages, changes the firewall and replaces /etc/sudoers.d/bhserve.
+set -euo pipefail
+[ "${BHSERVE_E2E:-}" = 1 ] || { echo "CI only (BHSERVE_E2E=1)"; exit 2; }
+cd "$(dirname "$0")/../.."
+E="$PWD/engine/bhserve"; e(){ /bin/bash "$E" "$@" </dev/null; }; r(){ sudo /bin/bash "$E" "$@" </dev/null; }
+H="$HOME/.bhserve"; RULES=/etc/pf.anchors/com.biswashost.bhserve; DAEMON=/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist
+fail(){ echo "FAIL: $*"; tail -5 "$H/logs/nginx-error.log" 2>/dev/null; sudo pfctl -a com.apple/250.BHServe -s nat 2>/dev/null; exit 1; }
+owner(){ ps -axo user,command | awk '/nginx: maste[r]/{print $1}' | sort -u | tr '\n' ' '; }
+get(){ curl -sk -m 5 --resolve demo.test:80:127.0.0.1 --resolve demo.test:443:127.0.0.1 "$@"; }
+serves(){ # the page answers on both ports and PHP sees the port the browser used
+  [ "$(get http://demo.test/)" = "php 80" ] || fail "$1: http → $(get -i http://demo.test/ | head -20)"
+  [ "$(get https://demo.test/)" = "php 443" ] || fail "$1: https → $(get -i https://demo.test/ | head -20)"
+  echo "ok: $1"
+}
+clean(){ [ ! -e "$RULES" ] && [ ! -e "$DAEMON" ] && ! sudo pfctl -a com.apple/250.BHServe -s nat 2>/dev/null | grep rdr || fail "$1: something was left behind"; }
+
+e init
+brew install nginx php@8.5 </dev/null
+sudo pkill -x httpd || true
+e site add demo --php 8.5 || true
+root="$(sed -n 's/^ *root "\(.*\)";.*/\1/p' "$H/nginx/sites/demo.conf")"
+mkdir -p "$root/sub"; echo '<?php echo "php ".$_SERVER["SERVER_PORT"];' > "$root/index.php"; echo hi > "$root/sub/index.html"
+rm -f "$root/index.html"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=demo.test -keyout "$H/certs/demo.test-key.pem" -out "$H/certs/demo.test.pem" 2>/dev/null
+e site php demo 8.5; e start php@8.5
+
+echo "== how it was up to 2.0.2: a sudo rule and a root nginx"
+printf '# BHServe — let %s control nginx (binds :80/:443) without a password.\n%s ALL=(root) NOPASSWD: %s/bin/nginx\n' "$USER" "$USER" "$(brew --prefix)" | sudo tee /etc/sudoers.d/bhserve >/dev/null
+sudo chmod 440 /etc/sudoers.d/bhserve
+e start nginx; [ "$(owner)" = "root " ] || fail "expected a root nginx, got: $(owner)"
+serves "before"
+e api | grep '"rootNginx":true' >/dev/null || fail "api doesn't offer the change"
+
+echo "== another program on our port: refuse, leave all as it was"
+nc -lk 127.0.0.1 20080 >/dev/null 2>&1 & np=$!; sleep 1
+if r helper install; then fail "installed on a taken port"; fi
+kill "$np"; clean "refused"; [ -f /etc/sudoers.d/bhserve ] || fail "the old rule is gone"
+serves "after a refusal"
+
+echo "== the change"
+r helper install
+[ "$(owner)" = "$USER " ] || fail "nginx runs as: $(owner)"
+[ ! -e /etc/sudoers.d/bhserve ] || fail "the old sudo rule is still there"
+[ "$(stat -f '%Su %Lp' "$RULES") $(stat -f '%Su %Lp' "$DAEMON")" = "root 644 root 644" ] || fail "file rights"
+serves "after"
+loc="$(get -i http://demo.test/sub | tr -d '\r' | sed -n 's/^Location: //p')"; [ "$loc" = /sub/ ] || fail "redirect goes to '$loc'"
+e api | grep '"helper":true.*"rootNginx":false' >/dev/null || fail "api"
+curl -s -m 5 -o /dev/null http://unknown.test --resolve unknown.test:80:127.0.0.1 && fail "an unknown name is answered" || true
+[ -z "$(find "$H/logs" "$H/run" -user root)" ] || fail "root's files in the user's folder"
+
+echo "== every way to start and stop"
+e restart nginx; serves "restart"; e stop nginx; [ -z "$(owner)" ] || fail "still runs"
+r start nginx; [ "$(owner)" = "$USER " ] || fail "admin start: $(owner)"; serves "admin start"
+r stop all; [ -z "$(owner)" ] || fail "stop all"; r start all; e start php@8.5; [ "$(owner)" = "$USER " ] || fail "start all: $(owner)"; serves "admin start all"
+e site add two --php 8.5 || true; e site disable two; e site enable two; serves "reload after a new site"
+
+echo "== another program throws the rules out"
+sudo pfctl -q -a com.apple/250.BHServe -F nat 2>/dev/null; get http://demo.test/ >/dev/null && fail "the rules were still there" || true
+for i in $(seq 1 80); do get http://demo.test/ >/dev/null && break; sleep 1; done; serves "they came back after ${i}s"
+sudo pfctl -q -f /etc/pf.conf 2>/dev/null; serves "main rules loaded again"
+
+echo "== other ports, and back"
+e config set http_port 81; r restart nginx
+[ "$(curl -s -m 5 --resolve demo.test:81:127.0.0.1 http://demo.test:81/)" = "php 81" ] || fail "port 81"
+e config set http_port 80; r restart nginx; serves "port 80 again"
+r helper uninstall; clean "uninstall"; [ -z "$(owner)" ] || fail "nginx after uninstall"
+r start nginx; [ "$(owner)" = "$USER " ] || fail "set up again: $(owner)"; serves "set up again"
+r helper uninstall; clean "end"
+echo "all good"

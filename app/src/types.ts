@@ -55,6 +55,8 @@ export interface Snapshot {
   services: Service[];
   sites: Site[];
   helper?: boolean;
+  /** macOS: nginx still runs as root through the old sudo rule. */
+  rootNginx?: boolean;
   brew?: boolean;
   cloudflared?: boolean;
   loginitem?: boolean;

@@ -8,6 +8,7 @@ import { Confirm } from "../ui";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useUpdater, UpdateConfirm, RELEASES_PAGE } from "../updater";
 import { oneLine, validPort } from "./settings/managed";
+import { LoginBlockedCard } from "./MacHints";
 import "./settings.css";
 
 /** SettingsView.load: picker keys are "php@8.4" style. */
@@ -141,8 +142,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
       <Section title="Startup">
         <Toggle label="Launch BHServe at login" on={!!s.snap?.loginitem} disabled={s.busy}
           onChange={(v) => s.runUser(["loginitem", v ? "enable" : "disable"], v ? "enabling start-at-login…" : "disabling start-at-login…")} />
-        {/* TODO(bridge): macOS "Blocked by macOS — Login Items › Allow in the Background" banner + "Open Login Items"
-            needs SMAppService.statusForLegacyPlist / openSystemSettingsLoginItems. */}
+        <LoginBlockedCard />
         <Toggle label="Start services when BHServe launches" on={!!c.autostart} disabled={s.busy}
           onChange={(v) => s.runUser(["config", "set", "autostart", v ? "true" : "false"], "saving startup setting…")} />
         <Field label="Basic setup">
@@ -160,7 +160,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
                 🔓 Enable password-less control (one-time)
               </button>
             </div>
-            <Help>{!mac ? "Start and Stop ask for your password each time. This one-time step opens ports 80 and up to normal users on this computer, so nginx and PHP run as you instead of root, and lets you start and stop the databases. Then BHServe never asks for that again, and can start by itself after a restart." : <>nginx binds :80/:443 (root), so Start/Stop asks for your password each time. This installs a one-time sudoers rule so it never asks again — and lets BHServe auto-start at login without a prompt.</>}</Help>
+            <Help>{!mac ? "Start and Stop ask for your password each time. This one-time step opens ports 80 and up to normal users on this computer, so nginx and PHP run as you instead of root, and lets you start and stop the databases. Then BHServe never asks for that again, and can start by itself after a restart." : "Start and Stop ask for your password each time. This one-time step makes macOS pass ports 80 and 443 on to nginx, so nginx runs as you instead of root. Then BHServe never asks for that again, and can start by itself at login."}</Help>
           </>
         ))}
         {helperBusy && <div className="busy-note"><span className="spinner" /> {s.snap?.helper ? "removing helper…" : "installing helper…"}</div>}
@@ -209,7 +209,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
       {askRemoveHelper && (
         <Confirm
           title="Remove password-less control?"
-          body="The sudoers rule is removed. Starting or stopping nginx will ask for your password again, and auto-start at login will prompt."
+          body={mac ? "Your sites stop. The next Start asks for your password once and sets it up again." : "Your sites stop. After that, Start and Stop ask for your password each time."}
           action="Remove"
           onNo={() => setAskRemoveHelper(false)}
           onYes={() => helper("uninstall")}

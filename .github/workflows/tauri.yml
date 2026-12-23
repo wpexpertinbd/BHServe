@@ -8,7 +8,7 @@ name: tauri app
 on:
   push:
     branches: [master, tauri-phase1]
-    paths: ["app/**", "engine/**", "linux/tests/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
+    paths: ["app/**", "engine/**", "linux/tests/**", "macos/tests/**", "macos/packaging/pkg-scripts/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -133,6 +133,23 @@ jobs:
             $p.WaitForExit(); "$($o.Result) $($e.Result)"; if ($p.ExitCode -ne 0) { throw "start $k failed" }
           }
           foreach ($port in 80, 3306, 8080, 6379, 11211, 8025, 5432, 27017) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port" } }
+          # A database password with a space, both quotes and a backslash works everywhere, then goes again.
+          $env:BHSERVE_DB_PASSWORD = "a b'c`"d\e"
+          & $cli db root-passwd; if ($LASTEXITCODE -ne 0) { throw "root password" }
+          & $cli db create shopq; if ($LASTEXITCODE -ne 0) { throw "create with a user password" }
+          $env:BHSERVE_DB_PASSWORD = ""
+          if (-not ((& $cli db list --json | ConvertFrom-Json) | Where-Object { $_.name -eq "shopq" -and $_.hasUser })) { throw "list with a root password" }
+          $sql = (Get-ChildItem "$env:LOCALAPPDATA\BHServe\bin" -Recurse -Include mariadb.exe, mysql.exe | Select-Object -First 1).FullName
+          foreach ($u in "root", "shopq") {
+            $env:MYSQL_PWD = "a b'c`"d\e"; "SELECT 'in';" | & $sql -N -u $u -h 127.0.0.1; if ($LASTEXITCODE -ne 0) { throw "login as $u with the password" }
+            $env:MYSQL_PWD = "wrong"; "SELECT 'in';" | & $sql -N -u $u -h 127.0.0.1; if ($LASTEXITCODE -eq 0) { throw "$u gets in with a wrong password" }
+          }
+          Remove-Item Env:MYSQL_PWD; $LASTEXITCODE = 0
+          & $cli stop mariadb; Start-Sleep 2; if (Get-Process mariadbd, mysqld -ErrorAction SilentlyContinue) { throw "mariadb still runs" }
+          & $cli start mariadb; if ($LASTEXITCODE -ne 0) { throw "mariadb with a root password" }
+          & $cli db drop shopq; if ($LASTEXITCODE -ne 0) { throw "drop" }
+          & $cli db root-passwd; if ($LASTEXITCODE -ne 0) { throw "root password removal" }
+          if ((& $cli db root-status) -notmatch "blank") { throw "the root password is still there" }
           & $cli db create shopm --engine mongodb; if ($LASTEXITCODE -ne 0) { throw "mongodb create" }
           if (-not ((& $cli db list --json | ConvertFrom-Json) | Where-Object { $_.name -eq "shopm" -and $_.engine -eq "mongodb" })) { throw "mongodb list" }
           # Nobody can click Windows' certificate prompt here: make mkcert's CA and trust it machine-wide, which has no prompt.
@@ -183,6 +200,16 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
       - run: npm ci && npx tauri build --bundles app
         working-directory: app
+
+  macos-nginx:
+    name: macOS (nginx as the user)
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: macos/tests/nginx-as-user.sh
+        env: { BHSERVE_E2E: 1, HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALL_CLEANUP: 1 }
 
   macos-mongodb:
     name: macOS (MongoDB and Adminer)

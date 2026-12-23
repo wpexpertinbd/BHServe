@@ -6,6 +6,7 @@ import { shortVersion, type Site } from "../types";
 import { Dot } from "../ui";
 import { Icon, type IconName } from "../icons";
 import { openFolder } from "./sites/bridge";
+import { LoginBlockedCard, RootNginxCard } from "./MacHints";
 import "./dashboard.css";
 
 export const SYSTEM_SITES = ["phpmyadmin", "adminer", "mailpit"];
@@ -91,6 +92,8 @@ export default function Dashboard({ go }: { go(page: string): void }) {
       </div>
 
       {os === "linux" && web?.installed && (!snap.helper || !snap.loginitem) && <AutoStartCard />}
+      <RootNginxCard />
+      <LoginBlockedCard />
 
       <section>
         <div className="section-head">

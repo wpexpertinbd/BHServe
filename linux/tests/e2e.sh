@@ -99,6 +99,24 @@ t "and not through a tunnel" [ "$(signon -H 'CF-Connecting-IP: 203.0.113.5')" = 
 t "nor for another Linux user" [ "$(runuser -u nobody -- curl -sk -o /dev/null -w '%{http_code}' https://phpmyadmin.test/bhserve-signon.php)" = 403 ]
 ln -sfn /etc/bhserve-canary "$B/run/adminer-login.new"; rm -f "$B/apps/adminer/bhserve-login.php"; adm adminer install >/dev/null 2>&1
 t "root did not write through a link in the user's folder" test ! -e /etc/bhserve-canary
+# Links planted where site actions write: root must not follow any of them.
+plant(){ ln -sfn /etc/bhserve-canary "$1"; chown -h "$U" "$1"; }
+plant "$B/nginx/sites/trap.conf"; plant "$B/certs/trap.test.pem"; plant "$B/certs/trap.test-key.pem"; plant "$B/apache/sites/trap.conf"
+adm site add trap --type php --server apache >/dev/null 2>&1; adm secure trap.test >/dev/null 2>&1
+adm nodesite add trap --fe-dir "$H" --fe-port 3999 >/dev/null 2>&1
+t "a site action did not write through links" test ! -e /etc/bhserve-canary
+rm -f "$B"/nginx/sites/trap.conf "$B"/apache/sites/trap.conf "$B"/certs/trap.test*.pem "$B"/node-sites/trap.json
+t "HTTPS off" adm unsecure demo.test
+t "its certificate is gone" test ! -e "$B/certs/demo.test.pem"
+t "HTTPS on again" adm secure demo.test
+t "https works after that" https demo.test "website is live"
+t "another web server for the site" adm site server demo apache
+t "https through apache" https demo.test "website is live"
+t "and back" adm site server demo nginx
+t "https through nginx" https demo.test "website is live"
+t "a site can go" adm site rm rl --purge
+t "its files and address are gone" bash -c "[ ! -e '$B/nginx/sites/rl.conf' ] && ! grep -q ' rl\.test' /etc/hosts"
+t "site files belong to the user" bash -c "[ -z \"\$(find $H/BHServe ! -user $U -print -quit)\" ]"
 t "a local user without a role stays out" not runuser -u nobody -- psql -d postgres -c 'select 1'
 t "MongoDB installs" adm install mongodb
 t "PHP can use it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; v=\$(adm api | grep -o '\"default_php\":\"[^\"]*' | grep -o '[0-9.]*\$'); php\$v -m | grep -ix mongodb"

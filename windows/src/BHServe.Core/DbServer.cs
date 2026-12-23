@@ -44,13 +44,15 @@ public static class DbServer
     public static bool ActiveIsMariadb => ActiveEngine() == "mariadb";
     public static bool Initialized => InitializedFor(DefaultEngine());
 
-    private static (int code, string output) RunWait(string exe, string args)
+    /// <summary><paramref name="pw"/>: the database password. It goes in MYSQL_PWD, never on the command line.</summary>
+    private static (int code, string output) RunWait(string exe, string args, string pw = "")
     {
         var psi = new ProcessStartInfo
         {
             FileName = exe, Arguments = args, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(exe)!,
         };
+        if (pw.Length > 0) psi.Environment["MYSQL_PWD"] = pw;
         using var p = ChildProc.Start(psi)!;   // dispose: each call otherwise leaks a handle + 2 pipes
         var outp = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
         p.WaitForExit();
@@ -253,7 +255,7 @@ public static class DbServer
         // error text, which is what we had before the wait was added.
         WaitReady();
         var pw = Config.Load().RootPassword;
-        var (code, outp) = RunWait(exe, $"-u root -h 127.0.0.1 -P {Port} {(pw.Length > 0 ? $"-p{pw} " : "")}");
+        var (code, outp) = RunWait(exe, $"-u root -h 127.0.0.1 -P {Port}", pw);
         return code == 0 ? "system tables upgraded (mariadb-upgrade)"
                          : $"mariadb-upgrade reported: {outp.Trim()}";
     }
@@ -264,7 +266,7 @@ public static class DbServer
         if (admin is not null && File.Exists(admin) && Running())
         {
             var pw = Config.Load().RootPassword;
-            RunWait(admin, $"-u root {(pw.Length > 0 ? $"-p{pw} " : "")}-h 127.0.0.1 -P {Port} --connect-timeout=5 shutdown");
+            RunWait(admin, $"-u root -h 127.0.0.1 -P {Port} --connect-timeout=5 shutdown", pw);
         }
         try
         {

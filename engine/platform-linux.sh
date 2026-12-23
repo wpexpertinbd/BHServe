@@ -1974,8 +1974,59 @@ probe_version(){
   _bh_shared_probe_version "$1"
 }
 
+# ── Root does not write into the user's folders ──────────────────────────────
+# ~/.bhserve and the sites belong to the user, so any program of theirs could put a link there and make
+# root write through it somewhere else. As root we therefore run the functions that write there as the user
+# (`_fn`), and keep for root what needs root: /etc/hosts, services, and the web servers in the old mode.
+_bh_as_user_fn(){ BHSERVE_USER_PART=1 _bh_run_user _fn "$@"; }
+_bh_wrap(){ # function wrapper: root → wrapper, user → the function itself
+  local f="$1"
+  eval "$(declare -f "$f" | sed "1s/^$f/_bh_own_$f/")"
+  eval "$f(){ if _bh_other_user; then $2 $f \"\$@\"; else _bh_own_$f \"\$@\"; fi; }"
+}
+# OpenLiteSpeed keeps its sites in root's own folder.
+_bh_write_fn(){
+  if [ "$1" = render_site_vhost ] && [ "${6:-}" = ols ]; then "_bh_own_$1" "${@:2}"; return; fi
+  if [ "$1" = tool_autosecure ]; then _bh_ca_trust >/dev/null || true; fi   # the system's trust store is root's
+  _bh_as_user_fn "$@"
+}
+# Site actions: all of it as the user, then root brings the servers in line.
+_bh_site_fn(){
+  local fn="$1" a prev="" type="" root="" rc=0 k; shift
+  for a in "$@"; do case "$prev" in --type) type="$a" ;; --root) root="$a" ;; esac; prev="$a"; done
+  # OpenLiteSpeed, and a folder outside the user's home that only root can make, still go the old way.
+  case " $* " in *" ols "*|*" openlitespeed "*) "_bh_own_$fn" "$@"; return ;; esac
+  if [ -d "$LSWS_ROOT" ] || { [ -n "$root" ] && [ "${root#"$HOME"/}" = "$root" ]; }; then "_bh_own_$fn" "$@"; return; fi
+  case "$fn" in *secure|site_add) _bh_ca_trust >/dev/null || true ;; esac
+  case "$type" in ""|others) ;; *) db_ready_rootblank || true ;; esac
+  _bh_as_user_fn "$fn" "$@" || rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  for k in $(site_php_keys); do
+    if svc_installed "$k" && ! fpm_running "$k"; then fpm_start "$k" >/dev/null 2>&1 || true; fi
+  done
+  if have_apache_sites && ! apache_running; then apache_start >/dev/null 2>&1 || true; else apache_reload; fi
+  case "$fn" in
+    *secure) hosts_sync_all; nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)" ;;
+    *) maybe_reload_nginx ;;
+  esac
+}
+for _f in render_nginx_main migrate_vhost_binds render_apache_main apache_heal_vhosts render_fpm_pool json_set \
+          enable_svc disable_svc tool_autosecure render_nginx_proxy_site render_nginx_ols_proxy_vhost render_site_vhost; do _bh_wrap "$_f" _bh_write_fn; done
+for _f in site_add site_rm site_set_php site_set_root site_set_server site_toggle site_subdomain \
+          nodesite_add nodesite_rm nodesite_start nodesite_stop pysite_add pysite_rm pysite_start pysite_stop \
+          cmd_secure cmd_unsecure cmd_resecure; do _bh_wrap "$_f" _bh_site_fn; done
+unset _f
+# The user's half of such a run: servers and /etc/hosts are root's half, right after it.
+if [ "${BHSERVE_USER_PART:-}" = 1 ] && [ "$(id -u)" != 0 ]; then
+  for _f in hosts_sync_all nginx_reload maybe_reload_nginx nginx_start nginx_restart fpm_start apache_start apache_reload _bh_ca_trust; do
+    eval "$_f(){ :; }"
+  done
+  unset _f
+fi
+
 # Linux-only verb, not in the shared dispatch: intercept it here (platform-linux.sh is sourced just
 # before the shared `case`), so the shared engine + macOS build stay untouched.
 case "${1:-}" in
   self-update|self_update|selfupdate) cmd_self_update "${@:2}"; exit $? ;;
+  _fn) [ "$(id -u)" != 0 ] && [ "${BHSERVE_USER_PART:-}" = 1 ] && declare -F "${2:-}" >/dev/null || exit 2; shift; "$@"; exit $? ;;
 esac

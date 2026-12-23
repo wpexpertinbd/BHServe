@@ -1,5 +1,7 @@
 mod engine;
 mod host;
+#[cfg(target_os = "macos")]
+mod login_items;
 mod metrics;
 mod replaced;
 #[cfg(windows)]
@@ -121,6 +123,21 @@ fn host_state(tld: String) -> serde_json::Value {
     serde_json::json!({ "dnsNeedsAdmin": dns_needs_admin })
 }
 
+/// macOS: BHServe's start at login is switched off in System Settings.
+#[tauri::command]
+async fn login_blocked() -> bool {
+    #[cfg(target_os = "macos")]
+    return login_items::blocked();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+#[tauri::command]
+fn open_login_items() {
+    #[cfg(target_os = "macos")]
+    login_items::open_settings();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The desktop matches a window to its icon by this name (Wayland app_id / X11 WM_CLASS). Without
@@ -162,7 +179,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            engine_api, engine_run, engine_info, host_state, phpini_read, phpini_write, app_quit,
+            engine_api, engine_run, engine_info, host_state, login_blocked, open_login_items, phpini_read, phpini_write, app_quit,
             pick_folder, open_in_editor, open_terminal, open_folder, env_read, env_write,
             update_check, update_install, open_homebrew_installer, shell_path_shadows,
             tray_links, system_metrics

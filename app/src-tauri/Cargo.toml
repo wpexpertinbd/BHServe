@@ -20,6 +20,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 [target.'cfg(target_os = "linux")'.dependencies]
 glib = "0.22"   # the version Tauri already uses (one copy)
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"   # both: the versions Tauri already uses
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
