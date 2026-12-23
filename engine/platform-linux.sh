@@ -1196,42 +1196,52 @@ db_secure_bind(){
 # ── self-update (CLI convenience) ─────────────────────────────────────────────
 # Fetch + install the newest BHServe .deb straight from GitHub releases, so terminal users don't have
 # to track version numbers or chase download URLs. (The desktop app has its own in-app updater.)
+# Like the app, it only installs what BiswasHost signed: this is the public half of the release key (app: update_key.in).
+BHS_RELEASE_KEY='MCowBQYDK2VwAyEA2+9mHvpBVljAQZ/Gk1wK7N2Dhz1LvC7AYjiJNb6/A2c='
+# <file> <asset name> <file.sig>: the signature covers a label, the asset's name and its sha256.
+bhs_signed(){
+  local d ok=1; d="$(mktemp -d)" || return 1
+  printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$BHS_RELEASE_KEY" > "$d/key"
+  if { printf 'BHServe release installer v1\0%s\0' "$2"; openssl dgst -sha256 -binary "$1"; } > "$d/msg" 2>/dev/null \
+    && tr -d ' \r\n' < "$3" | openssl base64 -d -A > "$d/sig" 2>/dev/null \
+    && openssl pkeyutl -verify -pubin -inkey "$d/key" -rawin -in "$d/msg" -sigfile "$d/sig" >/dev/null 2>&1; then ok=0; fi
+  rm -r "$d"; return $ok
+}
 cmd_self_update(){
-  local api url latest cur tmp
+  local feed arch name latest cur tmp now base="https://github.com/wpexpertinbd/BHServe/releases"
   # `|| true` on every command substitution: the engine runs under `set -e`, where a failing curl/
   # dpkg-query in `var="$(…)"` would abort the function before our own error handling runs.
   cur="$(dpkg-query -W -f='${Version}' bhserve 2>/dev/null || true)"
+  arch="$(dpkg --print-architecture 2>/dev/null || true)"
   hdr "Checking for the latest BHServe release…"
-  api="$(curl $_CURL_HTTPS -fsSL "https://api.github.com/repos/wpexpertinbd/BHServe/releases?per_page=20" 2>/dev/null || true)"
-  [ -n "$api" ] || { no "couldn't reach GitHub (offline, or API rate-limited — retry shortly)"; return 1; }
-  case "$api" in *'rate limit'*) no "GitHub API rate limit hit — wait ~1 min and retry (or grab the .deb from the releases page)"; return 1 ;; esac
-  # Pin the host: escaped dots (github\.com, not github<any>com) so the asset URL can't be spoofed to
-  # a look-alike host in a tampered API body.
-  url="$(printf '%s\n' "$api" | grep -oE 'https://github\.com/[^"]*bhserve_[0-9.]+_all\.deb' | head -1 || true)"
-  [ -n "$url" ] || { no "no Linux .deb asset found in the latest releases"; return 1; }
-  # Belt-and-suspenders host allowlist before we hand the URL to curl.
-  case "$url" in https://github.com/*) ;; *) no "refusing non-GitHub download URL"; return 1 ;; esac
-  latest="$(printf '%s' "$url" | sed -E 's#.*bhserve_([0-9.]+)_all\.deb#\1#' || true)"
+  command -v openssl >/dev/null || { no "openssl is needed to check the update — run: sudo apt install openssl"; return 1; }
+  # The releases feed, not the API: that one allows only 60 lookups an hour for everybody behind one internet address.
+  feed="$(curl $_CURL_HTTPS -fsSL "$base.atom" 2>/dev/null || true)"
+  [ -n "$feed" ] || { no "couldn't reach GitHub — try again later, or download from $base"; return 1; }
+  # Only the version is taken from the answer; the address is always our own releases page.
+  latest="$(printf '%s\n' "$feed" | grep -oE '/releases/tag/linux-v[0-9]+(\.[0-9]+)+"' | sed -E 's#.*linux-v(.*)"#\1#' | sort -V | tail -1 || true)"
+  [ -n "$latest" ] || { no "no Linux release found — see $base"; return 1; }
   info "installed: ${cur:-unknown}    latest: $latest"
-  if [ -n "$cur" ] && [ "$cur" = "$latest" ]; then ok "already up to date ($cur)"; return 0; fi
-  tmp="$(mktemp -d)"
+  if [ -n "$cur" ] && dpkg --compare-versions "$cur" ge "$latest"; then ok "already up to date ($cur)"; return 0; fi
+  name="bhserve_${latest}_$arch.deb"; tmp="$(mktemp -d)"
   hdr "Downloading + installing $latest…"
-  # No --allow-downgrades: self-update only moves forward; a forced downgrade is never a normal update.
-  if ! curl $_CURL_HTTPS -fsSL "$url" -o "$tmp/bhserve.deb"; then
-    rm -rf "$tmp"; no "self-update failed (download error)"; return 1
+  if ! curl $_CURL_HTTPS -fsSL "$base/download/linux-v$latest/$name" -o "$tmp/$name" \
+    || ! curl $_CURL_HTTPS -fsSL "$base/download/linux-v$latest/$name.sig" -o "$tmp/$name.sig"; then
+    rm -r "$tmp"; no "couldn't download $name — see $base"; return 1
+  fi
+  if ! bhs_signed "$tmp/$name" "$name" "$tmp/$name.sig"; then
+    rm -r "$tmp"; no "the download is not signed by BiswasHost — nothing was installed"; return 1
   fi
   # Install via `dpkg -i` (upgrades in place) then `apt-get -f install` to pull any new deps — NOT
   # `apt-get install <path.deb>`, which fails on apt 2.9+ (Ubuntu 25.04+) with "Unsupported file".
   # dpkg -i exits non-zero when a dep is missing (leaves the pkg unpacked); apt-get -f then configures
   # it + installs the deps — so run apt-get -f unconditionally, then VERIFY the installed version.
-  $SUDO env DEBIAN_FRONTEND=noninteractive dpkg -i "$tmp/bhserve.deb" >/dev/null 2>&1 || true
+  $SUDO env DEBIAN_FRONTEND=noninteractive dpkg -i "$tmp/$name" >/dev/null 2>&1 || true
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -f install -y >/dev/null 2>&1 || true
-  rm -rf "$tmp"
-  local now; now="$(dpkg-query -W -f='${Version}' bhserve 2>/dev/null || true)"
-  if [ "$now" = "$latest" ]; then
-    ok "updated ${cur:-?} → $latest — restart the BHServe app if it's open"; return 0
-  fi
-  no "self-update failed (dpkg/apt error) — grab the .deb from the releases page and run: sudo dpkg -i bhserve_${latest}_all.deb && sudo apt-get -f install -y"; return 1
+  rm -r "$tmp"
+  now="$(dpkg-query -W -f='${Version}' bhserve 2>/dev/null || true)"
+  if [ "$now" = "$latest" ]; then ok "updated ${cur:-?} → $latest"; return 0; fi
+  no "self-update failed (dpkg/apt error) — download $name from $base and run: sudo apt install ./$name"; return 1
 }
 
 # ── ionCube loaders (Linux override) ─────────────────────────────────────────

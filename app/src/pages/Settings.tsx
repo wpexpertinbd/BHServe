@@ -132,7 +132,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
             </>
           ))}
           {u.status.kind === "working" && <span className="busy-note"><span className="spinner" /> downloading and checking v{u.status.a.version}…</span>}
-          {u.status.kind === "installed" && <span className="pg-ok">✔ v{u.status.version} installed — quit and reopen BHServe to use it.</span>}
+          {u.status.kind === "installed" && <span className="pg-ok">✔ v{u.status.version} installed — BHServe is restarting…</span>}
           {u.status.kind === "failed" && <span className="pg-err">{u.status.message}</span>}
         </div>
         <Help>Updates come from BHServe's GitHub releases and are installed only when BiswasHost's signature checks out.</Help>

@@ -1,6 +1,7 @@
 mod engine;
 mod host;
 mod metrics;
+mod replaced;
 #[cfg(windows)]
 mod win;
 pub mod update;
@@ -37,6 +38,7 @@ async fn engine_api() -> Result<serde_json::Value, String> {
 async fn engine_run(args: Vec<String>, env: Option<Vec<(String, String)>>, admin: Option<bool>) -> Result<RunResult, String> {
     let e = eng()?;
     let env = env.unwrap_or_default();
+    let _busy = replaced::Busy::new();
     tauri::async_runtime::spawn_blocking(move || e.run(&args, &env, admin.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
@@ -152,6 +154,10 @@ pub fn run() {
                 api.prevent_close();
                 let _ = w.hide();
                 set_dock(w.app_handle(), false);
+                replaced::restart_if_replaced(w.app_handle(), true);
+            }
+            if let tauri::WindowEvent::Focused(true) = ev {
+                replaced::restart_if_replaced(w.app_handle(), false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -258,6 +264,7 @@ async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
         return Err("the update is already being installed".into());
     }
     let _release = Release;
+    let _busy = replaced::Busy::new();
     let a = FOUND.lock().map_err(|e| e.to_string())?.clone().ok_or("check for updates first")?;
     let path = update::download(&a).await?;
     let version = a.version.clone();
@@ -269,6 +276,11 @@ async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
         });
         Ok("quitting".into())
     } else {
+        drop(_busy);
+        tauri::async_runtime::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            replaced::restart_if_replaced(&app, false);
+        });
         Ok("installed".into())
     }
 }
@@ -291,6 +303,9 @@ fn app_quit(app: tauri::AppHandle) {
 }
 
 fn show_main(app: &tauri::AppHandle) {
+    if replaced::restart_if_replaced(app, false) {
+        return;
+    }
     set_dock(app, true);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();

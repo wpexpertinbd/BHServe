@@ -86,7 +86,7 @@ Version: $VERSION
 Section: web
 Priority: optional
 Architecture: $ARCH
-Depends: bash, sudo, curl, unzip, libnss3-tools, pkexec | policykit-1, libglib2.0-bin, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1
+Depends: bash, sudo, curl, openssl, unzip, libnss3-tools, pkexec | policykit-1, libglib2.0-bin, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1
 Recommends: software-properties-common
 Maintainer: BiswasHost <support@biswashost.com>
 Homepage: https://www.biswashost.com

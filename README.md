@@ -168,8 +168,7 @@ sudo apt install ./bhserve_*.deb
 bhserve-gui        # or launch “BHServe” from your apps menu
 ```
 
-If BHServe was open during an update, quit it from the tray and open it again.
-Future updates: **Settings ▸ Updates**.
+Future updates: **Settings ▸ Updates**, or `bhserve self-update` in a terminal.
 Debian/Ubuntu only (uses `apt`); tested on Ubuntu 24.04 + 26.04.
 
 ---

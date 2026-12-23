@@ -418,6 +418,16 @@ pub fn install(path: &std::path::Path, version: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    /// `bhserve self-update` checks the same signatures: its copy of the public key must be this one.
+    #[test]
+    fn terminal_updater_has_the_same_key() {
+        use base64::Engine;
+        let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+        der.extend_from_slice(&SIGNING_KEY);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        assert!(include_str!("../../../engine/platform-linux.sh").contains(&b64));
+    }
+
     fn sign(name: &str, data: &[u8], seed: [u8; 32]) -> String {
         use base64::Engine;
         use ed25519_dalek::Signer;
