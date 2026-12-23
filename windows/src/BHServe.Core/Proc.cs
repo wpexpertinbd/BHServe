@@ -101,7 +101,11 @@ public static class Proc
     /// path of ours, but their run file is written right after the start: a process that began at another time only
     /// got the same number.</summary>
     public static bool StartedWith(DateTime processStartUtc, DateTime runFileUtc) =>
-        processStartUtc > runFileUtc.AddSeconds(-30) && processStartUtc < runFileUtc.AddSeconds(2);
+        processStartUtc > runFileUtc.AddSeconds(-30) && processStartUtc < runFileUtc.AddSeconds(0.1);
+
+    /// <summary>"$PORT" in a run command, as on macOS and Linux (cmd.exe itself only knows %PORT%).</summary>
+    public static string WithPort(string cmd, int port) =>
+        System.Text.RegularExpressions.Regex.Replace(cmd, @"\$(\{PORT\}|PORT(?![A-Za-z0-9_]))", port.ToString());
 
     /// <summary>The live process a run file was written for, or 0.</summary>
     public static int FromRunFile(string runFile, int pid)

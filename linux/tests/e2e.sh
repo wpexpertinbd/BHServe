@@ -13,7 +13,7 @@ adm(){ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$UIDN" "
 usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E" "$@" </dev/null; }
 owner(){ ps -o user= -p "$(cat "$1" 2>/dev/null || echo 0)" | grep -qx "$U"; }
 web(){ ( exec 3<>/dev/tcp/127.0.0.1/80 ) 2>/dev/null; }
-https(){ local out; out="$(curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1/")" && grep -qi "$2" <<<"$out"; }
+https(){ local out; out="$(curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1")" && grep -qi "$2" <<<"$out"; }
 # $1 = home folder, $2 = text expected in the page or in Chrome's own log. No pipe: `grep -q` ends early, and
 # with pipefail the program it cuts off would count as a failure.
 # env -i: with the runner's own XDG_CONFIG_HOME Chrome can't write its files and crashes at start.
@@ -136,7 +136,7 @@ mariadb -e 'CREATE DATABASE mine'; adm site add mine --type php --server nginx >
 t "a site takes over no database of yours" adm site rm mine --purge
 t "yours is still there" hasdb mine
 t "a site can go" adm site rm rl --purge --expect-path "$H/BHServe/www/rl" --expect-db rl
-t "its database is gone" not hasdb rl
+t "its database is gone" bash -c 'all="$(mariadb -N -e "SHOW DATABASES")" && ! grep -qx rl <<<"$all"'
 # php.ini: what the editor shows is what the site's PHP uses, and it belongs to the user
 K="php@$(usr api | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["default_php"].replace("php@",""))')"; INI="$(usr php ini path "$K")"
 t "php.ini is the user's own copy" bash -c "[ -f '$INI' ] && [ \"\$(stat -c %U '$INI')\" = $U ] && case '$INI' in $B/*) ;; *) exit 1 ;; esac"
@@ -158,7 +158,7 @@ t "a local user without a role stays out" not runuser -u nobody -- psql -d postg
 t "MongoDB installs" adm install mongodb
 t "PHP can use it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; php${K#php@} -m | grep -ix mongodb"
 t "MongoDB starts" usr start mongodb
-t "only this computer can reach MongoDB" bash -c "ss -ltnH 'sport = :27017' | grep -q '127.0.0.1:27017' && ! ss -ltnH 'sport = :27017' | grep -v '127.0.0.1:27017'"
+t "only this computer can reach MongoDB" bash -c "ss -ltnH 'sport = :27017' | grep -q '127.0.0.1:27017' && ! ss -ltnH 'sport = :27017' | grep -vE '(127.0.0.1|\[::1\]):27017'"
 t "MongoDB database" usr db create shopm --engine mongodb
 t "it is in the list" bash -c "$(declare -f usr); $(declare -p E U H UIDN B); usr db list --json | grep -q 'shopm\",\"engine\":\"mongodb'"
 t "MongoDB's own databases are refused" not usr db create admin --engine mongodb

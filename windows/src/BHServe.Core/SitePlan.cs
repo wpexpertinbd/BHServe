@@ -33,13 +33,13 @@ public sealed class SiteMeta
     public static void Delete(string name) { try { File.Delete(FileOf(name)); } catch { } }
 
     /// <summary>A database was dropped by hand: one made later under the same name is not the site's any more.</summary>
-    public static void ForgetDatabase(string db)
+    public static void ForgetDatabase(string db, string? engine)
     {
         if (!Directory.Exists(Dir)) return;
         foreach (var f in Directory.EnumerateFiles(Dir, "*.json"))
         {
             var name = Path.GetFileNameWithoutExtension(f);
-            if (Load(name) is not { } m || !string.Equals(m.Database, db, StringComparison.OrdinalIgnoreCase)) continue;
+            if (Load(name) is not { } m || !string.Equals(m.Database, db, StringComparison.OrdinalIgnoreCase) || m.DbEngine != engine) continue;   // MySQL and MariaDB each have their own
             m.Database = ""; m.DbEngine = "";
             m.Save(name);
         }
@@ -93,9 +93,12 @@ public static class SitePlanner
             return ("", kind, $"{dir} is not inside your user folder or the sites folder. Delete it yourself if you no longer need it.");
         if (i.Protected.Any(p => p.Length > 0 && Holds(real, Real(Full(p)))))
             return ("", kind, $"{dir} holds more than this site.");
-        if (i.OtherFolders.Any(o => o.Length > 0 && Holds(real, Real(Full(o)))))
+        // The same folder, one inside it, or one around it (a site serving the whole sites folder uses none of them).
+        var shared = i.Protected.Where(p => p.Length > 0).Select(p => Real(Full(p))).ToList();
+        if (i.OtherFolders.Where(o => o.Length > 0).Select(o => Real(Full(o)))
+            .Any(o => Holds(real, o) || (Proc.IsUnder(real, o) && !shared.Any(p => Same(p, o)))))
             return ("", kind, $"{dir} is also used by another site.");
-        return (dir, kind, "");
+        return (real, kind, "");   // where it really is: a link that points elsewhere by the time of the answer is noticed
     }
 
     private static (string db, string why) Db(SitePlanInput i)
@@ -104,9 +107,20 @@ public static class SitePlanner
         if (db.Length == 0 || db != DbName(i.Name)) return ("", NoDbRecord);
         if (i.OtherSites.FirstOrDefault(s => string.Equals(DbName(s), db, StringComparison.OrdinalIgnoreCase)) is { } other)
             return ("", $"The site {other} uses the same database name ({db}).");
+        if (i.OtherFolders.FirstOrDefault(o => o.Length > 0 && NamesDatabase(o, db)) is { } user)
+            return ("", $"The site in {user} uses this database too.");
         if (i.Databases is not null && !i.Databases.Contains(db, StringComparer.OrdinalIgnoreCase))
             return ("", $"The database {db} does not exist any more.");
         return (db, "");
+    }
+
+    /// <summary>Do the settings of the app in this folder (WordPress, Laravel) name the database?</summary>
+    private static bool NamesDatabase(string folder, string db)
+    {
+        var rx = new Regex($@"DB_(NAME|DATABASE)['""]?\s*[=,]\s*['""]?{Regex.Escape(db)}(['""\s]|$)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        foreach (var f in new[] { "wp-config.php", ".env", Path.Combine("..", ".env") })
+            try { if (rx.IsMatch(File.ReadAllText(Path.Combine(folder, f)))) return true; } catch { }
+        return false;
     }
 
     /// <summary>null = the plan is what the user agreed to. An expected value of null was not given.</summary>

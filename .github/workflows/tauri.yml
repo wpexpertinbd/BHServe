@@ -182,8 +182,16 @@ jobs:
           $foreign = Start-Process "$other\nginx.exe" -WorkingDirectory $other -PassThru -WindowStyle Hidden; Start-Sleep 2
           if (-not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "the other nginx did not start (test)" }
           foreach ($k in "nginx", "mailpit", "php@8.5") { & $cli update $k; if ($LASTEXITCODE -ne 0) { throw "update $k" } }
-          & $cli start all; if ($LASTEXITCODE -ne 0) { throw "start all after the updates" }
+          Start-Sleep 2   # the update itself brings back what ran
           foreach ($port in 80, 8025) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port after the update" } }
+          if (-not (Get-Process php-cgi -ErrorAction SilentlyContinue)) { throw "PHP is off after the update" }
+          & $cli start all; if ($LASTEXITCODE -ne 0) { throw "start all after the updates" }
+          # What the real nginx refuses is not kept.
+          $broken = "$env:LOCALAPPDATA\BHServe\nginx\sites\broken.conf"; "nonsense;" | Set-Content -Encoding ascii $broken
+          & $cli config set http_port 8088; if ($LASTEXITCODE -eq 0) { throw "a change nginx refuses was accepted" }
+          if ((& $cli api | ConvertFrom-Json).config.http_port -ne 80) { throw "the refused port was kept" }
+          Remove-Item $broken; & $cli config set http_port 8088; if ($LASTEXITCODE -ne 0) { throw "(control) a good port" }
+          & $cli config set http_port 80; if ($LASTEXITCODE -ne 0) { throw "back to port 80" }
           # A database password with a space, both quotes and a backslash works everywhere, then goes again.
           $env:BHSERVE_DB_PASSWORD = "a b'c`"d\e"
           & $cli db root-passwd; if ($LASTEXITCODE -ne 0) { throw "root password" }
@@ -308,7 +316,7 @@ jobs:
           $e db create shopm --engine mongodb
           $e db list --json | grep -q '"shopm","engine":"mongodb"'
           lsof -nP -iTCP:27017 -sTCP:LISTEN | tee /dev/stderr | grep -q '127.0.0.1:27017'
-          if lsof -nP -iTCP:27017 -sTCP:LISTEN | tail -n +2 | grep -v '127.0.0.1:27017'; then echo "MongoDB listens on more than this computer"; exit 1; fi
+          if lsof -nP -iTCP:27017 -sTCP:LISTEN | tail -n +2 | grep -vE '(127\.0\.0\.1|\[::1\]):27017'; then echo "MongoDB listens on more than this computer"; exit 1; fi
           $e adminer install || true   # no nginx here: PHP's own server shows the same files
           (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -S 127.0.0.1:8799 >/dev/null 2>&1) &
           sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""

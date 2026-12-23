@@ -6,6 +6,7 @@ import { Confirm } from "../ui";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useUpdater, UpdateConfirm, RELEASES_PAGE } from "../updater";
 import { oneLine, phpKey, portNumber, portSteps } from "./sites/common";
+import { saveSettings } from "./saveSettings";
 import { LoginBlockedCard } from "./MacHints";
 import "./settings.css";
 
@@ -66,14 +67,10 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
   const save = async () => {
     if (!dirty || problems.length || s.busy) return;
     setHttpPort(String(http)); setHttpsPort(String(https));
-    const nginxUp = !!s.snap?.services.some((x) => x.key === "nginx" && x.running);
-    let needsRestart = false;
-    for (const [k, v] of changes) {
-      if (!(await s.runUser(["config", "set", k, v], "saving settings…"))) break;
-      needsRestart ||= ["tld", "http_port", "https_port"].includes(k);
-    }
-    // Also when a later one was refused: nginx must match what is saved by now.
-    if (needsRestart && nginxUp) await s.control("restart", "nginx");
+    await saveSettings(s, changes, {
+      tld: c.tld, http_port: String(c.http_port), https_port: String(c.https_port),
+      sites_root: c.sites_root, default_php: phpKey(c.default_php), default_web: c.default_web,
+    }, s.info?.os);
   };
 
   const helper = (verb: "install" | "uninstall") =>

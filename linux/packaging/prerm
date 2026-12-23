@@ -15,8 +15,13 @@ fi
 if [ -n "$uid" ] && getent passwd "$uid" >/dev/null; then
   bh(){ env -u PKEXEC_UID -u SUDO_UID -u SUDO_USER BHSERVE_OWNER_UID="$uid" ${home:+BHSERVE_HOME="$home"} "$E" "$@" </dev/null >/dev/null 2>&1; }
   bh loginitem disable || true     # start at boot, tray at login
-  bh helper uninstall || true      # stops nginx, Apache and PHP; removes the sudo rule and the port setting
+  # Removes the sudo rule and puts the port setting back. Without the file BHServe never changed that setting.
+  if [ -f "$PORTS" ]; then bh helper uninstall || true; fi
 fi
+# The web servers and PHP BHServe started itself, whoever owns them: they run on its config files.
+RUNS='^nginx: master process .*/\.bhserve/nginx/nginx\.conf|^php-fpm: master process \(.*/\.bhserve/php/|/apache2 -f [^ ]*/\.bhserve/apache/httpd\.conf'
+pkill -TERM -f "$RUNS" >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$RUNS" >/dev/null 2>&1 || break; sleep 0.5; done
 # Whatever the engine could not do: nothing may point to a program that is gone.
 if [ -f "$UNIT" ] && grep -q "$E" "$UNIT"; then systemctl disable bhserve.service >/dev/null 2>&1 || true; rm -f "$UNIT"; fi
 if [ -f /etc/systemd/system/bhserve-ols-watch.service ]; then

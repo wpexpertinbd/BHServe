@@ -149,7 +149,7 @@ export function siteRequirements(snap: Snapshot | null, type: string, php: strin
     if (server === "apache") reqs.push({ key: snap?.services.some((x) => x.key === "apache") ? "apache" : "httpd", label: "Apache" });
     if (server === "ols") reqs.push({ key: "openlitespeed", label: "OpenLiteSpeed" });
     if (type === "php" || type === "laravel" || type === "wordpress") {
-      const db = svcInstalled(snap, "mariadb") ? "mariadb" : svcInstalled(snap, "mysql") ? "mysql" : "mariadb";
+      const db = svcRunning(snap, "mysql") ? "mysql" : svcInstalled(snap, "mariadb") ? "mariadb" : svcInstalled(snap, "mysql") ? "mysql" : "mariadb";
       reqs.push({ key: php, label: `PHP ${php.replace("php@", "")}` });
       reqs.push({ key: db, label: db === "mysql" ? "MySQL" : "MariaDB" });
     }

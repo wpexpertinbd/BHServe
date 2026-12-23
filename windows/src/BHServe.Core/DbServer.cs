@@ -18,11 +18,17 @@ public static class DbServer
     private static bool InitializedFor(string engine) => Directory.Exists(Path.Combine(DataDirFor(engine), "mysql"));
     /// <summary>The engine started last: with both installed, that is the one the databases are in.</summary>
     private static string ChoiceFile => Path.Combine(Paths.Config, "db-engine");
-    private static string Choice() { try { return File.ReadAllText(ChoiceFile).Trim(); } catch { return ""; } }
+    internal static string Choice() { try { return File.ReadAllText(ChoiceFile).Trim(); } catch { return ""; } }
     public static void Choose(string engine)
     {
         if (engine is not ("mysql" or "mariadb") || Choice() == engine) return;
         try { Directory.CreateDirectory(Paths.Config); File.WriteAllText(ChoiceFile, engine); } catch { }
+    }
+
+    /// <summary>Back to the choice from before, "" = none was made.</summary>
+    internal static void RestoreChoice(string engine)
+    {
+        if (engine.Length > 0) Choose(engine); else try { File.Delete(ChoiceFile); } catch { }
     }
 
     /// <summary>Which engine to use: one that is installed, and switched on when that is asked for. With two left

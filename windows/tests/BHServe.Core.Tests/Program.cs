@@ -8,7 +8,7 @@ using BHServe.Core;
 // space in its name (Windows user names can have one), never in the real BHServe folder or hosts file.
 var tmp = Path.Combine(Path.GetTempPath(), $"bhserve tests {Environment.ProcessId}");
 Directory.CreateDirectory(tmp);
-tmp = new DirectoryInfo(tmp).FullName;
+tmp = new DirectoryInfo(tmp).FullName; if (tmp.StartsWith("/var/")) tmp = "/private" + tmp;   // macOS: /var is a link
 var home = Path.Combine(tmp, "home");
 Environment.SetEnvironmentVariable("BHSERVE_HOME", home);
 Environment.SetEnvironmentVariable("BHSERVE_SKIP_HOSTS", "1");
@@ -77,11 +77,28 @@ try
         Eq(SitePlanner.Make(Site("shop", shop, others: new[] { shop })).Path, "", "the same folder");
         Eq(SitePlanner.Make(Site("shop", shop, others: new[] { pub })).Path, "", "a folder inside it");
         Eq(SitePlanner.Make(Site("shop", shop, others: new[] { shop + "2" })).Path, shop, "a similar name");
+        Eq(SitePlanner.Make(Site("shop", pub, others: new[] { shop })).Path, "", "a folder around it");
+        Eq(SitePlanner.Make(Site("shop", shop, others: new[] { www })).Path, shop, "a site serving the whole sites folder");
     });
-    if (!OperatingSystem.IsWindows()) Test("plan: another site's folder reached through a link", () =>
+    Test("plan: links", () =>
     {
-        var link = Path.Combine(www, "link"); Directory.CreateSymbolicLink(link, shop);
-        Eq(SitePlanner.Make(Site("shop", shop, others: new[] { link })).Path, "");
+        // Windows: a junction, which needs no admin rights
+        void Link(string at, string to) { if (OperatingSystem.IsWindows()) Eq(Proc.Capture(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{at}\" \"{to}\"")).code, 0); else Directory.CreateSymbolicLink(at, to); }
+        var link = Path.Combine(www, "link"); Link(link, shop);
+        Eq(SitePlanner.Make(Site("shop", shop, others: new[] { link })).Path, "", "another site's folder reached through a link");
+        var first = SitePlanner.Make(Site("linked", link)); Eq(first.Path, shop, "the plan names the real folder");
+        Directory.Delete(link); Link(link, Dir("user", "www", "elsewhere"));
+        True(SitePlanner.Mismatch(SitePlanner.Make(Site("linked", link)), first.Path, null) is not null, "a link that points elsewhere now is refused");
+        Directory.Delete(link);
+    });
+    Test("plan: a database another site's settings name", () =>
+    {
+        var other = Dir("user", "www", "other site");
+        SitePlan P() => SitePlanner.Make(Site("shop", shop, Meta("shop"), dbs: new[] { "shop" }, others: new[] { other }));
+        File.WriteAllText(Path.Combine(other, "wp-config.php"), "define( 'DB_NAME', 'shop2' );\r\n"); Eq(P().Database, "shop", "a similar name");
+        File.WriteAllText(Path.Combine(other, "wp-config.php"), "define( 'DB_NAME', 'shop' );\r\n"); Eq(P().Database, "", "WordPress");
+        File.Delete(Path.Combine(other, "wp-config.php")); File.WriteAllText(Path.Combine(other, ".env"), "APP=x\r\nDB_DATABASE=shop\r\n"); Eq(P().Database, "", "Laravel");
+        Directory.Delete(other, true);
     });
     Test("plan: Node and Python projects stay", () => Eq(SitePlanner.Make(Site("shop", shop, app: "Node")).Path, ""));
     Test("plan: what the user agreed to must still be the plan", () =>
@@ -204,7 +221,7 @@ try
     Test("process: run file and start time belong together", () =>
     {
         var t = DateTime.UtcNow;
-        True(Proc.StartedWith(t, t.AddSeconds(1)), "just started"); True(!Proc.StartedWith(t, t.AddHours(-1)), "started later"); True(!Proc.StartedWith(t.AddDays(-1), t), "started long before");
+        True(Proc.StartedWith(t, t.AddSeconds(1)), "just started"); True(!Proc.StartedWith(t, t.AddHours(-1)), "started later"); True(!Proc.StartedWith(t.AddDays(-1), t), "started long before"); True(!Proc.StartedWith(t.AddSeconds(1), t), "started after the file was written");
     });
     Test("process: a lot of error output does not block", () =>
     {
@@ -212,6 +229,28 @@ try
         var psi = OperatingSystem.IsWindows() ? new ProcessStartInfo("cmd.exe", $"/s /c \"type \"{file}\" 1>&2 & echo done\"") : new ProcessStartInfo("/bin/sh", $"-c \"cat '{file}' >&2; echo done\"");
         var (code, o, e) = Proc.Capture(psi, timeoutSeconds: 20);
         Eq(code, 0); Eq(o.Trim(), "done"); True(e.Length >= 500_000, $"all of it ({e.Length})");
+    });
+
+    Test("process: $PORT in a run command", () => Eq(Proc.WithPort("x --port $PORT -b 0.0.0.0:${PORT} $PORTS %PORT%", 5001), "x --port 5001 -b 0.0.0.0:5001 $PORTS %PORT%"));
+    Test("update: phpMyAdmin keeps its settings and never replaces other files", () =>
+    {
+        string dl = Dir("pma download"), root = Path.Combine(www, "phpmyadmin"); Dir("pma download", "sub");
+        File.WriteAllText(Path.Combine(dl, "config.sample.inc.php"), "new"); File.WriteAllText(Path.Combine(dl, "sub", "a.php"), "a");
+        Downloader.SwapPhpMyAdmin(dl, root); True(File.ReadAllText(Path.Combine(root, "config.inc.php")).Contains("blowfish_secret"), "a config of ours");
+        File.WriteAllText(Path.Combine(root, "config.inc.php"), "mine"); File.WriteAllText(Path.Combine(root, "old.php"), "");
+        Downloader.SwapPhpMyAdmin(dl, root);
+        Eq(File.ReadAllText(Path.Combine(root, "config.inc.php")), "mine"); True(!File.Exists(Path.Combine(root, "old.php")) && File.Exists(Path.Combine(root, "sub", "a.php")), "new files");
+        True(!Directory.Exists(root + ".bhserve-new") && !Directory.Exists(root + ".bhserve-old"), "nothing left");
+        File.Delete(Path.Combine(root, "config.sample.inc.php")); Throws(() => Downloader.SwapPhpMyAdmin(dl, root)); Eq(File.ReadAllText(Path.Combine(root, "config.inc.php")), "mine");
+        Directory.Delete(root, true);
+    });
+    Test("update: Python keeps the packages of the user", () =>
+    {
+        string o = Dir("py old", "python"), n = Dir("py new", "python"); string Sp(string d) => Path.Combine(d, "Lib", "site-packages");
+        foreach (var d in new[] { o, n }) { File.WriteAllText(Path.Combine(d, "python3.dll"), ""); File.WriteAllText(Path.Combine(d, "python313.dll"), ""); }
+        Directory.CreateDirectory(Path.Combine(Sp(o), "flask")); File.WriteAllText(Path.Combine(Sp(o), "flask", "x.py"), "f"); Directory.CreateDirectory(Path.Combine(Sp(o), "pip-1.dist-info")); Directory.CreateDirectory(Path.Combine(Sp(n), "pip"));
+        Downloader.KeepPythonPackages(Path.Combine(tmp, "py old"), Path.Combine(tmp, "py new"));
+        True(File.Exists(Path.Combine(Sp(n), "flask", "x.py")), "flask"); True(!Directory.Exists(Path.Combine(Sp(n), "pip-1.dist-info")), "one pip");
     });
 
     // ── small rules ─────────────────────────────────────────────────────────────
@@ -246,7 +285,8 @@ try
     });
     Test("host names", () =>
     {
-        True(Hosts.IsValidDomain("a-b.shop.test"), "good");
+        True(Hosts.IsValidDomain("a-b.shop.test"), "good"); True(Hosts.IsValidDomain("a--b.test"), "two hyphens"); True(!Hosts.IsValidDomain("a-.test"), "a hyphen at the end");
+        var h = Path.Combine(tmp, "hosts"); File.WriteAllText(h, "1.1.1.1 x"); Eq(Hosts.LineBreakFirst(h), Environment.NewLine); File.WriteAllText(h, "1.1.1.1 x\n"); Eq(Hosts.LineBreakFirst(h), "");
         foreach (var bad in new[] { "a.test\n", "a b.test", "test", "-a.test", "a.test\n1.1.1.1 x.com" }) True(!Hosts.IsValidDomain(bad), bad);
     });
 
@@ -282,6 +322,7 @@ try
     Test("site: a purge waits for the server its database is in", () =>
     {
         engine.SiteAdd("dbsite"); new SiteMeta { Database = "dbsite", DbEngine = "mariadb" }.Save("dbsite");
+        SiteMeta.ForgetDatabase("dbsite", "mysql"); Eq(SiteMeta.Load("dbsite")!.Database, "dbsite", "MySQL's is another one");
         True(Throws(() => engine.SiteRemove("dbsite", true, true, Path.Combine(sites, "dbsite"), "dbsite")).Contains("start MariaDB"), "message");
         True(Directory.Exists(Path.Combine(sites, "dbsite")), "files stay");
         engine.SiteRemove("dbsite");

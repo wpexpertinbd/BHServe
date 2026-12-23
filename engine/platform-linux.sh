@@ -175,14 +175,17 @@ php_fpm_bin(){
 # Debian's php.ini belongs to root and is shared with PHP outside BHServe. The editor therefore works on
 # BHServe's own copy per version, made from the one this version's FPM uses; fpm_start uses it when it exists.
 php_ini_path(){
-  local key="$1" f src bin
+  local key="$1" f src bin info
   if _bh_other_user; then _bh_run_user php ini path "$key"; return; fi
   bin="$(php_fpm_bin "$key")"; [ -x "$bin" ] || die "$key not installed"
   f="$(php_own_ini "$key")"
   if [ ! -f "$f" ]; then
+    # Once the copy is there it is the one that counts, so it must not start without the settings in use now.
+    info="$("$bin" -i 2>/dev/null)" || die "$key does not say which php.ini it uses — nothing was changed"
+    src="$(sed -n 's/^Loaded Configuration File => \(\/.*\)$/\1/p' <<<"$info" | head -1)"
     mkdir -p "$(dirname "$f")"
-    src="$("$bin" -i 2>/dev/null | sed -n 's/^Loaded Configuration File => \(\/.*\)$/\1/p' | head -1 || true)"
-    if [ -n "$src" ] && [ -r "$src" ]; then cat "$src" > "$f"
+    if [ -n "$src" ]; then
+      cat "$src" > "$f.new" && mv "$f.new" "$f" || { rm -f "$f.new"; die "$src can't be read — nothing was changed"; }
     else printf '; php.ini for %s in BHServe\n; Add your settings below.\n' "$key" > "$f"; fi
   fi
   printf '%s\n' "$f"
@@ -240,10 +243,11 @@ _static_php_install(){
   if curl $_CURL_HTTPS -fsSL "$_STATIC_PHP_BASE/$file" -o "$tmp/fpm.tgz" \
      && tar --no-same-owner -xzf "$tmp/fpm.tgz" -C "$tmp" 2>/dev/null \
      && bin="$(find "$tmp" -type f -name 'php-fpm' | head -1)" && [ -n "$bin" ]; then
-    $SUDO mkdir -p "$sysdir"
-    $SUDO install -m 0755 "$bin" "$sysdir/php-fpm"
-    $SUDO ln -sf "$sysdir/php-fpm" "/usr/sbin/php-fpm$v"
-    rm -rf "$tmp"; ok "PHP $v installed (portable · $file)"; return 0
+    if $SUDO mkdir -p "$sysdir" && $SUDO install -m 0755 "$bin" "$sysdir/php-fpm" \
+       && $SUDO ln -sf "$sysdir/php-fpm" "/usr/sbin/php-fpm$v"; then
+      rm -rf "$tmp"; ok "PHP $v installed (portable · $file)"; return 0
+    fi
+    rm -rf "$tmp"; no "PHP $v could not be copied to $sysdir"; return 1
   fi
   rm -rf "$tmp"; no "portable PHP $v download/extract failed"; return 1
 }
@@ -465,11 +469,12 @@ cmd_update() {
     if [ "$bad" = 1 ]; then no "$key was not updated (the message is above)"; failed=1; continue; fi
     # Restart BHServe's own running instance onto the new binary so sites keep working.
     case "$role" in
-      php) fpm_running "$key" && { fpm_stop "$key" >/dev/null 2>&1; fpm_start "$key" >/dev/null 2>&1; } || true ;;
-      web) [ "$key" = nginx ] && nginx_running && nginx_restart >/dev/null 2>&1 || true
-           if [ "$key" = httpd ] && apache_running; then apache_stop >/dev/null 2>&1 || true; apache_start >/dev/null 2>&1 || true; fi ;;
-      db|cache|mail) brew_svc_running "$key" && { brew_svc stop "$key" >/dev/null 2>&1; sleep 1; brew_svc start "$key" >/dev/null 2>&1; } || true ;;
+      php) if fpm_running "$key"; then fpm_stop "$key" >/dev/null 2>&1 || true; fpm_start "$key" >/dev/null 2>&1 || bad=1; fi ;;
+      web) if [ "$key" = nginx ] && nginx_running; then nginx_restart >/dev/null 2>&1 || bad=1; fi
+           if [ "$key" = httpd ] && apache_running; then apache_stop >/dev/null 2>&1 || true; apache_start >/dev/null 2>&1 || bad=1; fi ;;
+      db|cache|mail) if brew_svc_running "$key"; then brew_svc stop "$key" >/dev/null 2>&1 || true; sleep 1; brew_svc start "$key" >/dev/null 2>&1 || bad=1; fi ;;
     esac
+    if [ "$bad" = 1 ]; then no "$key was updated, but did not start again"; failed=1; continue; fi
     ok "$key updated"
   done
   return $failed
@@ -489,6 +494,17 @@ cmd_uninstall() {
       $SUDO rm -rf "/usr/local/lib/bhserve/php/${key#php@}"
       ok "$key uninstalled"; continue
     fi
+    # These two are single programs BHServe put there, not apt packages.
+    case "$key" in fnm|mailpit)
+      hdr "Uninstalling $key"
+      svc_stop_any "$key"
+      if [ "$key" = mailpit ]; then
+        $SUDO systemctl disable mailpit >/dev/null 2>&1 || true
+        $SUDO rm -f /etc/systemd/system/mailpit.service; $SUDO systemctl daemon-reload >/dev/null 2>&1 || true
+      fi
+      if $SUDO rm -f "/usr/local/bin/$key" && ! svc_installed "$key"; then ok "$key uninstalled"; else no "uninstall $key failed"; failed=1; fi
+      continue ;;
+    esac
     pkg="$(svc_formula "$key")"
     hdr "Uninstalling $key  (apt remove $pkg)"
     svc_stop_any "$key"
@@ -1691,6 +1707,7 @@ RewriteRule .* - [E=HTTPS:on]
 END_rewrite
 }
 OLSVH
+  [ "$?" = 0 ] || return 1
   ok "site vhost (OpenLiteSpeed): $d/vhconf.conf"
 }
 
@@ -1801,10 +1818,10 @@ render_site_vhost() {
   root="$(vhost_root_check "$name" "$root")" || return 1
   case "$server" in
     apache)
-      render_apache_vhost "$name" "$domain" "$root" "$phpkey"
+      render_apache_vhost "$name" "$domain" "$root" "$phpkey" &&
       render_nginx_proxy_vhost "$name" "$domain" "$root" "$phpkey" ;;
     ols|openlitespeed)
-      render_ols_vhost "$name" "$domain" "$root" "$phpkey"
+      render_ols_vhost "$name" "$domain" "$root" "$phpkey" &&
       render_nginx_ols_proxy_vhost "$name" "$domain" "$root" "$phpkey" ;;
     *)
       render_nginx_php_vhost "$name" "$domain" "$root" "$phpkey" ;;
@@ -1831,7 +1848,7 @@ site_add(){
 site_set_server() {
   [ $# -ge 2 ] || die "usage: bhserve site server <name> <nginx|apache|ols>"
   local name="$1" newsrv="$2"; valid_site_name "$name"
-  local conf="$BH_HOME/nginx/sites/$1.conf"
+  local conf; conf="$(vhost_file "$1")"
   [ -f "$conf" ] || die "no site '$name'"
   case "$newsrv" in openlitespeed) newsrv=ols ;; esac
   case "$newsrv" in nginx|apache|ols) ;; *) die "server must be nginx, apache or ols" ;; esac
@@ -1859,14 +1876,14 @@ site_set_server() {
 eval "$(declare -f site_set_php | sed '1s/^site_set_php/_bh_shared_site_set_php/')"
 site_set_php(){
   _bh_shared_site_set_php "$@"; local rc=$?
-  local conf="$BH_HOME/nginx/sites/$1.conf"
+  local conf; conf="$(vhost_file "$1")"
   if [ -f "$conf" ] && [ "$(vhost_server "$conf")" = ols ]; then _ols_apply; fi
   return $rc
 }
 eval "$(declare -f site_set_root | sed '1s/^site_set_root/_bh_shared_site_set_root/')"
 site_set_root(){
   _bh_shared_site_set_root "$@"; local rc=$?
-  local conf="$BH_HOME/nginx/sites/$1.conf"
+  local conf; conf="$(vhost_file "$1")"
   if [ -f "$conf" ] && [ "$(vhost_server "$conf")" = ols ]; then _ols_apply; fi
   return $rc
 }
@@ -1878,10 +1895,23 @@ eval "$(declare -f site_subdomain | sed '1s/^site_subdomain/_bh_shared_site_subd
 site_subdomain(){
   _bh_shared_site_subdomain "$@"; local rc=$?
   case "${1:-}" in add|rm|remove)
-    local conf="$BH_HOME/nginx/sites/${2:-}.conf"
+    local conf; conf="$(vhost_file "${2:-}")"
     if [ -f "$conf" ] && [ "$(vhost_server "$conf")" = ols ]; then _ols_apply; fi ;;
   esac
   return $rc
+}
+
+# Switching an OpenLiteSpeed site on or off changes that server's own list too.
+eval "$(declare -f site_toggle | sed '1s/^site_toggle/_bh_shared_site_toggle/')"
+site_toggle(){
+  _bh_shared_site_toggle "$@"
+  local conf; conf="$(vhost_file "$1")"
+  if [ -f "$conf" ] && [ "$(vhost_server "$conf")" = ols ]; then _ols_apply; fi
+}
+# A new domain ending: the addresses are in /etc/hosts, and OpenLiteSpeed has its own list of them.
+tld_changed(){
+  hosts_sync_all
+  if have_ols_sites; then _ols_apply; fi
 }
 
 # The web tools' files lie in the user's own folder, where a planted link would make root write somewhere else:

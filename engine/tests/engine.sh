@@ -89,12 +89,36 @@ b cmd_config set tld test >/dev/null
 printf '#!/bin/bash\necho "nginx: [emerg] bad thing" >&2; exit 1\n' > "$BHSERVE_HOME/fake-nginx"; chmod +x "$BHSERVE_HOME/fake-nginx"
 yes "a change nginx refuses is reported" '! b cmd_config set http_port 9000 > "$T/out" && grep -q "bad thing" "$T/out"'
 yes "and everything is as before" '[ "$(b jget http_port)" = 8088 ] && ! grep -rq 9000 "$S" "$BHSERVE_HOME/nginx/nginx.conf"'
+printf '#!/bin/bash\nexit 1\n' > "$BHSERVE_HOME/fake-nginx"
+yes "a check that fails without a word counts too" '! b cmd_config set http_port 9000 >/dev/null && [ "$(b jget http_port)" = 8088 ]'
+printf '#!/bin/bash\necho "nginx: the configuration file x syntax is ok"; echo "nginx: [emerg] open() log failed (13: Permission denied)"; exit 1\n' > "$BHSERVE_HOME/fake-nginx"
+yes "a log file of root is no reason to refuse" 'b cmd_config set http_port 9000 >/dev/null && b cmd_config set http_port 8088 >/dev/null'
+# files of the user, and switched-off sites
+printf 'server { listen 81; server_name mine.test; }\n' > "$S/mine.conf"; cp "$S/mine.conf" "$T/mine"
+yes "an nginx file of the user is left alone" 'b cmd_config set tld devbox >/dev/null && cmp -s "$S/mine.conf" "$T/mine" && b cmd_config set tld test >/dev/null'
+rm -f "$S/mine.conf"
+b cmd_site php off 8.5 >/dev/null
+yes "a switched-off site can be changed and stays off" '[ ! -f "$S/off.conf" ] && grep -q "php=php@8.5" "$S/off.conf.disabled"'
 rm -f "$BHSERVE_HOME/fake-nginx"
+
+# ── php.ini ──
+I="$BHSERVE_HOME/php/ini/8.4"; mkdir -p "$I"
+printf 'memory_limit = 128M\nupload_max_filesize = 77M ; mine\n;max_input_vars = 1000\nmax_execution_time = 30\n' > "$I/php.ini"
+b fpm_defaults php@8.4 > "$T/def"
+yes "BHServe's limits replace the ones php.ini comes with" 'grep -q "\[memory_limit\] = 512M" "$T/def" && grep -q "\[max_execution_time\] = 600" "$T/def" && grep -q "\[max_input_vars\] = 10000" "$T/def"'
+yes "a value the user changed wins" '! grep -q upload_max_filesize "$T/def"'
 
 # ── Node and Python ──
 yes "a command with quotes and a backslash comes back as given" '[ "$(b njson "$BHSERVE_HOME/node-sites/app.json" fe_cmd)" = "node \"My App.js\" \\x" ]'
 yes "the Node list ends well" 'b cmd_nodesite list >/dev/null'
 yes "the Python list ends well" 'b cmd_pysite list >/dev/null'
+yes "a dot in an API path is only a dot" 'b cmd_nodesite add dots --fe-dir "$W/be" --fe-port 3100 --be-dir "$W/be" --be-port 4100 --be-cmd x --api-paths "v1.0|api" >/dev/null && grep -qF "(v1\.0|api)" "$S/dots.conf"'
+yes "a backend without a command is refused" '! b cmd_nodesite add bad --fe-dir "$W/be" --fe-port 3200 --be-dir "$W/be" --be-port 4200 >/dev/null'
+yes "one port for both programs is refused" '! b cmd_nodesite add bad --fe-dir "$W/be" --fe-port 3200 --be-dir "$W/be" --be-port 3200 --be-cmd x >/dev/null'
+b cmd_site disable dots >/dev/null; b cmd_nodesite add dots --fe-dir "$W/be" --fe-port 3101 >/dev/null
+yes "a switched-off app stays off when it is changed" '[ ! -f "$S/dots.conf" ] && grep -q 3101 "$S/dots.conf.disabled"'
+b cmd_site rm dots >/dev/null
+yes "site rm removes an app completely" '[ ! -e "$S/dots.conf.disabled" ] && [ ! -e "$BHSERVE_HOME/node-sites/dots.json" ]'
 yes "an unknown npm part is refused" '! b cmd_nodesite npm app xx >/dev/null'
 b cmd_pysite add py --dir "$W/py" --port 5000 --venv no --cmd "sleep 300" >/dev/null
 b cmd_pysite start py >/dev/null; p="$(cat "$BHSERVE_HOME/run/py-py.pid")"
@@ -105,6 +129,14 @@ sleep 300 & other=$!; echo $other > "$BHSERVE_HOME/run/py-py.pid"; echo "another
 yes "a reused process number is not our program" '! b py_proc_running py'
 b cmd_pysite stop py >/dev/null
 yes "and is never stopped" 'kill -0 $other'
+touch -t 202001010000 "$BHSERVE_HOME/run/py-py.pid"; echo $other > "$T/n"; cp "$T/n" "$BHSERVE_HOME/run/py-py.pid"; touch -t 202001010000 "$BHSERVE_HOME/run/py-py.pid"
+yes "nor one from a pid file of 2.0.2 that is older than the process" '! b py_proc_running py'
+touch "$BHSERVE_HOME/run/py-py.pid"
+yes "one really started by 2.0.2 is still ours" 'b py_proc_running py'
+rm -f "$BHSERVE_HOME/run/py-py.pid"
+echo $other > "$BHSERVE_HOME/run/php-8.4.pid"
+yes "PHP's old number in another program is not PHP" '! b server_alive "$BHSERVE_HOME/run/php-8.4.pid"'
+rm -f "$BHSERVE_HOME/run/php-8.4.pid"
 kill $other 2>/dev/null
 
 # ── removing with files and database ──
@@ -127,6 +159,17 @@ b cmd_site rm lar --purge --expect-path "$W/B/public" --expect-db lar >/dev/null
 yes "the shown folder goes, the old project stays" '[ ! -d "$W/B/public" ] && [ -d "$W/A" ] && [ ! -f "$S/lar.conf.disabled" ]'
 b cmd_site add inner $P --type others --root "$W/shop/inner" >/dev/null
 yes "a folder with another site in it stays" '[ "$(plan shop "d[\"files\"][\"delete\"]")" = False ]'
+yes "a folder inside another site stays too" '[ "$(plan inner "d[\"files\"][\"delete\"]")" = False ]'
+b cmd_site rm inner >/dev/null; rm -rf "$W/shop/inner"
+mkdir -p "$W/hidden/in"; sed -i.bak "s|DocumentRoot \".*\"|DocumentRoot \"$W/hidden/in\"|" "$BHSERVE_HOME/apache/sites/ap.conf"; rm -f "$BHSERVE_HOME/apache/sites/ap.conf.bak"
+b cmd_site add hidden $P --type others >/dev/null
+yes "a folder only Apache still knows counts" '[ "$(plan hidden "d[\"files\"][\"delete\"]")" = False ]'
+b cmd_site add two $P --type php >/dev/null; b cmd_site add three $P --type others >/dev/null
+printf "define( 'DB_NAME', 'two' );\n" > "$W/three/wp-config.php"
+yes "a database another site's settings name stays" '[ "$(plan two "d[\"database\"][\"delete\"]")" = False ]'
+printf "define( 'DB_NAME', 'two_b' );\n" > "$W/three/wp-config.php"; printf 'DB_DATABASE=xtwo\n' > "$W/three/.env"
+yes "a similar name is another database" '[ "$(plan two "d[\"database\"][\"delete\"]")" = True ]'
+yes "what to expect only goes with --purge" '! b cmd_site rm two --expect-db two >/dev/null && [ -f "$S/two.conf" ]'
 b cmd_site add all $P --type others --root "$W" >/dev/null
 yes "the folder of all sites stays" '[ "$(plan all "d[\"files\"][\"delete\"]")" = False ]'
 mkdir -p "$T/outside"; ln -s "$T/outside" "$W/link"; b cmd_site add link $P --type others >/dev/null

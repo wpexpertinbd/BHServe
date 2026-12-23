@@ -574,8 +574,29 @@ public static class Downloader
     {
         var tgz = DownloadToTmp(url, "python.tar.gz", ua: null).GetAwaiter().GetResult();
         var dir = Path.Combine(Paths.Bin, "python");
-        Replace(dir, "python.exe", "--version", d => ExtractZip(tgz, d));   // tar.exe handles .tar.gz too
+        Replace(dir, "python.exe", "--version", d => { ExtractZip(tgz, d); KeepPythonPackages(dir, d); });   // tar.exe handles .tar.gz too
         return Tools.PythonExe() ?? throw new InvalidOperationException("python.exe not found after extract");
+    }
+
+    /// <summary>What the user installed with pip comes along to the new build of the same Python version.</summary>
+    public static void KeepPythonPackages(string oldDir, string newDir)
+    {
+        static string? Home(string d) => !Directory.Exists(d) ? null
+            : Path.GetDirectoryName(Directory.EnumerateFiles(d, "python3*.dll", SearchOption.AllDirectories)
+                .Where(f => Path.GetFileName(f).Length > "python3.dll".Length).OrderBy(f => f.Length).FirstOrDefault());
+        static string Version(string home) => string.Join(",", Directory.EnumerateFiles(home, "python3*.dll").Select(Path.GetFileName).Order());
+        if (Home(oldDir) is not { } o || Home(newDir) is not { } n || Version(o) != Version(n)) return;
+        foreach (var part in new[] { Path.Combine("Lib", "site-packages"), "Scripts" })
+        {
+            string from = Path.Combine(o, part), to = Path.Combine(n, part);
+            if (!Directory.Exists(from)) continue;
+            Directory.CreateDirectory(to);
+            // pip itself is newer in the new build; its version folder must not be there twice
+            foreach (var d in Directory.GetDirectories(from).Where(d => !Path.GetFileName(d).StartsWith("pip", StringComparison.OrdinalIgnoreCase)))
+                if (Path.Combine(to, Path.GetFileName(d)) is var t && !Directory.Exists(t)) CopyDir(d, t);
+            foreach (var f in Directory.GetFiles(from))
+                if (Path.Combine(to, Path.GetFileName(f)) is var t && !File.Exists(t)) File.Copy(f, t);
+        }
     }
 
     public static async Task<string> InstallFnm()
@@ -654,6 +675,7 @@ public static class Downloader
     /// <summary>Download + extract the latest phpMyAdmin into <paramref name="root"/> and write config.inc.php.</summary>
     public static async Task InstallPhpMyAdmin(string root)
     {
+        RequireOurPhpMyAdmin(root);   // before the download
         var verJson = await Http.GetStringAsync("https://www.phpmyadmin.net/home_page/version.json");
         using var doc = JsonDocument.Parse(verJson);
         var ver = doc.RootElement.GetProperty("version").GetString()
@@ -666,10 +688,37 @@ public static class Downloader
         ExtractZip(zip, tmp);
         var inner = Directory.GetDirectories(tmp).FirstOrDefault() ?? tmp;   // phpMyAdmin-<ver>-all-languages\
 
-        if (Directory.Exists(root)) Directory.Delete(root, true);
-        Directory.CreateDirectory(Path.GetDirectoryName(root)!);
-        Directory.Move(inner, root);
+        SwapPhpMyAdmin(inner, root);
+    }
 
+    public static void RequireOurPhpMyAdmin(string root)
+    {
+        if (Directory.Exists(root) && !File.Exists(Path.Combine(root, "config.sample.inc.php")) && Directory.EnumerateFileSystemEntries(root).Any())
+            throw new BhException($"{root} is not BHServe's phpMyAdmin — nothing was changed");
+    }
+
+    /// <summary>Put a downloaded phpMyAdmin into place. It is made ready beside the one in use (the download can lie
+    /// on another drive), which stays when anything fails. Its config.inc.php comes along: the user may have changed it.</summary>
+    public static void SwapPhpMyAdmin(string download, string root)
+    {
+        RequireOurPhpMyAdmin(root);
+        string fresh = root + ".bhserve-new", old = root + ".bhserve-old", config = Path.Combine(root, "config.inc.php");
+        foreach (var left in new[] { fresh, old }) if (Directory.Exists(left)) SitePlanner.DeleteFolder(left);
+        try
+        {
+            CopyDir(download, fresh);
+            if (File.Exists(config)) File.Copy(config, Path.Combine(fresh, "config.inc.php"), true); else WritePhpMyAdminConfig(fresh);
+            var had = Directory.Exists(root);
+            if (had) MoveDir(root, old);
+            try { MoveDir(fresh, root); }
+            catch when (had) { MoveDir(old, root); throw; }
+        }
+        finally { try { if (Directory.Exists(fresh)) SitePlanner.DeleteFolder(fresh); } catch { } }
+        try { if (Directory.Exists(old)) SitePlanner.DeleteFolder(old); } catch { }
+    }
+
+    private static void WritePhpMyAdminConfig(string root)
+    {
         // config.inc.php: connect to BHServe's MySQL as passwordless root.
         var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
         var allowNoPw = Config.Load().RootPassword.Length == 0 ? "true" : "false";

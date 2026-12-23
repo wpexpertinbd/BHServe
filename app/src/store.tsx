@@ -32,7 +32,7 @@ interface Store {
   /** The newest snapshot, for code that runs on after its render (the actions refresh it themselves). */
   latest(): Snapshot | null;
   /** All run helpers resolve to false when the action failed; its error is then on screen. */
-  control(action: string, target: string): Promise<boolean>;
+  control(action: string, target: string, warn?: (reason: string) => string): Promise<boolean>;
   /** `warn`: a step that may fail; makes a warning out of the reason. */
   runUser(args: string[], note: string, env?: Record<string, string>, warn?: (reason: string) => string): Promise<boolean>;
   /** `helper install|uninstall`: through the OS admin prompt (the Rust side allows it only for these). */
@@ -137,7 +137,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const control = useCallback(
-    (action: string, target: string) => act([action, target], `${action} ${target}…`, async () => {
+    (action: string, target: string, warn?: (reason: string) => string) => act([action, target], `${action} ${target}…`, async () => {
       // Same rule as AppState.control: DNS runs as the user, only its one-time setup needs admin;
       // nginx/all need root for :80/:443 until the password-less helper is installed.
       let needsPrompt = false;
@@ -151,7 +151,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           (target === "all" && action === "start" && hs.dnsNeedsAdmin);
       }
       return exec([action, target], undefined, needsPrompt);
-    }),
+    }, warn),
     [act, info],
   );
 

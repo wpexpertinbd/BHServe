@@ -16,7 +16,7 @@ import { Icon } from "../../icons";
 import {
   DEFAULT_API_PATHS, cleanName, defaultPhp, defaultServer, dirError, engineLabel, hasBackend, hostUrl, isAbsPath,
   missingForSite, nameError, nginxRunning, parsePlan, pathExample, phpChoices, rootError, serverChoices,
-  tunnelUrl, validApiPaths, validPort, validSubdomain, type Requirement,
+  portNumber, tunnelUrl, validApiPaths, validPort, validSubdomain, type Requirement,
 } from "./common";
 
 /** Click-to-open menu (never hover-only); closes on outside click, Escape or picking an item. */
@@ -92,9 +92,15 @@ export function NodeAppFields({ title, dir, cmd, port, setDir, setCmd, setPort }
 }
 
 const dirOk = (d: string, os?: string) => d.trim() !== "" && !dirError(d, os);
-const nodeFieldsOk = (i: { feDir: string; fePort: string; beDir: string; bePort: string; apiPaths: string }, os?: string) =>
+type NodeFields = { feDir: string; fePort: string; beDir: string; beCmd: string; bePort: string; apiPaths: string };
+const nodeFieldsOk = (i: NodeFields, os?: string) =>
   dirOk(i.feDir, os) && validPort(i.fePort)
-  && (i.beDir.trim() === "" || (dirOk(i.beDir, os) && validPort(i.bePort) && !apiError(i.apiPaths)));
+  && (i.beDir.trim() === "" || (dirOk(i.beDir, os) && validPort(i.bePort) && !backendError(i) && !apiError(i.apiPaths)));
+/** What is still missing once a backend folder is given. */
+const backendError = (i: NodeFields) =>
+  !i.beDir.trim() ? null
+    : !i.beCmd.trim() ? "The backend needs a run command."
+      : validPort(i.bePort) && portNumber(i.bePort) === portNumber(i.fePort) ? "Frontend and backend need different ports." : null;
 const apiError = (v: string) => (v.trim() && !validApiPaths(v.trim()) ? "API paths: words separated by | (e.g. api|storage)." : null);
 
 const SERVER_TEXT: Record<string, string> = {
@@ -133,7 +139,7 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
 
   const ready =
     clean !== "" && !nErr &&
-    (isNode ? nodeFieldsOk({ feDir, fePort, beDir, bePort, apiPaths }, os)
+    (isNode ? nodeFieldsOk({ feDir, fePort, beDir, beCmd, bePort, apiPaths }, os)
       : isPython ? dirOk(pyDir, os) && validPort(pyPort)
         : php !== "" && (rootMode === "default" || (customRoot.trim() !== "" && !rErr)));
 
@@ -194,6 +200,7 @@ export function AddSiteSheet({ onClose }: { onClose(): void }) {
             <p className="muted small">A managed Node app: a frontend (e.g. Next.js) plus an optional backend/API (e.g. Laravel). BHServe runs both and reverse-proxies them at the domain.</p>
             <NodeAppFields title="Frontend" dir={feDir} cmd={feCmd} port={fePort} setDir={setFeDir} setCmd={setFeCmd} setPort={setFePort} />
             <NodeAppFields title="Backend / API (optional)" dir={beDir} cmd={beCmd} port={bePort} setDir={setBeDir} setCmd={setBeCmd} setPort={setBePort} />
+            <Err text={backendError({ feDir, fePort, beDir, beCmd, bePort, apiPaths })} />
             {beDir.trim() !== "" && (
               <Field label="API paths → backend">
                 <input className="sx-input mono" placeholder="api|storage|…" value={apiPaths} onChange={(e) => setApiPaths(e.target.value)} />
@@ -317,7 +324,7 @@ function PurgeList({ plan: { files, database: db } }: { plan: SitePlan }) {
   (files.delete ? goes : stays).push(
     <li key="files">
       {files.delete ? (files.kind === "project" ? "The whole project folder" : "The site folder") : "The files"}
-      {files.path && <> <span className="mono">{files.path}</span></>}{!files.delete && files.reason && `: ${files.reason}`}
+      {files.path && <> <span className="mono">{files.path}</span></>}{files.delete && " with everything in it, also files you put there"}{!files.delete && files.reason && `: ${files.reason}`}
     </li>);
   (db.delete ? goes : stays).push(
     <li key="db">
@@ -535,7 +542,7 @@ export function EditNodeSheet({ site, onClose }: { site: Site; onClose(): void }
   const [beDir, setBeDir] = useState(site.beDir ?? ""); const [beCmd, setBeCmd] = useState(site.beCmd ?? ""); const [bePort, setBePort] = useState(site.bePort ?? "");
   const [apiPaths, setApiPaths] = useState(site.apiPaths || DEFAULT_API_PATHS);
   const form = useFormRun(onClose);
-  const ok = nodeFieldsOk({ feDir, fePort, beDir, bePort, apiPaths }, s.info?.os);
+  const ok = nodeFieldsOk({ feDir, fePort, beDir, beCmd, bePort, apiPaths }, s.info?.os);
   return (
     <Modal title={`Edit Node site — ${site.name}`} onClose={onClose}>
       <form className="sx-form" onSubmit={(e) => {
@@ -546,6 +553,7 @@ export function EditNodeSheet({ site, onClose }: { site: Site; onClose(): void }
         <div className="muted small ellipsis">{site.domain}</div>
         <NodeAppFields title="Frontend" dir={feDir} cmd={feCmd} port={fePort} setDir={setFeDir} setCmd={setFeCmd} setPort={setFePort} />
         <NodeAppFields title="Backend (optional)" dir={beDir} cmd={beCmd} port={bePort} setDir={setBeDir} setCmd={setBeCmd} setPort={setBePort} />
+        <Err text={backendError({ feDir, fePort, beDir, beCmd, bePort, apiPaths })} />
         {beDir.trim() !== "" && (
           <Field label="API paths → backend">
             <input className="sx-input mono" placeholder="api|storage|…" value={apiPaths} onChange={(e) => setApiPaths(e.target.value)} />

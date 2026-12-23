@@ -195,5 +195,8 @@ begin
     exit;
   end;
   // Only add if our dir isn't already on PATH (case-insensitive, delimited match).
-  Result := Pos(';' + Uppercase(ExpandConstant(Param)) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+  // Somebody may have added it by hand with a backslash at the end.
+  Param := ';' + Uppercase(ExpandConstant(Param));
+  OrigPath := ';' + Uppercase(OrigPath) + ';';
+  Result := (Pos(Param + ';', OrigPath) = 0) and (Pos(Param + '\;', OrigPath) = 0);
 end;

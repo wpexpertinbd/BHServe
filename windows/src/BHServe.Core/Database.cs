@@ -84,7 +84,7 @@ public static class Database
     {
         if (!DbServer.Running()) return Array.Empty<string>();
         var (code, outp) = Mysql("SHOW DATABASES;");
-        if (code != 0) return Array.Empty<string>();
+        if (code != 0) throw new BhException("the databases could not be listed: " + outp.Trim());   // not the same as "there are none"
         return outp.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                    .Where(d => !d.StartsWith("WARNING", StringComparison.OrdinalIgnoreCase) && !d.Contains(' '))
                    .Where(d => !SystemSchemas.Contains(d))
@@ -95,7 +95,7 @@ public static class Database
     {
         ValidName(name);
         if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
-        if (!List().Contains(name, StringComparer.OrdinalIgnoreCase)) SiteMeta.ForgetDatabase(name);   // made by hand: not the site's own
+        if (!List().Contains(name, StringComparer.OrdinalIgnoreCase)) SiteMeta.ForgetDatabase(name, DbServer.ActiveEngine());   // made by hand: not the site's own
         var (code, outp) = Mysql(
             $"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
         if (code != 0) throw new BhException("create failed:\n" + outp);
@@ -119,7 +119,7 @@ public static class Database
         if (!DbServer.Running()) throw new BhException("database server not running — bhserve start mariadb");
         var (code, outp) = Mysql($"DROP DATABASE IF EXISTS `{name}`;");
         if (code != 0) throw new BhException("drop failed:\n" + outp);
-        SiteMeta.ForgetDatabase(name);
+        SiteMeta.ForgetDatabase(name, DbServer.ActiveEngine());
     }
 
     /// <summary>True if a dedicated user named after the database exists.</summary>

@@ -18,7 +18,7 @@ public static class Hosts
     /// extra lines into the hosts file (this code runs elevated).</summary>
     public static bool IsValidDomain(string domain) =>
         !string.IsNullOrEmpty(domain) && domain.Length <= 253 &&
-        Regex.IsMatch(domain, @"^([a-z0-9](-?[a-z0-9])*)(\.[a-z0-9](-?[a-z0-9])*)+\z");
+        Regex.IsMatch(domain, @"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\z");
 
     public static bool IsElevated()
     {
@@ -54,10 +54,20 @@ public static class Hosts
         if (!IsElevated()) return false;
         try
         {
-            File.AppendAllText(Paths.HostsFile, $"127.0.0.1 {domain} {Tag}{Environment.NewLine}");
+            File.AppendAllText(Paths.HostsFile, $"{LineBreakFirst(Paths.HostsFile)}127.0.0.1 {domain} {Tag}{Environment.NewLine}");
             return true;
         }
         catch { return false; }
+    }
+
+    /// <summary>A file whose last line has no line break: without one first, ours would end up on that line.</summary>
+    public static string LineBreakFirst(string file)
+    {
+        if (!File.Exists(file)) return "";
+        using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (f.Length == 0) return "";
+        f.Seek(-1, SeekOrigin.End);
+        return f.ReadByte() == '\n' ? "" : Environment.NewLine;
     }
 
     /// <summary>Remove our tagged line for a domain. Returns false when not elevated.</summary>

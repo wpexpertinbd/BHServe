@@ -356,7 +356,7 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
       {confirming && (
         <Confirm
           title={`Drop ${engineLabel(db.engine)} database “${db.name}”?`}
-          body={`Only the ${engineLabel(db.engine)} database with this name is deleted. This cannot be undone.`}
+          body={`Only the ${engineLabel(db.engine)} database with this name is deleted${db.hasUser && s.info?.os !== "windows" ? `, and its user ${db.user}` : ""}. This cannot be undone.`}
           action={`Drop ${db.name}`}
           onNo={() => setConfirming(false)}
           onYes={() => void drop()}

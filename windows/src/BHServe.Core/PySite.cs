@@ -111,7 +111,7 @@ public static class PySite
         var psi = new ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/c \"{cfg.Cmd} > \"{log}\" 2>&1\"",
+            Arguments = $"/c \"{Proc.WithPort(cfg.Cmd, cfg.Port)} > \"{log}\" 2>&1\"",
             WorkingDirectory = cfg.Dir,
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,

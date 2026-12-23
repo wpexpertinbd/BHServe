@@ -107,7 +107,7 @@ public static class NodeSite
         var psi = new ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/c \"{p.Cmd} > \"{log}\" 2>&1\"",
+            Arguments = $"/c \"{Proc.WithPort(p.Cmd, p.Port)} > \"{log}\" 2>&1\"",
             WorkingDirectory = p.Dir,
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,

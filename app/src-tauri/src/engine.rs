@@ -222,24 +222,31 @@ fn linux_needs_root(args: &[String], force: bool) -> bool {
     ];
     PRIV.contains(&v)
         || (v == "site" && matches!(sub, "add" | "rm" | "remove" | "server"))
+        // new addresses go to /etc/hosts
+        || (v == "site" && sub == "subdomain" && matches!(args.get(2).map(|s| s.as_str()), Some("add" | "rm" | "remove")))
+        || (v == "config" && sub == "set" && args.get(2).is_some_and(|k| k == "tld"))
         || (matches!(v, "pysite" | "nodesite") && matches!(sub, "add" | "rm" | "remove"))
 }
 
-/// `site php|root|subdomain` on an OpenLiteSpeed site also changes that server's own config, which only root
-/// can write (the GTK app's `force_root`). The site's own file decides, not the page.
+/// Changing an OpenLiteSpeed site, or the ports while there is one, also changes that server's own config, which
+/// only root can write (the GTK app's `force_root`). The site's own file decides, not the page.
 fn ols_site_change(args: &[String]) -> bool {
-    ols_site_name(args).is_some_and(|name| {
-        let home = std::env::var_os("BHSERVE_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".bhserve"))).unwrap_or_default();
-        ["conf", "conf.disabled"].iter().any(|ext| {
-            std::fs::read_to_string(home.join("nginx/sites").join(format!("{name}.{ext}")))
-                .is_ok_and(|t| t.lines().any(|l| l.starts_with('#') && l.split_whitespace().any(|w| w == "server=ols")))
-        })
-    })
+    let home = std::env::var_os("BHSERVE_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".bhserve"))).unwrap_or_default();
+    let sites = home.join("nginx/sites");
+    if let Some(name) = ols_site_name(args) {
+        return ["conf", "conf.disabled"].iter().any(|ext| is_ols_file(&sites.join(format!("{name}.{ext}"))));
+    }
+    let ports = matches!(args, [v, s, k, ..] if v == "config" && s == "set" && (k == "http_port" || k == "https_port"));
+    ports && std::fs::read_dir(sites).is_ok_and(|d| d.flatten().any(|f| is_ols_file(&f.path())))
+}
+fn is_ols_file(f: &Path) -> bool {
+    std::fs::read_to_string(f)
+        .is_ok_and(|t| t.lines().any(|l| l.starts_with('#') && l.split_whitespace().any(|w| w == "server=ols")))
 }
 fn ols_site_name(args: &[String]) -> Option<&str> {
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let name = match a.as_slice() {
-        ["site", "php" | "root", name, ..] | ["site", "subdomain", "add" | "rm" | "remove", name, ..] => *name,
+        ["site", "php" | "root" | "enable" | "disable", name, ..] | ["site", "subdomain", "add" | "rm" | "remove", name, ..] => *name,
         _ => return None,
     };
     name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.').then_some(name)
@@ -338,6 +345,10 @@ mod tests {
         assert!(!linux_needs_root(&v(&["site", "php", "x", "8.4"]), false));
         assert!(linux_needs_root(&v(&["site", "php", "x", "8.4"]), true));
         assert!(!linux_needs_root(&v(&["db", "list"]), false));
+        assert!(linux_needs_root(&v(&["site", "subdomain", "add", "x", "api"]), false));
+        assert!(!linux_needs_root(&v(&["site", "subdomain", "list", "x"]), false));
+        assert!(linux_needs_root(&v(&["config", "set", "tld", "dev"]), false));
+        assert!(!linux_needs_root(&v(&["config", "set", "http_port", "8080"]), false));
         assert!(linux_needs_root(&v(&["loginitem", "enable"]), false));
         assert!(linux_needs_root(&v(&["site", "rm", "x", "--purge", "--expect-path", "", "--expect-db", "x"]), false));
     }
@@ -353,6 +364,7 @@ mod tests {
     fn only_changes_to_a_site_look_for_openlitespeed() {
         assert_eq!(ols_site_name(&v(&["site", "php", "my.shop", "8.4"])), Some("my.shop"));
         assert_eq!(ols_site_name(&v(&["site", "subdomain", "add", "shop", "api"])), Some("shop"));
+        assert_eq!(ols_site_name(&v(&["site", "disable", "shop"])), Some("shop"));
         assert_eq!(ols_site_name(&v(&["site", "subdomain", "list", "shop"])), None);
         assert_eq!(ols_site_name(&v(&["site", "plan", "shop"])), None);
         assert_eq!(ols_site_name(&v(&["site", "root", "../../etc", "/x"])), None);

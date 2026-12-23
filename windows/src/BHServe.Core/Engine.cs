@@ -245,10 +245,15 @@ public sealed class Engine
         {
             var active = DbServer.ActiveEngine();
             if (active is not null && active != tool) return;
-            if (active is null) Start(tool);
-            var up = DbServer.RunUpgrade(tool);
-            if (up.Length > 0) Ok(up);
-            if (active is null) Stop(tool);
+            if (active is not null) { var up = DbServer.RunUpgrade(tool); if (up.Length > 0) Ok(up); return; }
+            var chosen = DbServer.Choice();   // starting it here is not choosing it
+            try
+            {
+                Start(tool);
+                var up = DbServer.RunUpgrade(tool);
+                if (up.Length > 0) Ok(up);
+            }
+            finally { Stop(tool); DbServer.RestoreChoice(chosen); }
         }
     }
 
@@ -393,6 +398,7 @@ public sealed class Engine
         }
         if (svc is "python" or "python3" or "fnm" or "node") { Ok($"{svc} is a tool — nothing to stop"); return; }
         if (svc == "nginx") { if (!Nginx.Stop()) throw new BhException("nginx could not be stopped"); Ok("nginx stopped"); return; }
+        if (svc is "mariadb" or "mysql" && DbServer.ActiveEngine() is { } active && active != svc) { Ok($"{svc} is not running ({active} is)"); return; }
         if (svc is "mariadb" or "mysql") { DbServer.Stop(); Ok("database stopped"); return; }
         if (svc is "postgresql" or "postgres") { PgServer.Stop(); Ok("PostgreSQL stopped"); return; }
         if (svc == "mongodb") { MongoServer.Stop(); Ok("MongoDB stopped"); return; }
@@ -911,7 +917,7 @@ public sealed class Engine
             if (purgeFiles && plan.Path.Length > 0)
             {
                 try { SitePlanner.DeleteFolder(plan.Path); }
-                catch (Exception e) { throw new BhException($"could not delete all of {plan.Path} — the site is still there, so you can try again: {e.Message}"); }
+                catch (Exception e) { throw new BhException($"could not delete all of {plan.Path}{(dropDb && plan.Database.Length > 0 ? $" (its database '{plan.Database}' is already deleted)" : "")} — the site is still there, so you can try again: {e.Message}"); }
                 Ok($"deleted site files: {plan.Path}");
             }
             else if (purgeFiles) Info($"files: {plan.PathReason}");
@@ -1961,12 +1967,7 @@ public sealed class Engine
         Hdr($"Downloading {tool} (latest)");
         if (tool == "phpmyadmin")
         {
-            if (Directory.Exists(root) && !File.Exists(Path.Combine(root, "config.sample.inc.php")) && Directory.EnumerateFileSystemEntries(root).Any())
-                throw new BhException($"{root} is not BHServe's phpMyAdmin — nothing was changed");
-            var config = Path.Combine(root, "config.inc.php");
-            var keep = File.Exists(config) ? File.ReadAllText(config) : null;   // the user may have changed it
             Downloader.InstallPhpMyAdmin(root).GetAwaiter().GetResult();
-            if (keep is not null) File.WriteAllText(config, keep);
         }
         else
         {

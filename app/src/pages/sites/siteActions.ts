@@ -2,7 +2,7 @@
 // busy note, env and trailing nginx restart. No React here, so it can be tested with a fake engine.
 import type { SitePlan, Snapshot } from "../../types";
 import { actionKey } from "../../notices.ts";
-import { hostUrl, needsStart, portNumber, siteRequirements, svcInstalled, svcRunning } from "./common.ts";
+import { DEFAULT_API_PATHS, hostUrl, needsStart, portNumber, siteRequirements, svcInstalled, svcRunning } from "./common.ts";
 
 /** For verbs ALWAYS followed by a restart of nginx: the engine skips its own unprivileged
  *  reload (AppState.nginxDeferred). Use ONLY where that restart really follows. */
@@ -79,8 +79,7 @@ export function makeSiteActions(s: Runner, sleep = (ms: number) => new Promise<v
         if (svcInstalled(s.latest(), "mkcert")) await runUser(args, `enabling HTTPS for ${name}…`, DEFERRED, warn);
         else s.setError(warn("mkcert is not installed (Services page)."), actionKey(args), true);
       }
-      await restartNginx(); // loads the new vhost (+ its SSL)
-      return true;
+      return restartNginx(); // loads the new vhost (+ its SSL)
     },
 
     setSitePhp: (name: string, php: string) => change(["site", "php", name, php], `switching ${name} to ${php}…`),
@@ -122,7 +121,7 @@ export function makeSiteActions(s: Runner, sleep = (ms: number) => new Promise<v
       const args = ["nodesite", "add", i.name, "--fe-dir", i.feDir.trim(), "--fe-cmd", i.feCmd, "--fe-port", port(i.fePort)];
       if (i.beDir.trim()) {
         args.push("--be-dir", i.beDir.trim(), "--be-cmd", i.beCmd, "--be-port", port(i.bePort));
-        if (i.apiPaths.trim()) args.push("--api-paths", i.apiPaths.trim());
+        args.push("--api-paths", i.apiPaths.trim() || DEFAULT_API_PATHS);
       }
       return (await runUser(args, `saving Node site ${i.name}…`)) && a.nodeStart(i.name);
     },
