@@ -219,9 +219,11 @@ cmd_install() {
   else
     targets=("$@")
   fi
+  local installed=""; svc_kegs_record
   for key in "${targets[@]}"; do
     svc_exists "$key" || { warn "unknown service: $key (skipped)"; continue; }
     if svc_installed "$key"; then ok "$key already installed"; continue; fi
+    installed=1
     local formula; formula="$(svc_formula "$key")"
     hdr "Installing $key  (brew install $formula)"
     # MongoDB comes from its makers' own tap, and Homebrew loads such formulae only once they are trusted: these two.
@@ -238,6 +240,7 @@ cmd_install() {
       if [ "$key" = mongodb ] && svc_installed mongodb; then mongo_setup; fi
     else no "brew install $formula failed"; fi
   done
+  if [ -n "$installed" ]; then brew_repair; svc_restart_changed; fi
 }
 
 # Stop a service (any role) before uninstall/reconfig.
@@ -283,12 +286,78 @@ db_post_upgrade(){
   else warn "$(basename "$up") reported issues — run it manually: $up"; fi
 }
 
+# ── Homebrew packages that another install broke (macOS) ─────────────────────
+# Installing or updating one package can move a shared library to a new version, and Homebrew does not always bring
+# along everything that used the old one: installing MongoDB once left Rust and a MariaDB plugin without a library.
+# Installed packages that need a library file which is gone. A package's own files are left out: a library also
+# lists its own name there, which need not exist.
+brew_broken(){
+  local keg name lib
+  /usr/bin/xcode-select -p >/dev/null 2>&1 || return 0   # without the tools, otool only opens Apple's install window
+  for keg in "$BREW_PREFIX"/opt/*; do ( cd -P "$keg" 2>/dev/null && pwd -P ) || true; done | sort -u | while IFS= read -r keg; do
+    find "$keg/bin" "$keg/sbin" "$keg/lib" "$keg/libexec" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) -print0 2>/dev/null || true
+  done | xargs -0 -n 200 sh -c 't=$(otool -L "$@" 2>/dev/null); printf "%s\n" "$t"' sh | awk -v p="$BREW_PREFIX/" '
+    /^[^\t]/ { split(substr($0, length(p) + 1), a, "/"); name = a[2]; next }
+    { sub(/^\t/, ""); sub(/ \(compat.*/, "")
+      if (index($0, p) == 1 && index($0, p "opt/" name "/") != 1 && index($0, p "Cellar/" name "/") != 1) print name "\t" $0 }' |
+  sort -u | while IFS=$'\t' read -r name lib; do [ -e "$lib" ] || echo "$name"; done | sort -u
+}
+brew_keg(){ readlink "$BREW_PREFIX/opt/$1" 2>/dev/null || true; }   # which version is in use
+
+# Which version of every installed service is in use; after an install or update, svc_restart_changed restarts the
+# running ones that Homebrew replaced along the way (update_one restarts and records its own).
+SVC_KEGS=""
+svc_keg(){ local f; f="$(svc_formula "$1")"; brew_keg "${f##*/}"; }
+svc_kegs_record(){ # [key] — all without one
+  local key _r
+  if [ $# -gt 0 ]; then SVC_KEGS="$(printf '%s\n' "$SVC_KEGS" | grep -vF "$1|" || true)"$'\n'"$1|$(svc_keg "$1")"; return 0; fi
+  SVC_KEGS="$(while IFS='|' read -r key _r; do [ -n "$key" ] && svc_installed "$key" && echo "$key|$(svc_keg "$key")"; done < <(services); true)"
+}
+svc_restart_changed(){
+  local key keg
+  while IFS='|' read -r key keg; do
+    [ -n "$key" ] && svc_installed "$key" && [ "$(svc_keg "$key")" != "$keg" ] || continue
+    info "$key was updated along with it"
+    svc_after_upgrade "$key" </dev/null
+  done <<< "$SVC_KEGS"
+}
+
+# Repair what is broken: update it, or install the same version again when there is no newer one. What even that can't
+# repair is remembered by version, so the next install doesn't try it again.
+brew_repair(){
+  local broken name old again="" left="" seen="$BH_HOME/run/unrepaired"
+  broken="$(brew_broken)" || return 0
+  broken="$(for name in $broken; do grep -qxF "$name|$(brew_keg "$name")" "$seen" 2>/dev/null || echo "$name"; done)"
+  [ -n "$broken" ] || return 0
+  hdr "Repairing packages this change broke: $(echo $broken)"
+  old="$(brew outdated --formula --quiet </dev/null 2>/dev/null | sed 's#.*/##' || true)"
+  for name in $broken; do
+    if printf '%s\n' "$old" | grep -xF "$name" >/dev/null; then brew upgrade "$name" </dev/null 2>&1 | tail -2 || true; fi
+  done
+  left="$(brew_broken)" || true
+  for name in $broken; do
+    printf '%s\n' "$left" | grep -xF "$name" >/dev/null || continue
+    brew reinstall "$name" </dev/null 2>&1 | tail -2 || true; again=1
+  done
+  if [ -n "$again" ]; then left="$(brew_broken)" || true; fi
+  for name in $broken; do
+    if printf '%s\n' "$left" | grep -xF "$name" >/dev/null; then
+      echo "$name|$(brew_keg "$name")" >> "$seen"; warn "couldn't repair $name — try: brew reinstall $name"
+    else ok "$name repaired"; fi
+  done
+}
+
 # Upgrade ONE service to the latest stable: brew upgrade, restart onto the new binary so
 # sites keep working, then (DB) run mariadb-upgrade. Data + config are never touched.
 update_one(){
-  local key="$1" f role; f="$(svc_formula "$key")"; role="$(svc_role "$key")"
+  local key="$1" f; f="$(svc_formula "$key")"
   hdr "Updating $key → latest stable  (brew upgrade $f)"
   brew upgrade "$f" 2>&1 | tail -3 || true
+  svc_after_upgrade "$key"
+  svc_kegs_record "$key"
+}
+svc_after_upgrade(){
+  local key="$1" f role; f="$(svc_formula "$key")"; role="$(svc_role "$key")"
   case "$role" in
     php) if fpm_running "$key"; then fpm_stop "$key" >/dev/null 2>&1 || true; fpm_start "$key" >/dev/null 2>&1 || true; fi ;;
     web) if [ "$key" = nginx ] && nginx_running; then nginx_stop >/dev/null 2>&1 || true; nginx_start >/dev/null 2>&1 || warn "nginx didn't restart — it keeps serving on the old binary; restart it to apply the update"; fi
@@ -303,6 +372,7 @@ cmd_update() {
   need_init; [ $# -ge 1 ] || die "usage: bhserve update <svc|all>"
   [ -n "$BREW" ] || die "Homebrew not found"
   brew update >/dev/null 2>&1 || true
+  svc_kegs_record
   if [ "$1" = all ]; then
     hdr "Updating all installed services → latest stable"
     local key _f _p _r
@@ -313,6 +383,7 @@ cmd_update() {
       # rest and "update all" silently updates ONE service, then reports success.
       update_one "$key" </dev/null
     done < <(services)
+    brew_repair; svc_restart_changed
     ok "all services updated to latest stable"
     return
   fi
@@ -321,6 +392,7 @@ cmd_update() {
     svc_installed "$key" || { warn "$key not installed"; continue; }
     update_one "$key"
   done
+  brew_repair; svc_restart_changed
 }
 
 cmd_uninstall() {

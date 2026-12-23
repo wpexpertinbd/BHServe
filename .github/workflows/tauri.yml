@@ -209,5 +209,13 @@ jobs:
           $e adminer install || true   # no nginx here: PHP's own server shows the same files
           (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -S 127.0.0.1:8799 >/dev/null 2>&1) &
           sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""
+          # A package whose library is gone, as after another install moved it, is repaired by the next install.
+          brew install jq </dev/null
+          jq="$(brew --prefix)/opt/jq/bin/jq"; lib=$(otool -L "$(realpath "$jq")" | awk '/libonig/ {print $1}')
+          chmod u+w "$(realpath "$jq")"; install_name_tool -change "$lib" "${lib%/*}/libonig.0.dylib" "$(realpath "$jq")"
+          codesign -f -s - "$(realpath "$jq")"; ! "$jq" --version
+          $e install memcached | tee /dev/stderr | grep 'jq repaired'
+          "$jq" --version
+          lsof -nP -iTCP:27017 -sTCP:LISTEN >/dev/null   # MongoDB kept running
           $e db drop shopm --engine mongodb; $e stop mongodb
           $e uninstall mongodb
