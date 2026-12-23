@@ -23,6 +23,7 @@ public static class Services
         list.Add(new("mysql",     ServiceRole.Db));
         list.Add(new("mariadb",   ServiceRole.Db));
         list.Add(new("postgresql",ServiceRole.Db));
+        list.Add(new("mongodb",   ServiceRole.Db));
         list.Add(new("redis",     ServiceRole.Cache));
         list.Add(new("memcached", ServiceRole.Cache));
         list.Add(new("mkcert",    ServiceRole.Tool));
@@ -44,6 +45,7 @@ public static class Services
         "mysql"     => Tools.DbVersionFor("mysql")   is { } mv ? $"MySQL {mv}"   : "MySQL",
         "mariadb"   => Tools.DbVersionFor("mariadb") is { } dv ? $"MariaDB {dv}" : "MariaDB",
         "postgresql"=> "PostgreSQL 16",
+        "mongodb"   => "MongoDB 9.0",
         "redis"     => "Redis",
         "memcached" => "Memcached",
         "mailpit"   => "Mailpit",
@@ -77,6 +79,7 @@ public static class Services
         "mysql"     => Tools.MysqlInstalled,
         "mariadb"   => Tools.MariadbInstalled,
         "postgresql"=> Tools.PostgresExe() is not null,
+        "mongodb"   => Tools.MongodExe() is not null,
         "redis"     => Tools.RedisServerExe() is not null,
         "memcached" => Tools.MemcachedExe() is not null,
         "mkcert"    => Tools.MkcertExe() is not null,

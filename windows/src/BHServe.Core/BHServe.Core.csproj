@@ -9,5 +9,6 @@
   <ItemGroup>
     <!-- Adminer's automatic login page, shared with the macOS/Linux engine. -->
     <EmbeddedResource Include="..\..\..\engine\adminer-login.php" LogicalName="adminer-login.php" />
+    <EmbeddedResource Include="..\..\..\engine\mongo-admin.php" LogicalName="mongo-admin.php" />
   </ItemGroup>
 </Project>

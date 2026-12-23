@@ -30,7 +30,7 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/lib/bhserve/engine" "$PKG/usr/bin" "$PKG/usr/sh
 
 install -m 0755 "$BIN" "$PKG/usr/lib/bhserve/BHServe"
 strip "$PKG/usr/lib/bhserve/BHServe" || true
-for f in bhserve platform-linux.sh adminer-login.php; do tr -d '\r' < "$ROOT/engine/$f" > "$PKG/usr/lib/bhserve/engine/$f"; done
+for f in bhserve platform-linux.sh adminer-login.php mongo-admin.php; do tr -d '\r' < "$ROOT/engine/$f" > "$PKG/usr/lib/bhserve/engine/$f"; done
 chmod 0755 "$PKG/usr/lib/bhserve/engine/bhserve"
 for n in nginx apache2; do install -m 0755 "$ROOT/engine/as-user.sh" "$PKG/usr/lib/bhserve/engine/$n-as-user"; done
 ln -s /usr/lib/bhserve/engine/bhserve "$PKG/usr/bin/bhserve"

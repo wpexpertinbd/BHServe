@@ -100,7 +100,18 @@ t "nor for another Linux user" [ "$(runuser -u nobody -- curl -sk -o /dev/null -
 ln -sfn /etc/bhserve-canary "$B/run/adminer-login.new"; rm -f "$B/apps/adminer/bhserve-login.php"; adm adminer install >/dev/null 2>&1
 t "root did not write through a link in the user's folder" test ! -e /etc/bhserve-canary
 t "a local user without a role stays out" not runuser -u nobody -- psql -d postgres -c 'select 1'
+t "MongoDB installs" adm install mongodb
+t "PHP can use it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; v=\$(adm api | grep -o '\"default_php\":\"[^\"]*' | grep -o '[0-9.]*\$'); php\$v -m | grep -ix mongodb"
+t "MongoDB starts" usr start mongodb
+t "only this computer can reach MongoDB" bash -c "ss -ltnH 'sport = :27017' | grep -q '127.0.0.1:27017' && ! ss -ltnH 'sport = :27017' | grep -v '127.0.0.1:27017'"
+t "MongoDB database" usr db create shopm --engine mongodb
+t "it is in the list" bash -c "$(declare -f usr); $(declare -p E U UIDN B 2>/dev/null); usr db list --json | grep -q 'shopm\",\"engine\":\"mongodb'"
+t "MongoDB's own databases are refused" not usr db create admin --engine mongodb
+t "Adminer logs in to MongoDB by itself" "$L" https://adminer.test mongo ""
 t "Adminer updates" adm adminer update
+t "MongoDB login after the update" "$L" https://adminer.test mongo ""
+t "MongoDB database goes" usr db drop shopm --engine mongodb
+t "MongoDB stops" usr stop mongodb
 t "automatic login after the update" "$L" https://adminer.test server root
 adm stop "$PG" >/dev/null 2>&1
 t "Adminer uninstalls" adm adminer uninstall

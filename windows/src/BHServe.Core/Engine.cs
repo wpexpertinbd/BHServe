@@ -66,6 +66,7 @@ public sealed class Engine
                 "mysql"      => Get("mysql",   cfg, () => Downloader.InstallDb()),
                 "mariadb"    => Get("mariadb", cfg, () => Downloader.InstallMariadb()),
                 "postgresql" or "postgres" => Get("postgresql", cfg, () => Downloader.InstallPostgres()),
+                "mongodb"    => Get("mongodb",   cfg, () => Downloader.InstallMongo()),
                 "redis"      => Get("redis",     cfg, () => Downloader.InstallRedis()),
                 "memcached"  => Get("memcached", cfg, () => Downloader.InstallMemcached()),
                 "mkcert"     => Get("mkcert",    cfg, () => Downloader.InstallMkcert()),
@@ -79,6 +80,8 @@ public sealed class Engine
                 _ => throw new BhException($"unknown tool: {tool}"),
             };
             if (exe is not null) Ok($"{tool} installed: {exe}");
+            if (tool == "mongodb") MongoSetup(cfg);
+            else if (tool.StartsWith("php") && Tools.MongodExe() is not null) MongoSetup(cfg);   // a new PHP folder lost the extension
         }
         catch (BhException) { throw; }
         catch (Exception ex) { No($"install {tool} failed: {ex.Message}"); }
@@ -211,10 +214,16 @@ public sealed class Engine
     {
         NeedInit();
         if (string.IsNullOrEmpty(tool)) throw new BhException("usage: bhserve update <tool>");
+        var mongoRan = tool == "mongodb" && MongoServer.Running();
         try { Stop(tool); } catch { }
         System.Threading.Thread.Sleep(500);   // let the process release its file locks
         _force = true;
-        try { Install(tool); } finally { _force = false; }
+        try { Install(tool); }
+        finally
+        {
+            _force = false;
+            if (mongoRan) { var (mok, mmsg) = MongoServer.Start(); if (mok) Ok(mmsg); else Warn(mmsg); }   // also after a failed download
+        }
 
         // DB engines: the regular upgrade flow — stop → swap binaries → restart → run the upgrade
         // command. No dump: the data dir is never touched; mariadb-upgrade just reconciles the
@@ -244,6 +253,7 @@ public sealed class Engine
             "mysql"      => Path.Combine(Paths.Bin, "mysql"),
             "mariadb"    => Path.Combine(Paths.Bin, "mariadb"),
             "postgresql" or "postgres" => Path.Combine(Paths.Bin, "postgresql"),
+            "mongodb"    => Path.Combine(Paths.Bin, "mongodb"),
             "redis"      => Path.Combine(Paths.Bin, "redis"),
             "memcached"  => Path.Combine(Paths.Bin, "memcached"),
             "mkcert"     => Path.Combine(Paths.Bin, "mkcert"),
@@ -296,6 +306,8 @@ public sealed class Engine
             }
             if (Services.Enabled("postgresql", cfg) && Tools.PostgresExe() is not null && !PgServer.Running())
             { var (pok, pmsg) = PgServer.Start(); if (pok) Ok(pmsg); else Warn(pmsg); }
+            if (Services.Enabled("mongodb", cfg) && Tools.MongodExe() is not null)
+            { var (mok, mmsg) = MongoServer.Start(); if (mok) Ok(mmsg); else Warn(mmsg); }
             if (Services.Enabled("redis", cfg) && Tools.RedisServerExe() is not null && Redis.Start()) Ok($"redis on :{Redis.Port}");
             if (Services.Enabled("memcached", cfg) && Tools.MemcachedExe() is not null && Memcached.Start()) Ok($"memcached on :{Memcached.Port}");
             if (Services.Enabled("mailpit", cfg) && Tools.MailpitExe() is not null && MailpitServer.Start()) Ok($"mailpit on UI :{MailpitServer.UiPort}");
@@ -309,6 +321,7 @@ public sealed class Engine
         if (svc == "nginx") { var (ok, msg) = Nginx.Start(cfg); if (ok) Ok(msg); else throw new BhException(msg); return; }
         if (svc is "mariadb" or "mysql") { var (ok, msg) = DbServer.Start(svc); if (ok) Ok(msg); else throw new BhException(msg); return; }
         if (svc is "postgresql" or "postgres") { var (ok, msg) = PgServer.Start(); if (ok) Ok(msg); else throw new BhException(msg); return; }
+        if (svc == "mongodb") { var (ok, msg) = MongoServer.Start(); if (ok) Ok(msg); else throw new BhException(msg); return; }
         if (svc == "apache")  { var (ok, msg) = Apache.Start(); if (ok) Ok(msg); else throw new BhException(msg); return; }
         if (svc == "redis")     { if (Redis.Start()) Ok($"redis on :{Redis.Port}"); else throw new BhException("redis not installed — bhserve install redis"); return; }
         if (svc == "memcached") { if (Memcached.Start()) Ok($"memcached on :{Memcached.Port}"); else throw new BhException("memcached not installed — bhserve install memcached"); return; }
@@ -335,6 +348,7 @@ public sealed class Engine
             foreach (var v in toStop) { PhpCgi.Stop(v); Ok($"php-cgi {v} stopped"); }
             if (DbServer.Running()) { DbServer.Stop(); Ok("database stopped"); }
             if (PgServer.Running()) { PgServer.Stop(); Ok("PostgreSQL stopped"); }
+            if (Tools.MongodExe() is not null && MongoServer.Running()) { MongoServer.Stop(); Ok("MongoDB stopped"); }
             if (Redis.Running()) { Redis.Stop(); Ok("redis stopped"); }
             if (Memcached.Running()) { Memcached.Stop(); Ok("memcached stopped"); }
             if (MailpitServer.Running()) { MailpitServer.Stop(); Ok("mailpit stopped"); }
@@ -351,6 +365,7 @@ public sealed class Engine
         if (svc == "nginx") { Nginx.Stop(); Ok("nginx stopped"); return; }
         if (svc is "mariadb" or "mysql") { DbServer.Stop(); Ok("database stopped"); return; }
         if (svc is "postgresql" or "postgres") { PgServer.Stop(); Ok("PostgreSQL stopped"); return; }
+        if (svc == "mongodb") { MongoServer.Stop(); Ok("MongoDB stopped"); return; }
         if (svc == "apache")  { Apache.Stop(); Ok("apache stopped"); return; }
         if (svc == "redis")     { Redis.Stop(); Ok("redis stopped"); return; }
         if (svc == "memcached") { Memcached.Stop(); Ok("memcached stopped"); return; }
@@ -954,6 +969,7 @@ public sealed class Engine
                     "mysql"      => DbServer.ActiveEngine() == "mysql",
                     "mariadb"    => DbServer.ActiveEngine() == "mariadb",
                     "postgresql" => PgServer.Running(),
+                    "mongodb"    => installed && MongoServer.Running(),
                     _ => false,
                 },
                 ServiceRole.Mail  => s.Key == "mailpit" && MailpitServer.Running(),
@@ -1224,6 +1240,36 @@ public sealed class Engine
     {
         if (Php.IniReload(version)) Ok($"php-cgi {version} reloaded");
         else Info($"php {version} not running — changes apply on next start");
+    }
+
+    /// <summary>The default PHP and Adminer's PHP can talk to MongoDB, and Adminer offers it.</summary>
+    private void MongoSetup(Config cfg)
+    {
+        var versions = new HashSet<string> { Services.PhpVersion(Services.PhpKey("default", cfg), cfg) };
+        var root = Path.GetFullPath(Path.Combine(cfg.SitesRoot, "adminer"));
+        if (SiteConfPath("adminer") is { } conf && AdminerLogin.Present(root))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(conf), @"php=php@(\d+\.\d+)");
+            if (m.Success) versions.Add(m.Groups[1].Value);
+            AdminerMongo(root);
+            HealAdminerLogin(cfg);
+        }
+        foreach (var v in versions.Where(v => Tools.PhpExe(v) is not null))
+            try { MongoPhp.Ensure(v, Ok); } catch (Exception e) { Warn(e.Message); }
+    }
+
+    private void AdminerMongo(string root)
+    {
+        if (File.Exists(Path.Combine(root, "mongo.php")) || !File.Exists(Path.Combine(root, "adminer.php"))) return;
+        try { Downloader.InstallAdminerMongo(root).GetAwaiter().GetResult(); }
+        catch (Exception e) { Warn($"Adminer's MongoDB part: {e.Message} — the other databases work"); }
+    }
+
+    public void PhpMongodb(string version)
+    {
+        NeedInit();
+        var cfg = Config.Load();
+        MongoPhp.Ensure(version == "" ? Services.PhpVersion(Services.PhpKey("default", cfg), cfg) : version, Ok);
     }
 
     public void PhpIoncube(string version)
@@ -1816,6 +1862,7 @@ public sealed class Engine
         }
         AdminerLogin.Write(root);
         SiteAdd("adminer", root: root, type: "others", server: "nginx");
+        if (Tools.MongodExe() is not null) MongoSetup(cfg);
     }
 
     /// <summary>pma / adminer: install (HTTPS when mkcert is there) or uninstall.</summary>
@@ -1880,6 +1927,7 @@ public sealed class Engine
                 Downloader.InstallAdminer(fresh).GetAwaiter().GetResult();
                 if (!File.ReadAllText(fresh).Contains("adminer.org")) throw new BhException("the Adminer download is not valid — nothing was changed");
                 AdminerLogin.Write(root);   // an older layout first gives up its index.php
+                try { File.Delete(Path.Combine(root, "mongo.php")); } catch { }   // its version must match
                 File.Move(fresh, Path.Combine(root, "adminer.php"), true);
             }
             finally { try { File.Delete(fresh); } catch { } }

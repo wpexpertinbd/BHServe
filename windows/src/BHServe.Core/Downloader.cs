@@ -648,6 +648,82 @@ public static class Downloader
     public static async Task InstallAdminer(string dest)
         => await CurlTo("https://www.adminer.org/latest.php", dest);
 
+    /// <summary>Adminer's MongoDB driver is a file of its own and must be of the same version as adminer.php:
+    /// a wrong one would break the page, so on any doubt there is none.</summary>
+    public static async Task InstallAdminerMongo(string root)
+    {
+        var dest = Path.Combine(root, "mongo.php");
+        try { File.Delete(dest); } catch { }
+        var ver = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(root, "adminer.php")), "VERSION *= *\"([0-9][0-9.]*)\"").Groups[1].Value;
+        if (ver == "") throw new InvalidOperationException("unknown Adminer version");
+        var fresh = dest + ".new";
+        try
+        {
+            await CurlTo($"https://www.adminer.org/static/download/{ver}/drivers/mongo.php", fresh);
+            if (!File.ReadAllText(fresh).Contains("add_driver(\"mongo\"")) throw new InvalidOperationException("the download is not valid");
+            File.Move(fresh, dest, true);
+        }
+        finally { try { File.Delete(fresh); } catch { } }
+    }
+
+    private static void CheckSha256(string file, string sha)
+    {
+        using var s = File.OpenRead(file);
+        if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(s)).Equals(sha, StringComparison.OrdinalIgnoreCase)) return;
+        s.Close(); try { File.Delete(file); } catch { }
+        throw new InvalidOperationException($"{Path.GetFileName(file)}: the checksum is wrong — nothing was installed");
+    }
+
+    public static async Task InstallMongoExtension(string file, string sha, string destDll)
+    {
+        var zip = await DownloadToTmp("https://github.com/mongodb/mongo-php-driver/releases/download/" + file, "php_mongodb.zip");
+        CheckSha256(zip, sha);
+        var dir = Path.Combine(Paths.Tmp, "php_mongodb");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        ExtractZip(zip, dir);
+        File.Copy(Directory.EnumerateFiles(dir, "php_mongodb*.dll").First(), destDll, true);   // named after its version in the zip
+        try { Directory.Delete(dir, true); File.Delete(zip); } catch { }
+    }
+
+    // One series, so an update never jumps to the next major version. The pin covers their list being unavailable.
+    private const string MongoSeries = "9.0.";
+    private const string MongoPinned = "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-9.0.9.zip";
+    private const string MongoPinnedSha = "ca8fc7941378a7a18aeffcdf02761b13da0d5affc87972354e42fcdb4463efb8";
+
+    /// <summary>MongoDB's official zip (about 1 GB, mostly debug files): only the server is unpacked.</summary>
+    public static async Task<string> InstallMongo()
+    {
+        var (url, sha) = (MongoPinned, MongoPinnedSha);
+        try
+        {
+            using var doc = JsonDocument.Parse(await ApiGet("https://downloads.mongodb.org/current.json"));
+            foreach (var v in doc.RootElement.GetProperty("versions").EnumerateArray())
+            {
+                if (!(v.GetProperty("version").GetString() ?? "").StartsWith(MongoSeries)) continue;
+                foreach (var d in v.GetProperty("downloads").EnumerateArray())
+                    if (d.TryGetProperty("target", out var t) && t.GetString() == "windows" && d.GetProperty("edition").GetString() == "base"
+                        && d.GetProperty("archive") is var a && a.GetProperty("url").GetString() is { } u && u.StartsWith("https://fastdl.mongodb.org/"))
+                        (url, sha) = (u, a.GetProperty("sha256").GetString()!);
+            }
+        }
+        catch { (url, sha) = (MongoPinned, MongoPinnedSha); }
+        var zip = await DownloadToTmp(url, "mongodb.zip");
+        try
+        {
+            CheckSha256(zip, sha);
+            var dir = Path.Combine(Paths.Bin, "mongodb");
+            var fresh = dir + ".new";   // the working server goes only once the new one is complete
+            if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+            Directory.CreateDirectory(fresh);
+            Shell(TarExe, "--exclude", "*.pdb", "--exclude", "mongos.exe", "--exclude", "*.ps1", "--exclude", "vc_redist*", "-xf", zip, "-C", fresh);
+            if (!Directory.EnumerateFiles(fresh, "mongod.exe", SearchOption.AllDirectories).Any()) throw new InvalidOperationException("mongod.exe is not in the download");
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            Directory.Move(fresh, dir);
+        }
+        finally { try { File.Delete(zip); } catch { } }
+        return Tools.MongodExe() ?? throw new InvalidOperationException("mongod.exe not found after extract");
+    }
+
     static Downloader()
     {
         Http.DefaultRequestHeaders.UserAgent.ParseAdd("BHServe/0.1 (+https://github.com/wpexpertinbd/BHServe)");

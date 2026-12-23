@@ -170,24 +170,42 @@ internal static class Contract
         if (pw is null && positional.Count > 1) pw = positional[1];   // the older `db create <name> <pw>` form
         pw ??= Environment.GetEnvironmentVariable("BHSERVE_DB_PASSWORD") ?? "";
         var pg = eng is "pg" or "postgres" or "postgresql";
-        if (!pg && eng is not ("mysql" or "mariadb")) throw new BhException($"unknown database engine: {eng}");
+        var mongo = eng is "mongodb" or "mongo";
+        if (!pg && !mongo && eng is not ("mysql" or "mariadb")) throw new BhException($"unknown database engine: {eng}");
 
         switch (sub)
         {
             case "list" when json:
             {
                 var arr = new JsonArray();
-                if (DbServer.Running())
+                // (another program's MySQL may answer on the port while BHServe has none and so no client)
+                if (DbServer.Running() && (Tools.MysqlInstalled || Tools.MariadbInstalled))
                     foreach (var d in Database.List())
                         arr.Add(new JsonObject { ["name"] = d, ["engine"] = "mysql", ["hasUser"] = SafeHasUser(d), ["user"] = d });
-                if (PgServer.Running())
+                if (PgServer.Running() && Tools.PsqlExe() is not null)
                     foreach (var d in PgDatabase.List())
                         arr.Add(new JsonObject { ["name"] = d, ["engine"] = "pg", ["hasUser"] = false, ["user"] = "" });
+                foreach (var (d, u) in MongoDatabase.List())
+                    arr.Add(new JsonObject { ["name"] = d, ["engine"] = "mongodb", ["hasUser"] = u, ["user"] = u ? d : "" });
                 Console.WriteLine(arr.ToJsonString());
                 break;
             }
             case "list":
                 engine.Db("list"); if (PgServer.Running()) engine.Pg("list");
+                foreach (var (d, _) in MongoDatabase.List()) Console.WriteLine($"  ✓ {d} (MongoDB)");
+                break;
+            case "create" or "drop" or "passwd" when mongo && name == "":
+                throw new BhException($"usage: bhserve db {sub} <name> --engine mongodb");
+            case "create" when mongo:
+                MongoDatabase.Create(name, pw);
+                Console.WriteLine($"  ✓ created MongoDB database '{name}'" + (pw.Length > 0 ? $" (user: {name}, authSource={name})" : ""));
+                break;
+            case "drop" when mongo:
+                MongoDatabase.Drop(name); Console.WriteLine($"  ✓ dropped MongoDB database '{name}' (and its users)");
+                break;
+            case "passwd" when mongo:
+                if (pw.Length == 0) throw new BhException("no password given");
+                MongoDatabase.SetPassword(name, pw); Console.WriteLine($"  ✓ password set for MongoDB user '{name}' (authSource={name})");
                 break;
             case "create":
                 if (pg)
@@ -225,7 +243,7 @@ internal static class Contract
                 if (name is "" or "status") { Console.WriteLine("off"); break; }
                 throw new BhException("the fast dev database setting is not available on Windows");
             default:
-                throw new BhException("usage: bhserve db {list|create|drop|passwd|root-status|root-passwd|fast} [name] [--engine mysql|pg] [--password PW]");
+                throw new BhException("usage: bhserve db {list|create|drop|passwd|root-status|root-passwd|fast} [name] [--engine mysql|pg|mongodb] [--password PW]");
         }
     }
 

@@ -97,6 +97,8 @@ public static class Tools
     public static string? InitdbExe()   => Find("postgresql", "initdb.exe");
     public static string? CreatedbExe() => Find("postgresql", "createdb.exe");
 
+    public static string? MongodExe()   => Find("mongodb", "mongod.exe");
+
     public static string? MailpitExe() => Find("mailpit", "mailpit.exe");
 
     public static string? HttpdExe() => Find("apache", "httpd.exe");

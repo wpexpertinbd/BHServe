@@ -45,6 +45,7 @@ public static class ShutdownGuard
         {
             Try(() => { if (DbServer.Running()) DbServer.Stop(); });
             Try(() => { if (PgServer.Running()) PgServer.Stop(); });
+            Try(() => { if (Tools.MongodExe() is not null && MongoServer.Running()) MongoServer.Stop(); });
         });
         dbs.Wait(TimeSpan.FromSeconds(3));
 

@@ -40,7 +40,7 @@ const WEB_TOOLS = [
 
 /** A tool is a site of its own: change it, then let nginx load the new address (macOS: that may ask
  *  for the password; Windows and Linux engines reload nginx themselves). */
-function useToolRun() {
+export function useToolRun() {
   const s = useStore();
   return async (run: () => Promise<boolean>) => {
     if (!(await run())) return;

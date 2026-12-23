@@ -7,19 +7,34 @@ import { useStore } from "../store";
 import { shortVersion } from "../types";
 import { Confirm, Dot, Modal } from "../ui";
 import { makePassword } from "./db/passwordGen";
+import { useToolRun } from "./Services";
 import "./databases.css";
 import { Icon } from "../icons";
 
 interface Database {
   name: string;
-  engine: string; // "mysql" | "pg"
+  engine: string; // "mysql" | "pg" | "mongodb"
   hasUser: boolean;
   user: string;
 }
 
 // macOS/Linux name it postgresql@17, Windows postgresql — take whichever the engine reports.
 const DEFAULT_PG_KEY = "postgresql@17";
-const engineLabel = (db: Database) => (db.engine === "pg" ? "PostgreSQL" : "MySQL / MariaDB");
+const engineLabel = (db: Database) => (db.engine === "pg" ? "PostgreSQL" : db.engine === "mongodb" ? "MongoDB" : "MySQL / MariaDB");
+/** Our engine names → Adminer's (the ?bhs= link of engine/adminer-login.php logs in to that server at once). */
+const ADMINER: Record<string, string> = { mysql: "server", pg: "pgsql", mongodb: "mongo" };
+
+/** A web tool's address while it can be opened, else "". */
+function useToolUrl() {
+  const s = useStore();
+  const nginx = !!s.snap?.services.some((x) => x.key === "nginx" && x.running);
+  return (name: string) => {
+    const t = s.snap?.sites.find((x) => x.name === name && x.enabled !== false);
+    return nginx && t ? `${t.secure ? "https" : "http"}://${t.domain}/` : "";
+  };
+}
+const adminerLink = (base: string, engine: string, db = "") =>
+  `${base}?bhs=${ADMINER[engine]}${db ? `&bhsdb=${encodeURIComponent(db)}` : ""}`;
 const pwEnv = (pw: string): Record<string, string> | undefined => (pw ? { BHSERVE_DB_PASSWORD: pw } : undefined);
 
 export default function Databases() {
@@ -37,13 +52,16 @@ export default function Databases() {
   const mysqlLabel = mysqlKey === "mysql" ? "MySQL" : "MariaDB";
   const mysqlInstalled = installed("mariadb") || installed("mysql");
   const pgInstalled = installed(PG_KEY);
-  const anyServerRunning = mysqlRunning || pgRunning;
+  const mongoInstalled = installed("mongodb");
+  const mongoRunning = !!svc("mongodb")?.running;
+  const anyServerRunning = mysqlRunning || pgRunning || mongoRunning;
   const engineOptions = useMemo(() => {
     const o: { tag: string; label: string }[] = [];
     if (mysqlInstalled) o.push({ tag: "mysql", label: mysqlLabel });
     if (pgInstalled) o.push({ tag: "pg", label: "PostgreSQL" });
+    if (mongoInstalled) o.push({ tag: "mongodb", label: "MongoDB" });
     return o;
-  }, [mysqlInstalled, pgInstalled, mysqlLabel]);
+  }, [mysqlInstalled, pgInstalled, mongoInstalled, mysqlLabel]);
 
   const [databases, setDatabases] = useState<Database[]>([]);
   const [dbLoaded, setDbLoaded] = useState(false);
@@ -71,7 +89,7 @@ export default function Databases() {
 
   // AppState.reloadDatabases
   const reloadDatabases = useCallback(async () => {
-    if (!mysqlRunning && !pgRunning) { setDatabases([]); setRootStatus(""); return; }
+    if (!mysqlRunning && !pgRunning && !mongoRunning) { setDatabases([]); setRootStatus(""); return; }
     try {
       const r = await q(["db", "list", "--json"]);
       if (!r.ok) throw new Error(r.stderr.trim() || r.stdout.trim() || "db list failed");
@@ -83,16 +101,16 @@ export default function Databases() {
       setError(e instanceof Error ? e.message : String(e));
     }
     await reloadRootStatus();
-  }, [q, setError, mysqlRunning, pgRunning, reloadRootStatus]);
+  }, [q, setError, mysqlRunning, pgRunning, mongoRunning, reloadRootStatus]);
 
-  // .task + .onChange(of: anyServerRunning)
-  useEffect(() => { void reloadDatabases(); }, [anyServerRunning]); // eslint-disable-line react-hooks/exhaustive-deps
+  // .task + whenever one of the servers starts or stops
+  useEffect(() => { void reloadDatabases(); }, [mysqlRunning, pgRunning, mongoRunning]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // default the picker to the first available engine (or a running one)
   useEffect(() => {
     if (engineOptions.length && !engineOptions.some((o) => o.tag === newEngine)) setNewEngine(engineOptions[0].tag);
-    if (!mysqlRunning && pgRunning) setNewEngine("pg");
-  }, [engineOptions, mysqlRunning, pgRunning]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!mysqlRunning && (pgRunning || mongoRunning)) setNewEngine(pgRunning ? "pg" : "mongodb");
+  }, [engineOptions, mysqlRunning, pgRunning, mongoRunning]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filtered = useMemo(() => {
     if (!query) return databases;
@@ -105,7 +123,7 @@ export default function Databases() {
   useEffect(() => { setPage(0); }, [query, perPage]);
   useEffect(() => { if (page > pageCount - 1) setPage(Math.max(0, pageCount - 1)); }, [page, pageCount]);
 
-  const selectedEngineRunning = newEngine === "pg" ? pgRunning : mysqlRunning;
+  const selectedEngineRunning = newEngine === "pg" ? pgRunning : newEngine === "mongodb" ? mongoRunning : mysqlRunning;
 
   // AppState.createDatabase
   const create = async () => {
@@ -123,18 +141,9 @@ export default function Databases() {
     await reloadRootStatus();
   };
 
-  // Quick-open managed tools (AppState.toolActive / openTool)
-  const nginxRunning = !!svc("nginx")?.running;
-  const tld = s.snap?.config.tld ?? "test";
-  const toolActive = (name: string) => nginxRunning && !!s.snap?.sites.find((x) => x.name === name && x.enabled);
-  const tools = [
-    { name: "phpmyadmin", title: "phpMyAdmin" },
-    { name: "adminer", title: "Adminer" },
-  ].filter((t) => toolActive(t.name));
-
   return (
     <div className="stack">
-      {/* Servers — always the MySQL-family row first, PostgreSQL second. */}
+      {/* Servers — always in this order. */}
       <section>
         <div className="section-head">
           <h3 className="group-title">Database servers</h3>
@@ -144,6 +153,8 @@ export default function Databases() {
           <ServerRow label={mysqlLabel} svcKey={mysqlKey} isMysqlFamily rootStatus={rootStatus}
             onRootPassword={() => setRootSheet(true)} />
           <ServerRow label="PostgreSQL" svcKey={PG_KEY} isMysqlFamily={false} rootStatus={rootStatus}
+            onRootPassword={() => undefined} />
+          <ServerRow label="MongoDB" svcKey="mongodb" isMysqlFamily={false} rootStatus={rootStatus}
             onRootPassword={() => undefined} />
         </div>
       </section>
@@ -164,19 +175,6 @@ export default function Databases() {
             </button>
           </div>
         </div>
-      )}
-
-      {tools.length > 0 && (
-        <section>
-          <h3 className="group-title">Tools</h3>
-          <div className="form-row">
-            {tools.map((t) => (
-              <button key={t.name} className="btn small" onClick={() => void openUrl(`http://${t.name}.${tld}`)}>
-                Open {t.title}
-              </button>
-            ))}
-          </div>
-        </section>
       )}
 
       {/* Create — engine dropdown lists only the installed engines */}
@@ -205,11 +203,11 @@ export default function Databases() {
             </div>
             {!selectedEngineRunning && (
               <div className="small warn">
-                ⓘ Start {newEngine === "pg" ? "PostgreSQL" : mysqlLabel} above to create databases.
+                ⓘ Start {newEngine === "pg" ? "PostgreSQL" : newEngine === "mongodb" ? "MongoDB" : mysqlLabel} above to create databases.
               </div>
             )}
             <div className="hint">
-              Blank password = no dedicated user (use the database via the local socket). A password creates a user named after the database.
+              Blank password = no user of its own (local logins need none). A password creates a user named after the database.
             </div>
           </div>
         </section>
@@ -269,8 +267,15 @@ function ServerRow({ label, svcKey, isMysqlFamily, rootStatus, onRootPassword }:
   const svc = s.snap?.services.find((x) => x.key === svcKey);
   const installed = !!svc?.installed;
   const running = !!svc?.running;
+  const toolUrl = useToolUrl();
+  const toolRun = useToolRun();
+  const engine = isMysqlFamily ? "mysql" : svcKey === "mongodb" ? "mongodb" : "pg";
+  const pma = isMysqlFamily ? toolUrl("phpmyadmin") : "";
+  const adminer = toolUrl("adminer");
+  const hasAdminer = !!s.snap?.sites.some((x) => x.name === "adminer");
+  const installAdminer = () => toolRun(() => s.runCapturing(["adminer", "install"], "installing Adminer…", "Install Adminer"));
   const status = !installed
-    ? "not installed"
+    ? svcKey === "mongodb" && s.info?.os === "windows" ? "not installed · about 1 GB to download" : "not installed"
     : !running
       ? "stopped"
       : isMysqlFamily
@@ -293,6 +298,11 @@ function ServerRow({ label, svcKey, isMysqlFamily, rootStatus, onRootPassword }:
           </button>
         ) : (
           <>
+            {running && pma && <button className="btn small" onClick={() => void openUrl(pma)}>phpMyAdmin</button>}
+            {running && (hasAdminer
+              ? <button className="btn small" disabled={!adminer} title={adminer ? `Open ${label} in Adminer, already logged in` : "Start nginx first"}
+                  onClick={() => void openUrl(adminerLink(adminer, engine))}>Adminer</button>
+              : <button className="btn small" disabled={s.busy} onClick={() => void installAdminer()}>Install Adminer</button>)}
             <button className="btn small" disabled={s.busy || running} onClick={() => void s.control("start", svcKey)}>Start</button>
             <button className="btn small" disabled={s.busy || !running} onClick={() => void s.control("stop", svcKey)}>Stop</button>
             {isMysqlFamily && (
@@ -309,6 +319,7 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
   const s = useStore();
   const [confirming, setConfirming] = useState(false);
   const [pwSheet, setPwSheet] = useState(false);
+  const adminer = useToolUrl()("adminer");
 
   // AppState.dropDatabase
   const drop = async () => {
@@ -325,7 +336,7 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
 
   return (
     <div className="row wrap">
-      <span className={`db-icon ${db.engine === "pg" ? "pg" : "mysql"}`} aria-hidden><Icon name="database" /></span>
+      <span className={`db-icon ${db.engine === "pg" ? "pg" : db.engine === "mongodb" ? "mongo" : "mysql"}`} aria-hidden><Icon name="database" /></span>
       <div className="row-main">
         <div className="mono" title={db.name}>{db.name}</div>
         <div className="muted small">
@@ -334,6 +345,10 @@ function DatabaseRow({ db, reload }: { db: Database; reload(): Promise<void> }) 
         </div>
       </div>
       <div className="row-actions">
+        {adminer && (
+          <button className="btn small" title={`Open ${db.name} in Adminer`}
+            onClick={() => void openUrl(adminerLink(adminer, db.engine, db.name))}>Open</button>
+        )}
         {(db.engine !== "pg" || s.info?.os !== "windows") && (
           <button className="btn small" disabled={s.busy} onClick={() => setPwSheet(true)}>
             {db.hasUser ? "Change password" : "Set password"}
@@ -410,7 +425,7 @@ function PasswordSheet({ db, onSave, onClose }: { db: Database; onSave(pw: strin
     <Modal title={db.hasUser ? "Change password" : "Set password"} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); save(); }}>
         <p className="muted small" style={{ marginTop: 0, overflowWrap: "anywhere" }}>
-          User “{db.name}”@localhost · {engineLabel(db)}
+          User “{db.name}”{db.engine === "mysql" ? "@localhost" : ""} · {engineLabel(db)}
         </p>
         <div className="form-row">
           <PasswordField value={pw} onChange={setPw} shown={shown} setShown={setShown} placeholder="password" autoFocus />

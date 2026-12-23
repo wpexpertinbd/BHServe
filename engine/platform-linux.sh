@@ -122,6 +122,7 @@ openlitespeed|openlitespeed|usr/local/lsws/bin/lswsctrl|web
 mariadb|mariadb-server|usr/sbin/mariadbd|db
 mysql|mysql-server|usr/sbin/mysqld|db
 postgresql@@PG@|postgresql-@PG@|usr/lib/postgresql/@PG@/bin/postgres|db
+mongodb|mongodb-org-server|usr/bin/mongod|db
 redis|redis-server|usr/bin/redis-server|cache
 memcached|memcached|usr/bin/memcached|cache
 dnsmasq|dnsmasq|usr/sbin/dnsmasq|dns
@@ -308,7 +309,7 @@ cmd_install() {
   local targets=()
   if [ "$1" = all ]; then
     # MariaDB is the default DB; MySQL is an explicit alternative (they conflict), so skip it in `all`.
-    while IFS='|' read -r key _ _ _; do [ -n "$key" ] && [ "$key" != mysql ] && targets+=("$key"); done < <(services)
+    while IFS='|' read -r key _ _ _; do [ -n "$key" ] && [ "$key" != mysql ] && [ "$key" != mongodb ] && targets+=("$key"); done < <(services)
   else targets=("$@"); fi
   _apt_update_once
   local key pkg v failed=0
@@ -397,6 +398,13 @@ cmd_install() {
       postgresql@*)
         hdr "Installing $pkg  (apt)"
         if _apt install -y "$pkg"; then ok "$key installed"; _pg_user_role start; _disable_system_unit postgresql; else no "install $key failed"; failed=1; fi ;;
+      mongodb)
+        hdr "Installing MongoDB $MONGO_SERIES  (from MongoDB's own apt repository)"
+        if _mongo_repo && _apt install -y "$pkg"; then
+          _disable_system_unit mongod; ok "mongodb installed"
+          if helper_installed; then _bh_write_sudoers "$USER_NAME" || true; fi   # start/stop without a password too
+          mongo_setup
+        else no "install mongodb failed"; failed=1; fi ;;
       mkcert)
         hdr "Installing mkcert + NSS tools  (apt)"
         if _apt install -y mkcert libnss3-tools; then ok "mkcert installed"; _bh_ca_trust || true; else no "install mkcert failed"; failed=1; fi ;;
@@ -467,6 +475,7 @@ _systemd_unit(){
     mariadb)         echo mariadb ;;
     mysql)           echo mysql ;;
     postgresql@*)    echo postgresql ;;
+    mongodb)         echo mongod ;;
     redis)           echo redis-server ;;
     memcached)       echo memcached ;;
     dnsmasq)         echo dnsmasq ;;
@@ -476,6 +485,7 @@ _systemd_unit(){
 brew_svc(){ # action key
   local action="$1" key="$2" unit; unit="$(_systemd_unit "$key")"
   $SUDO systemctl "$action" "$unit" >/dev/null 2>&1 && ok "$key $action" || no "$key $action failed"
+  case "$action:$key" in start:mongodb) mongo_wait || true; mongo_bind_check ;; esac
 }
 
 # Mailpit ships no systemd unit — its install script only drops the binary. Write a system
@@ -530,12 +540,12 @@ cloudflared_install(){
 
 # php-fpm<v> binary path for a version (portable symlink or distro), else its cli, else "".
 _php_bin_for(){
-  local v="$1" b="/usr/sbin/php-fpm$v"
+  local v="$1"; local b="/usr/sbin/php-fpm$v"
   [ -x "$b" ] && { echo "$b"; return; }
   command -v "php$v" 2>/dev/null
 }
 # True when the given PHP version exposes the mysqli extension.
-_php_has_mysqli(){ local b; b="$(_php_bin_for "$1")"; [ -n "$b" ] && "$b" -m 2>/dev/null | grep -qi '^mysqli$'; }
+_php_has_mysqli(){ local b; b="$(_php_bin_for "$1")"; [ -n "$b" ] && "$b" -m 2>/dev/null | grep -i '^mysqli$' >/dev/null; }
 
 # Ensure the DEFAULT/requested PHP itself has mysqli (required by WordPress + phpMyAdmin). We heal
 # the SAME version in place — never fall back to a different php the user may not have installed;
@@ -576,6 +586,7 @@ _unit_for(){
     mariadb|mariadb-server)  echo mariadb ;;
     mysql|mysql-server)      echo mysql ;;
     postgresql*|postgres)    echo postgresql ;;
+    mongodb*)                echo mongod ;;
     redis|redis-server)      echo redis-server ;;
     memcached)               echo memcached ;;
     dnsmasq)                 echo dnsmasq ;;
@@ -624,6 +635,7 @@ brew_svc_running(){
     mariadb-server) unit=mariadb ;;
     mysql-server)   unit=mysql ;;
     postgresql-*)   unit=postgresql ;;
+    mongodb*)       unit=mongod ;;
     redis-server)   unit=redis-server ;;
     *)              unit="$(_systemd_unit "$arg")" ;;
   esac
@@ -889,9 +901,23 @@ _bh_stop_web(){
 }
 _bh_port_previous(){ [ -r "$BH_PORT_CONF" ] || return 0; sed -n 's/^# previous=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" | head -1; }
 _bh_port_owner(){ [ -r "$BH_PORT_CONF" ] || return 0; sed -n 's/^# bhserve-user-uid=\([0-9]*\)$/\1/p' "$BH_PORT_CONF" 2>/dev/null | head -1; }
+_bh_sudoers(){
+  local u="$1" sc unit cmds=""; sc="$(command -v systemctl)"
+  for unit in mariadb mysql postgresql mongod redis-server memcached mailpit; do
+    cmds+="${cmds:+, }$sc start $unit, $sc stop $unit, $sc restart $unit"
+  done
+  printf '# BHServe — let %s start/stop only these services without a password.\n# Remove with: sudo bhserve helper uninstall\n%s ALL=(root) NOPASSWD: %s\n' "$u" "$u" "$cmds"
+}
+# A rule from before MongoDB was supported: write it again. Only for the user it already belongs to.
+_bh_write_sudoers(){
+  local u="$1" tmp; [ "$(id -u)" = 0 ] && [[ "$u" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] && grep -q "^$u ALL=" "$SUDOERS_FILE" 2>/dev/null || return 0
+  tmp="$(mktemp)"; _bh_sudoers "$u" > "$tmp"
+  if visudo -cf "$tmp" >/dev/null 2>&1; then install -m 0440 -o root -g root "$tmp" "$SUDOERS_FILE"; fi
+  rm -f "$tmp"
+}
 helper_install(){
   [ "$(id -u)" = 0 ] || die "needs admin — run: sudo bhserve helper install"
-  local u="${USER_NAME:-}" uid tmp unit cmds="" was=0
+  local u="${USER_NAME:-}" uid tmp was=0
   uid="$(_bh_target_uid)"
   [ -n "$u" ] && [ "$u" != root ] && [ "$uid" != 0 ] || die "could not determine the desktop user"
   [[ "$u" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || die "user name '$u' can't be used in a sudo rule"
@@ -899,12 +925,8 @@ helper_install(){
   if [ -n "$owner" ] && [ "$owner" != "$uid" ] && getent passwd "$owner" >/dev/null; then
     die "password-less control is already set up for $(getent passwd "$owner" | cut -d: -f1) — it works for one user per computer"
   fi
-  local sc; sc="$(command -v systemctl)" || die "systemd is needed for password-less control"
-  for unit in mariadb mysql postgresql redis-server memcached mailpit; do
-    cmds+="${cmds:+, }$sc start $unit, $sc stop $unit, $sc restart $unit"
-  done
-  tmp="$(mktemp)"
-  printf '# BHServe — let %s start/stop only these services without a password.\n# Remove with: sudo bhserve helper uninstall\n%s ALL=(root) NOPASSWD: %s\n' "$u" "$u" "$cmds" > "$tmp"
+  command -v systemctl >/dev/null || die "systemd is needed for password-less control"
+  tmp="$(mktemp)"; _bh_sudoers "$u" > "$tmp"
   visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "sudoers validation failed — not installed"; }
   if nginx_running; then was=1; fi
   local floor; floor="$(_bh_port_previous)"; floor="${floor:-$(_bh_port_floor)}"
@@ -1063,6 +1085,42 @@ cmd_bootstrap(){
 # ── Databases (Ubuntu client / auth / path deltas) ───────────────────────────
 MYSQL_CLI(){ local c; for c in /usr/bin/mariadb /usr/bin/mysql; do [ -x "$c" ] && { echo "$c"; return; }; done; echo /usr/bin/mariadb; }
 PSQL_CLI(){ echo /usr/bin/psql; }
+# MongoDB isn't in Ubuntu or Debian: its makers have a repository. One series, so apt never jumps to the next major version.
+MONGO_SERIES=9.0
+_mongo_repo(){
+  local arch id code url comp; arch="$(dpkg --print-architecture)"; code="$(_codename)"
+  if _is_ubuntu; then id=ubuntu comp=multiverse; else id=debian comp=main; fi
+  url="https://repo.mongodb.org/apt/$id"
+  local http
+  http="$(curl $_CURL_HTTPS -sSIL --connect-timeout 10 -m 30 --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' \
+    "$url/dists/$code/mongodb-org/$MONGO_SERIES/$comp/binary-$arch/Packages.gz" 2>/dev/null)" || http=000
+  case "$http" in
+    200) ;;
+    403|404) no "MongoDB has no packages for this system ($id $code, $arch)"; return 1 ;;
+    *) no "couldn't reach MongoDB's server (repo.mongodb.org) — check the internet connection and try again"; return 1 ;;
+  esac
+  $SUDO install -d -m 0755 /usr/share/keyrings
+  curl $_CURL_HTTPS -fsSL --connect-timeout 10 -m 30 --retry 3 "https://pgp.mongodb.com/server-${MONGO_SERIES%%.*}.asc" | $SUDO tee /usr/share/keyrings/bhserve-mongodb.asc >/dev/null \
+    && grep -q 'BEGIN PGP PUBLIC KEY' /usr/share/keyrings/bhserve-mongodb.asc || { no "couldn't get MongoDB's signing key"; return 1; }
+  echo "deb [arch=$arch signed-by=/usr/share/keyrings/bhserve-mongodb.asc] $url $code/mongodb-org/$MONGO_SERIES $comp" \
+    | $SUDO tee /etc/apt/sources.list.d/bhserve-mongodb.list >/dev/null
+  _APT_UPDATED=false; _apt_update_once
+}
+# PHP's MongoDB extension is a package here (it loads for the web and the command line alike).
+php_cli(){ command -v "php${1#php@}" || echo /nonexistent; }
+php_confd(){ echo /etc/bhserve/none; }   # apt switches the extension on; root's PHP must never read settings from the user's folder
+mongo_conf(){ echo /etc/mongod.conf; }
+mongo_ext_loaded(){ local b; b="$(_php_bin_for "${1#php@}")"; [ -n "$b" ] && "$b" -m 2>/dev/null | grep -ix mongodb >/dev/null; }
+mongo_ext_add(){
+  local v="${1#php@}"
+  if _is_static_php "$v"; then warn "PHP $v is the portable build, which can't load the MongoDB extension"; return 2; fi
+  hdr "Adding MongoDB to PHP $v  (apt)"
+  _apt_update_once
+  # the log is in the user's folder: written as the user, never as root
+  _apt install -y "php$v-cli" "php$v-mongodb" 2>&1 | _bh_as_owner tee "$BH_HOME/logs/php-mongodb-build.log" >/dev/null || { _apt install -y "php$v-mongodb" || return 1; }
+  $SUDO phpenmod -v "$v" mongodb >/dev/null 2>&1 || true
+}
+
 # Ubuntu's PostgreSQL knows only its own "postgres" user, but BHServe (and the user's sites and Adminer) connect as
 # the desktop user over the local socket, where PostgreSQL checks the Linux account. Give that user a role once.
 # $1 = start: if the server is stopped, start it just for this.

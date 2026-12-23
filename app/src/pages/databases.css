@@ -17,6 +17,7 @@ select.field { padding-right: 6px; }
   color: var(--c); background: color-mix(in srgb, var(--c) var(--tint), transparent); }
 .db-icon.pg { --c: var(--brand); }
 .db-icon.mysql { --c: var(--orange); }
+.db-icon.mongo { --c: var(--green); }
 .db-icon.root { --c: var(--amber); }
 .list-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
 .list-tools .field { width: 180px; max-width: 100%; }

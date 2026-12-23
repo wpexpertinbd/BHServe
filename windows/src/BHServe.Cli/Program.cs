@@ -138,6 +138,7 @@ try
                 // The GUI names versions php@8.4 (the service key); Core wants 8.4.
                 case "ini" when Arg(rest, 1) == "path":   Console.WriteLine(engine.PhpIniPath(PhpVer(Arg(rest, 2)))); break;
                 case "ini" when Arg(rest, 1) == "reload": engine.PhpIniReload(PhpVer(Arg(rest, 2))); break;
+                case "mongodb":                           engine.PhpMongodb(PhpVer(Arg(rest, 1))); break;
                 case "ioncube":                           engine.PhpIoncube(PhpVer(Arg(rest, 1))); break;
                 case "status" or "":                      engine.PhpStatus(); break;
                 default: Usage(); return 1;
