@@ -18,5 +18,5 @@ case "$CUSER" in
 esac
 CUID=$(/usr/bin/id -u "$CUSER" 2>/dev/null) || exit 0
 
-/bin/launchctl asuser "$CUID" /usr/bin/sudo -u "$CUSER" /usr/bin/open "$APP" 2>/dev/null || true
+/bin/launchctl asuser "$CUID" /usr/bin/sudo -u "$CUSER" /usr/bin/env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u SUDO_HOME /usr/bin/open "$APP" 2>/dev/null || true
 exit 0

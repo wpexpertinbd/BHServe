@@ -7,6 +7,10 @@ set -euo pipefail
 # Prepend the usual brew locations so `brew`, clients, etc. resolve either way.
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"
 
+# Reopened by the installer, or handed over from root (bh_as_user), we carry sudo's SUDO_* variables. Homebrew then
+# starts services in user/<uid> instead of gui/<uid>, which macOS refuses: no database, cache or mail would start.
+if [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; then unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND SUDO_HOME; fi
+
 BH_HOME="${BHSERVE_HOME:-$HOME/.bhserve}"
 BREW="$(command -v brew || true)"
 BREW_PREFIX="$([ -n "$BREW" ] && brew --prefix || echo /opt/homebrew)"
@@ -2040,8 +2044,14 @@ brew_svc(){ # action key
   local action="$1" key="$2" formula; formula="$(svc_formula "$key")"
   svc_installed "$key" || { warn "$key not installed"; return; }
   case "$action:$key" in start:mariadb|start:mysql) db_secure_bind ;; esac
-  brew services "$action" "$formula" >/dev/null 2>&1 && ok "$key $action" || no "$key $action failed"
-  case "$action:$key" in start:mongodb) mongo_wait || true; mongo_bind_check ;; esac
+  local out
+  if out="$(brew services "$action" "$formula" 2>&1)"; then ok "$key $action"
+  else
+    no "$key $action failed: $(printf '%s\n' "$out" | grep -E '^Error|failed' | head -1)"
+    if [ "$action" = start ]; then return 1; fi   # the app shows a failed start only when we say so
+    return 0
+  fi
+  case "$action:$key" in start:mongodb) mongo_started || return 1 ;; esac
 }
 
 # Start every installed + enabled (auto-start) service. Order follows the registry
@@ -2219,6 +2229,10 @@ cmd_restart() {
 mongo_up(){ ( exec 3<>/dev/tcp/127.0.0.1/27017 ) 2>/dev/null; }
 mongo_wait(){ local i; for i in $(seq 1 40); do mongo_up && return 0; sleep 0.25; done; return 1; }
 mongo_conf(){ echo "$BREW_PREFIX/etc/mongod.conf"; }
+mongo_started(){
+  mongo_wait || { no "MongoDB was started but does not answer — see its log (the path is in $(mongo_conf))"; return 1; }
+  mongo_bind_check
+}
 # It has no password, so a config someone opened to the network must not go unnoticed.
 mongo_bind_check(){
   if grep -Eq '^[[:space:]]*(bindIpAll:[[:space:]]*true|bindIp:.*(0\.0\.0\.0|\*|::([^1]|$)))' "$(mongo_conf)" 2>/dev/null; then

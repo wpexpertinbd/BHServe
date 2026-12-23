@@ -199,7 +199,9 @@ jobs:
           key=$($e api | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["default_php"])')
           key="php@${key#php@}"
           brew install "$key" </dev/null
-          $e install mongodb; $e start mongodb
+          $e install mongodb
+          # As after an update: the installer reopens the app with sudo's variables, which must not matter.
+          SUDO_USER=root SUDO_UID=0 SUDO_GID=0 $e start mongodb
           $e db create shopm --engine mongodb
           $e db list --json | grep -q '"shopm","engine":"mongodb"'
           lsof -nP -iTCP:27017 -sTCP:LISTEN | tee /dev/stderr | grep -q '127.0.0.1:27017'

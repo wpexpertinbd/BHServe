@@ -484,8 +484,13 @@ _systemd_unit(){
 }
 brew_svc(){ # action key
   local action="$1" key="$2" unit; unit="$(_systemd_unit "$key")"
-  $SUDO systemctl "$action" "$unit" >/dev/null 2>&1 && ok "$key $action" || no "$key $action failed"
-  case "$action:$key" in start:mongodb) mongo_wait || true; mongo_bind_check ;; esac
+  if $SUDO systemctl "$action" "$unit" >/dev/null 2>&1; then ok "$key $action"
+  else
+    no "$key $action failed — see: journalctl -u $unit"
+    if [ "$action" = start ]; then return 1; fi   # the app shows a failed start only when we say so
+    return 0
+  fi
+  case "$action:$key" in start:mongodb) mongo_started || return 1 ;; esac
 }
 
 # Mailpit ships no systemd unit — its install script only drops the binary. Write a system
