@@ -1999,10 +1999,12 @@ _bh_pool_restart(){
 }
 # Site actions: all of it as the user, then root brings the servers in line.
 _bh_site_fn(){
-  local fn="$1" a prev="" type="" root="" rc=0 k; shift
-  for a in "$@"; do case "$prev" in --type) type="$a" ;; --root|--dir) root="$a" ;; esac; prev="$a"; done
+  local fn="$1" a prev="" type="" root="" server="" rc=0 k; shift
+  for a in "$@"; do case "$prev" in --type) type="$a" ;; --root|--dir) root="$a" ;; --server) server="$a" ;; esac; prev="$a"; done
   # An OpenLiteSpeed site, and a folder outside the user's home that only root can make, still go the old way.
-  case " $* " in *" ols "*|*" openlitespeed "*) "_bh_own_$fn" "$@"; return ;; esac
+  # (The folder's name is taken as it is: root must not follow the user's links to decide this.)
+  if [ "$fn" = site_set_server ]; then server="${2:-}"; fi
+  case "$server" in ols|openlitespeed) "_bh_own_$fn" "$@"; return ;; esac
   for a in "$@"; do
     a="$BH_HOME/nginx/sites/${a%".$(jget tld test)"}.conf"
     if [ -f "$a" ] && [ "$(vhost_server "$a")" = ols ]; then "_bh_own_$fn" "$@"; return; fi

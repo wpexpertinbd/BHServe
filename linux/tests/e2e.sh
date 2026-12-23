@@ -107,6 +107,11 @@ adm site add trap --type php --server apache >/dev/null 2>&1; adm secure trap.te
 adm nodesite add trap --fe-dir "$H" --fe-port 3999 >/dev/null 2>&1
 t "a site action did not write through links" test ! -e /etc/bhserve-canary
 rm -f "$B"/nginx/sites/trap.conf "$B"/apache/sites/trap.conf "$B"/certs/trap.test*.pem "$B"/node-sites/trap.json
+# a site that is only NAMED ols is an ordinary one
+mkdir -p "$H/BHServe/www"; ln -sfn /etc/bhserve-canary-dir "$H/BHServe/www/ols"; chown -h "$U" "$H/BHServe/www/ols"; mkdir -p /etc/bhserve-canary-dir
+adm site add ols --type php --server nginx >/dev/null 2>&1
+t "a site named ols doesn't make root write through a link" test ! -e /etc/bhserve-canary-dir/index.php
+adm site rm ols >/dev/null 2>&1; rm -f "$H/BHServe/www/ols"; rmdir /etc/bhserve-canary-dir
 rmdir /usr/local/lsws
 t "a sites folder outside the home" adm config set sites_root /srv/bhsites
 t "a site in it" adm site add srv --type php --server nginx
