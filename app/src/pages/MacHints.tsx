@@ -31,7 +31,7 @@ export function LoginBlockedCard() {
   );
 }
 
-/** Installs from before 2.1: nginx still runs as root through the old password rule. */
+/** Installs from before 2.0.3: nginx still runs as root through the old password rule. */
 export function RootNginxCard() {
   const s = useStore();
   const [working, setWorking] = useState(false);
