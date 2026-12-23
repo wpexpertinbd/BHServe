@@ -1,5 +1,9 @@
 # Publishing the Windows build — repo + installer release
 
+> **Historical.** This describes the releases before 2.0 (WinUI app, `windows/build.ps1`). Since 2.0 the Windows
+> installer is made by `app/scripts/build-windows.ps1`, or by the "tauri app" workflow on GitHub; the version is the
+> one in the root `Cargo.toml`, the same for all three systems.
+
 > How the Windows session should ship: push code to the **one shared repo** and cut
 > the **Windows installer release** without disturbing the macOS app or its in-app
 > updater. Read this with `docs/WINDOWS-PORT.md` (build) and `docs/MAC-FEATURE-REFERENCE.md` (parity).

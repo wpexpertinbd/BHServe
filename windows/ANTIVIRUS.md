@@ -1,58 +1,48 @@
-# Antivirus & SmartScreen notes
+# Antivirus and Windows warnings
 
-BHServe for Windows is **open-source and unsigned** (no paid code-signing certificate).
-Because of that, two things can happen on a fresh machine — both are false positives, and
-both are easy to clear.
+BHServe for Windows is open source, but its files are not signed with a Windows publisher certificate yet.
+**Keep your protections on.** BHServe needs no antivirus exclusions, and a warning about it deserves the same
+look as a warning about any other program.
 
-## 1. SmartScreen "unknown publisher" on the installer
+## Is this the file we published?
 
-When you run `BHServe-Setup-0.1.0.exe`, Windows SmartScreen may show a blue "Windows
-protected your PC" dialog. Click **More info → Run anyway**. This is expected for any
-unsigned installer and does **not** mean the file is unsafe.
+Download only from the [Releases page](https://github.com/wpexpertinbd/BHServe/releases). GitHub shows a sha256
+value next to each file; compare it with your download:
 
-## 2. Antivirus may quarantine the app when it installs services
+```powershell
+Get-FileHash .\BHServe-Setup-x.x.x.exe -Algorithm SHA256
+```
 
-BHServe is a *local web-server manager*: it downloads server binaries (nginx, PHP, MySQL,
-Redis, …) and runs them on demand. Some antivirus products (notably **ESET**) have a
-*behavioral* scanner that flags **any unsigned program that downloads and launches other
-executables** as a generic "dropper" (e.g. `Win64/Agent_AGen`). BHServe does exactly that —
-legitimately — so it can trip that heuristic and the app may get deleted/quarantined.
+If the two differ, delete the file.
 
-BHServe already minimizes this: every download is performed by Windows' own **signed**
-`curl.exe` + `tar.exe`, and known junk helper files are excluded. But the behavioral verdict
-is about *reputation*, which only a code signature fully solves — so on a strict AV you may
-still need to allow it once.
+## "Windows protected your PC" (SmartScreen)
 
-### Fix (one time, ~1 minute)
+SmartScreen says that it doesn't know the publisher. It has not found anything bad, and it has not found the file
+good either. If the sha256 value matches, **More info → Run anyway** starts the installer.
 
-1. **Restore the app if it was already quarantined.**
-   - ESET: **Tools → Quarantine** → select `BHServe.App.exe` → **Restore**. (Or just re-run the installer.)
-2. **Add exclusions** so it won't be flagged again. Exclude these two folders:
-   - `C:\Program Files\BHServe`
-   - `%LOCALAPPDATA%\BHServe`  (i.e. `C:\Users\<you>\AppData\Local\BHServe`)
+## "An Application Control policy has blocked this file" (Smart App Control)
 
-   **ESET:** Setup → **Computer** → **Detection exclusions** (and **Performance exclusions**) → **Add** → pick each folder.
-   **Windows Defender:** Settings → Privacy & security → Windows Security → Virus & threat protection →
-   *Manage settings* → *Exclusions* → **Add an exclusion → Folder** → pick each folder.
-   Or, in an **admin** PowerShell:
-   ```powershell
-   Add-MpPreference -ExclusionPath "$env:ProgramFiles\BHServe", "$env:LOCALAPPDATA\BHServe"
-   ```
-3. Launch BHServe and install the services you need — it will work normally.
+Smart App Control blocks unsigned apps and has no exception for a single app. We don't recommend turning it off
+for BHServe. Microsoft explains the setting, and when it can be turned on again, in its
+[FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions).
 
-> Do this **before** installing services from the dashboard, so the very first download isn't interrupted.
+## The antivirus reports or removes a file
 
-### Why we don't just bundle everything
+BHServe downloads servers (nginx, PHP, MySQL, Redis, ...) and starts them. Some antivirus programs watch for that
+behaviour in unsigned programs, so a false alarm is possible. A real problem is possible too. So:
 
-Bundling all the server binaries inside the installer would avoid the runtime download (and the
-behavioral flag), but it makes the download ~300 MB instead of ~40 MB. We keep the installer small
-and download on demand. If you'd rather have an offline/bundled build, it can be produced with
-`build.ps1 -Bundle`.
+1. Leave the file in quarantine.
+2. Note the name of the detection, the file, its sha256 value if you have it, and the BHServe version.
+3. [Open an issue](https://github.com/wpexpertinbd/BHServe/issues). We compare the file with what we or the
+   server's makers published, and report a false alarm to the antivirus maker.
+4. Install again when a checked build or a corrected antivirus update is out.
 
-### Maintainers: the real fix
+We don't ask you to exclude BHServe's folders: everything placed in them later would go unchecked as well.
 
-A free **open-source code-signing certificate** (e.g. via the **SignPath Foundation**) removes both
-the SmartScreen prompt and the behavioral false positive across all major AV engines. `build.ps1`
-already supports signing — pass `-CertPath` / `-CertSubject`. Submitting the binaries to each AV
-vendor's false-positive portal (ESET, Microsoft, etc.) is a free supplement but is per-vendor and
-per-build.
+## For maintainers
+
+- Signing the Windows files is what really helps. `windows/build.ps1` can sign (`-CertPath` / `-CertSubject`);
+  the v2 build is `app/scripts/build-windows.ps1`. SignPath Foundation offers certificates to open-source projects.
+- The `.sig` file next to each installer is BHServe's own update signature. The app checks it before it installs
+  an update; Windows knows nothing about it.
+- Send false alarms to the maker's own form (Microsoft, ESET, ...), for each build.

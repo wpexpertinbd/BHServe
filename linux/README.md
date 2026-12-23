@@ -17,7 +17,7 @@ OpenLiteSpeed**, MariaDB / MySQL / PostgreSQL, Redis & Memcached, Node & Python 
 ## Install
 
 **1. Download the latest `.deb`** from the [**Releases** page](https://github.com/wpexpertinbd/BHServe/releases)
-(the newest **`linux-vX.Y.Z`** release → `bhserve_X.Y.Z_all.deb`), then install it:
+(the newest **`linux-vX.Y.Z`** release → `bhserve_X.Y.Z_amd64.deb` for Intel/AMD, `bhserve_X.Y.Z_arm64.deb` for ARM), then install it:
 
 ```bash
 cd ~/Downloads     # wherever the .deb downloaded
@@ -32,7 +32,7 @@ version URL goes stale as soon as the next build ships):
 ```bash
 cd /tmp
 curl -fsSL -o bhserve.deb "$(curl -fsSL https://api.github.com/repos/wpexpertinbd/BHServe/releases \
-  | grep -oE 'https://[^\"]+/bhserve_[0-9.]+_all\.deb' | head -1)"
+  | grep -oE "https://[^\"]+/bhserve_[0-9.]+_$(dpkg --print-architecture)\.deb" | head -1)"
 sudo dpkg -i ./bhserve.deb
 sudo apt-get -f install -y
 ```
@@ -66,12 +66,15 @@ bhserve self-update
 Checks the latest release and installs it if you're behind — no version-tracking or manual re-download.
 (You can also just `sudo dpkg -i ./bhserve_<newer>.deb` over the top — it upgrades in place.)
 
+**From a 1.x version on an ARM computer:** its own updater may pick the Intel/AMD file, which can't be installed.
+Download the `_arm64.deb` once by hand (see Install); later updates choose the right one.
+
 ---
 
 ## Uninstall
 
 ```bash
-sudo apt remove bhserve          # remove the app + CLI
+sudo apt remove bhserve          # remove the app + CLI, start at boot and the password-less control
 rm -rf ~/.bhserve                # optional: also wipe BHServe's data (config, certs, servers, vhosts)
 ```
 
@@ -121,5 +124,5 @@ rm -rf ~/.bhserve                # optional: also wipe BHServe's data (config, c
 The engine is the shared `../engine/bhserve` (bash, same as macOS) plus a Linux delta layer
 (`../engine/platform-linux.sh`, sourced only on Linux — macOS untouched). The GUI is `app/bhserve/`
 (Python + GTK4/libadwaita), driving the engine via its `api` JSON. Build the `.deb` with `build.sh` →
-`dist/bhserve_<ver>_all.deb`. Architecture spec: [`../docs/LINUX-PORT.md`](../docs/LINUX-PORT.md);
+`dist/bhserve_<ver>_all.deb` (the old GTK package; the current one is built by `app/scripts/build-linux.sh`). Architecture spec: [`../docs/LINUX-PORT.md`](../docs/LINUX-PORT.md);
 engine deltas: [`engine/DELTAS.md`](engine/DELTAS.md).

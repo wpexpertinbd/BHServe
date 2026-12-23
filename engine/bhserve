@@ -96,7 +96,7 @@ materialize_enabled(){
   return 0
 }
 enable_svc(){ materialize_enabled; local f; f="$(ENABLED_FILE)"; grep -qxF "$1" "$f" || echo "$1" >> "$f"; }
-disable_svc(){ materialize_enabled; local f; f="$(ENABLED_FILE)"; grep -vxF "$1" "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" || true; }
+disable_svc(){ materialize_enabled; local f; f="$(ENABLED_FILE)"; { grep -vxF "$1" "$f" > "$f.tmp" || [ $? = 1 ]; } && mv "$f.tmp" "$f"; }   # grep's 1 = nothing left: a valid, empty list
 
 cmd_enable(){ need_init; [ $# -ge 1 ] || die "usage: bhserve enable <svc>"; svc_exists "$1" || die "unknown service: $1"; enable_svc "$1"; ok "$1 will auto-start"; }
 cmd_disable(){ need_init; [ $# -ge 1 ] || die "usage: bhserve disable <svc>"; disable_svc "$1"; ok "$1 won't auto-start"; }
@@ -178,6 +178,7 @@ jget(){
   local key="$1" fb="${2:-}" cfg="$BH_HOME/config/bhserve.json" v
   [ -f "$cfg" ] || { echo "$fb"; return; }
   v="$(sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$cfg" | head -1)"
+  case "$key" in *_port) while [ "${v#0}" != "$v" ]; do v="${v#0}"; done ;; esac   # up to 2.0.2 "080" could be saved
   [ -n "$v" ] && echo "$v" || echo "$fb"
 }
 
@@ -186,6 +187,34 @@ need_init(){ [ -d "$BH_HOME/config" ] || die "not initialized — run: bhserve i
 # Does a pid exist? Uses ps (ownership-independent) so a non-root caller can
 # still see the root-owned nginx master (kill -0 would EPERM-fail there).
 pid_alive(){ local p="${1:-}"; [ -n "$p" ] && ps -p "$p" >/dev/null 2>&1; }
+
+# When a process started. A pid alone is not enough to know OUR app: after a reboot the same number can
+# belong to any other program, which we would then report as running, or stop.
+proc_birth(){
+  if [ -r "/proc/$1/stat" ]; then sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'
+  else LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; fi
+}
+app_mark(){ proc_birth "$(cat "$1")" > "$1.at"; }   # $1 = pid file
+app_alive(){
+  local p; [ -f "$1" ] || return 1
+  p="$(cat "$1")"; pid_alive "$p" || return 1
+  [ ! -f "$1.at" ] || [ "$(cat "$1.at")" = "$(proc_birth "$p")" ]   # no .at: started by an older version
+}
+proc_tree(){ local c; echo "$1"; for c in $(pgrep -P "$1" 2>/dev/null); do proc_tree "$c"; done; }
+# Stop the app of a pid file with everything it started, and wait until it is gone (its port is free then).
+app_stop(){
+  local all p i
+  if app_alive "$1"; then
+    all="$(proc_tree "$(cat "$1")")"
+    for p in $all; do kill "$p" 2>/dev/null || true; done
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+      for p in $all; do if kill -0 "$p" 2>/dev/null; then sleep 0.2; continue 2; fi; done
+      break
+    done
+    for p in $all; do kill -9 "$p" 2>/dev/null || true; done
+  fi
+  rm -f "$1" "$1.at"
+}
 
 # ── init ────────────────────────────────────────────────────────────────────
 cmd_init() {
@@ -226,6 +255,7 @@ cmd_install() {
   else
     targets=("$@")
   fi
+  local failed=0
   local installed=""; brew_change_begin
   for key in "${targets[@]}"; do
     svc_exists "$key" || { warn "unknown service: $key (skipped)"; continue; }
@@ -235,7 +265,7 @@ cmd_install() {
     hdr "Installing $key  (brew install $formula)"
     # MongoDB comes from its makers' own tap, and Homebrew loads such formulae only once they are trusted: these two.
     if [ "$key" = mongodb ]; then
-      brew tap mongodb/brew </dev/null || { no "couldn't add MongoDB's Homebrew tap"; continue; }
+      brew tap mongodb/brew </dev/null || { no "couldn't add MongoDB's Homebrew tap"; failed=1; continue; }
       brew trust --formula mongodb/brew/mongodb-community mongodb/brew/mongodb-database-tools </dev/null >/dev/null 2>&1 || true
       formula="mongodb/brew/$formula"
     fi
@@ -243,11 +273,12 @@ cmd_install() {
     # fails (e.g. php 8.6 installs fine, but php@7.4 already owns bin/php). BHServe uses each keg's
     # opt/ path, so an unlinked keg is fully usable.
     if brew install "$formula" || svc_installed "$key"; then
-      svc_installed "$key" && ok "$key installed" || no "brew install $formula failed"
+      svc_installed "$key" && ok "$key installed" || { no "brew install $formula failed"; failed=1; }
       if [ "$key" = mongodb ] && svc_installed mongodb; then mongo_setup; fi
-    else no "brew install $formula failed"; fi
+    else no "brew install $formula failed"; failed=1; fi
   done
   if [ -n "$installed" ]; then brew_repair; svc_restart_changed; fi
+  return $failed
 }
 
 # Stop a service (any role) before uninstall/reconfig.
@@ -362,10 +393,14 @@ brew_repair(){
 update_one(){
   local key="$1" f; f="$(svc_formula "$key")"
   hdr "Updating $key → latest stable  (brew upgrade $f)"
-  brew upgrade "$f" 2>&1 | tail -3 || true
+  local rc=0; brew upgrade "$f" 2>&1 | tail -3 || rc=$?
   brew_repair
   svc_after_upgrade "$key"
   svc_keg_note "$key" "$(svc_keg "$key")"
+  # brew also fails over a side matter (a link, another package): only "still outdated" is a failed update.
+  if [ "$rc" != 0 ] && brew outdated --quiet --formula </dev/null 2>/dev/null | grep -qxF -e "$f" -e "${f##*/}"; then
+    no "$key was not updated (Homebrew's message is above)"; return 1
+  fi
 }
 svc_after_upgrade(){
   local key="$1" f role; f="$(svc_formula "$key")"; role="$(svc_role "$key")"
@@ -384,6 +419,7 @@ cmd_update() {
   [ -n "$BREW" ] || die "Homebrew not found"
   brew update >/dev/null 2>&1 || true
   brew_change_begin
+  local failed=""
   if [ "$1" = all ]; then
     hdr "Updating all installed services → latest stable"
     local key _f _p _r
@@ -392,31 +428,36 @@ cmd_update() {
       # </dev/null is REQUIRED: brew (and brew services) read stdin, which here is the
       # `services` stream feeding this loop — without it the first upgrade swallows the
       # rest and "update all" silently updates ONE service, then reports success.
-      update_one "$key" </dev/null
+      update_one "$key" </dev/null || failed="$failed $key"
     done < <(services)
     svc_restart_changed
+    [ -z "$failed" ] || die "not updated:$failed"
     ok "all services updated to latest stable"
     return
   fi
+  failed=0
   for key in "$@"; do
     svc_exists "$key" || { warn "unknown service: $key"; continue; }
     svc_installed "$key" || { warn "$key not installed"; continue; }
-    update_one "$key"
+    update_one "$key" || failed=1
   done
   svc_restart_changed
+  return $failed
 }
 
 cmd_uninstall() {
   need_init; [ $# -ge 1 ] || die "usage: bhserve uninstall <svc>"
   [ -n "$BREW" ] || die "Homebrew not found"
+  local failed=0
   for key in "$@"; do
     svc_exists "$key" || { warn "unknown service: $key"; continue; }
     svc_installed "$key" || { warn "$key not installed"; continue; }
     local f; f="$(svc_formula "$key")"
     hdr "Uninstalling $key  (brew uninstall $f)"
     svc_stop_any "$key"
-    brew uninstall "$f" && ok "$key uninstalled" || no "uninstall failed (a dependency may need it)"
+    brew uninstall "$f" && ok "$key uninstalled" || { no "uninstall failed (a dependency may need it)"; failed=1; }
   done
+  return $failed
 }
 
 # ── nginx config generation ──────────────────────────────────────────────────
@@ -551,6 +592,7 @@ vhost_root_read(){
 # the vhost rather than inside it. Without it, `site rm --purge` reads <project>/public back out
 # of the vhost and deletes only that, while still dropping the database — and reports success.
 site_meta_root_file(){ echo "$BH_HOME/sites-meta/$1.root"; }
+site_meta_db_file(){ echo "$BH_HOME/sites-meta/$1.db"; }   # the database BHServe made for this site (a new one)
 site_meta_root_write(){
   mkdir -p "$BH_HOME/sites-meta" 2>/dev/null || true
   printf '%s\n' "$2" > "$(site_meta_root_file "$1")" 2>/dev/null || true
@@ -571,13 +613,24 @@ render_site_vhost() {
   fi
 }
 
+# Where a site's vhost is: a switched-off site stays switched off when its vhost is written again.
+vhost_file(){
+  local f="$BH_HOME/nginx/sites/$1.conf"
+  if [ ! -f "$f" ] && [ -f "$f.disabled" ]; then echo "$f.disabled"; else echo "$f"; fi
+}
+# Adding a site (again) switches it on.
+vhost_file_on(){
+  local f="$BH_HOME/nginx/sites/$1.conf"
+  if [ -f "$f" ]; then rm -f "$f.disabled"; elif [ -f "$f.disabled" ]; then mv "$f.disabled" "$f"; fi
+}
+
 vhost_domains(){ awk '/server_name/{for(i=2;i<=NF;i++){gsub(/;/,"",$i); if($i!="_") print $i} exit}' "$1"; }
 vhost_aliases(){ local conf="$1" domain="$2"; vhost_domains "$conf" | awk -v d="$domain" '$0!=d'; }
 vhost_server_names(){
   local name="$1" domain="$2" conf="$BH_HOME/nginx/sites/$1.conf" off="$BH_HOME/nginx/sites/$1.conf.disabled" aliases=""
   [ -f "$conf" ] || conf="$off"
   [ -f "$conf" ] && aliases="$(vhost_aliases "$conf" "$domain" | tr '\n' ' ')"
-  printf '%s%s%s' "$domain" "${aliases:+ }" "$aliases"
+  aliases="${aliases% }"; printf '%s%s%s' "$domain" "${aliases:+ }" "$aliases"
 }
 
 # common: emit the nginx listen/ssl lines for a domain
@@ -595,9 +648,9 @@ nginx_listen_block() {
 
 render_nginx_php_vhost() {
   local name="$1" domain="$2" root="$3" phpkey="$4" sock conf names
-  sock="$(php_sock "$phpkey")"; conf="$BH_HOME/nginx/sites/$name.conf"
+  sock="$(php_sock "$phpkey")"; conf="$(vhost_file "$name")"
   names="$(vhost_server_names "$name" "$domain")"
-  cat > "$conf" <<NGINX
+  cat > "$conf" <<NGINX || return 1
 # BHServe site: $name  ($domain)  php=$phpkey server=nginx
 server {
 $(nginx_listen_block "$domain")
@@ -628,9 +681,9 @@ NGINX
 
 # nginx front that proxies the whole host to Apache (which serves + .htaccess)
 render_nginx_proxy_vhost() {
-  local name="$1" domain="$2" root="$3" phpkey="$4" conf="$BH_HOME/nginx/sites/$1.conf" names
+  local name="$1" domain="$2" root="$3" phpkey="$4" conf names; conf="$(vhost_file "$1")"
   names="$(vhost_server_names "$name" "$domain")"
-  cat > "$conf" <<NGINX
+  cat > "$conf" <<NGINX || return 1
 # BHServe site: $name  ($domain)  php=$phpkey server=apache
 server {
 $(nginx_listen_block "$domain")
@@ -655,9 +708,9 @@ NGINX
 
 # Generic nginx vhost proxying a host to a local HTTP port (e.g. Mailpit :8025).
 render_nginx_proxy_site() {
-  local name="$1" domain="$2" port="$3" conf="$BH_HOME/nginx/sites/$1.conf" names
+  local name="$1" domain="$2" port="$3" conf names; conf="$(vhost_file "$1")"
   names="$(vhost_server_names "$name" "$domain")"
-  cat > "$conf" <<NGINX
+  cat > "$conf" <<NGINX || return 1
 # BHServe site: $name  ($domain)  php=- server=proxy
 server {
 $(nginx_listen_block "$domain")
@@ -680,12 +733,12 @@ NGINX
 # Processes are supervised via pid files in run/, logs in logs/node-<name>-<part>.log.
 
 # Read a flat-JSON string field (our writer keeps one "key": "value" per line).
-njson(){ sed -n "s/^\"$2\": \"\(.*\)\".*/\1/p" "$1" | head -1; }
+# The value comes back as it was given: \" and \\ (from json_esc) are undone.
+njson(){ sed -n "s/^\"$2\": \"\(.*\)\".*/\1/p" "$1" | head -1 | sed 's/\\\(["\\]\)/\1/g'; }
+# These files are read line by line.
+one_line(){ local v; for v in "$@"; do case "$v" in *[[:cntrl:]]*) die "folders and commands must be on one line" ;; esac; done; }
 
-# Kill a process and all its descendants (next dev / npm spawn child workers).
-kill_tree(){ local p="$1" c; for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done; kill "$p" 2>/dev/null || true; }
-
-node_proc_running(){ local pidf="$BH_HOME/run/node-$1-$2.pid"; [ -f "$pidf" ] && pid_alive "$(cat "$pidf")"; }
+node_proc_running(){ app_alive "$BH_HOME/run/node-$1-$2.pid"; }
 
 # PATH used to launch node-site processes: BHServe node (fnm) + the default PHP + brew.
 # default_php may be stored as "php@8.4" or "8.4" — normalize to the version label so
@@ -698,22 +751,18 @@ node_start_proc(){ # name part dir cmd port
   [ -d "$dir" ] || { warn "$name $part: dir not found ($dir)"; return 1; }
   node_proc_running "$name" "$part" && { ok "$name $part already running"; return 0; }
   local pidf="$BH_HOME/run/node-$name-$part.pid" logf="$BH_HOME/logs/node-$name-$part.log"
-  local caroot; caroot="$("$BREW_PREFIX/bin/mkcert" -CAROOT 2>/dev/null)"
+  local caroot; caroot="$("$BREW_PREFIX/bin/mkcert" -CAROOT 2>/dev/null || true)"   # mkcert is optional
   ( cd "$dir" && exec env PATH="$(node_runpath)" PORT="$port" \
        NODE_EXTRA_CA_CERTS="${caroot:+$caroot/rootCA.pem}" \
        bash -c "$cmd" ) >>"$logf" 2>&1 &
-  echo $! > "$pidf"
+  echo $! > "$pidf"; app_mark "$pidf"
   ok "$name $part started (pid $(cat "$pidf"), port $port)  → logs/node-$name-$part.log"
 }
 
-node_stop_proc(){ # name part
-  local pidf="$BH_HOME/run/node-$1-$2.pid"
-  [ -f "$pidf" ] || return 0
-  kill_tree "$(cat "$pidf")"; rm -f "$pidf"
-}
+node_stop_proc(){ app_stop "$BH_HOME/run/node-$1-$2.pid"; } # name part
 
 render_nginx_node_vhost(){ # name domain feport beport apipaths [serverlabel=node]
-  local name="$1" domain="$2" feport="$3" beport="$4" apipaths="$5" srvlabel="${6:-node}" names; local conf="$BH_HOME/nginx/sites/$name.conf"
+  local name="$1" domain="$2" feport="$3" beport="$4" apipaths="$5" srvlabel="${6:-node}" names conf; conf="$(vhost_file "$name")"
   local apiblock=""
   names="$(vhost_server_names "$name" "$domain")"
   if [ -n "$beport" ]; then
@@ -730,7 +779,7 @@ render_nginx_node_vhost(){ # name domain feport beport apipaths [serverlabel=nod
 NG
 )"
   fi
-  cat > "$conf" <<NGINX
+  cat > "$conf" <<NGINX || return 1
 # BHServe site: $name  ($domain)  php=- server=$srvlabel
 server {
 $(nginx_listen_block "$domain")
@@ -793,7 +842,11 @@ nodesite_add(){
   [ -n "$fedir" ] && [ -n "$feport" ] || die "frontend needs --fe-dir and --fe-port"
   [ -n "$bedir" ] && [ -z "$beport" ] && die "backend dir given but no --be-port"
   local tld; tld="$(jget tld test)"; local domain="$name.$tld"
+  one_line "$fedir" "$fecmd" "$feport" "$bedir" "$becmd" "$beport" "$node" "$apipaths"
   mkdir -p "$BH_HOME/node-sites"
+  # Adding an existing site is an edit: what runs still has the old command, folder and port.
+  node_stop_proc "$name" fe; node_stop_proc "$name" be
+  vhost_file_on "$name"
   cat > "$BH_HOME/node-sites/$name.json" <<JSON
 {
 "name": "$name",
@@ -852,7 +905,7 @@ nodesite_list(){
     [ -n "$(njson "$f" be_dir)" ] && { node_proc_running "$n" be && br=" be:running" || br=" be:stopped"; }
     ok "$(printf '%-16s' "$n") https://$(njson "$f" domain)  fe:$fr$br"
   done
-  [ "$found" = 0 ] && info "no node sites — bhserve nodesite add <name> --fe-dir <path> --fe-port <n>"
+  if [ "$found" = 0 ]; then info "no node sites — bhserve nodesite add <name> --fe-dir <path> --fe-port <n>"; fi
 }
 
 nodesite_rm(){
@@ -866,6 +919,7 @@ nodesite_rm(){
 nodesite_npm(){ # name [fe|be] [install]
   local name="$1" part="${2:-fe}" j="$BH_HOME/node-sites/$1.json"
   [ -f "$j" ] || die "no node site: ${1:-<name>}"
+  case "$part" in fe|frontend) part=fe ;; be|backend) part=be ;; *) die "unknown part: $part (fe or be)" ;; esac
   local dir; dir="$(njson "$j" ${part}_dir)"
   [ -n "$dir" ] && [ -d "$dir" ] || die "$part dir not found: $dir"
   hdr "npm install — $name/$part  ($dir)"
@@ -895,13 +949,13 @@ cmd_nodesite(){
 # node sites (pid file + log), plus optional per-project virtualenv (.venv).
 # Config stored as JSON at $BH_HOME/py-sites/<name>.json (one field per line).
 
-py_proc_running(){ local pidf="$BH_HOME/run/py-$1.pid"; [ -f "$pidf" ] && pid_alive "$(cat "$pidf")"; }
+py_proc_running(){ app_alive "$BH_HOME/run/py-$1.pid"; }
 
 # Resolve a python3 interpreter for venv creation: prefer the BHServe-installed
 # python@<ver> keg, then any brew python3, then the system one.
 py_python(){
   local ver="${1:-3.13}" c
-  for c in "$BREW_PREFIX/opt/python@$ver/bin/python3.$ver" "$BREW_PREFIX/opt/python@$ver/bin/python3" "$BREW_PREFIX/bin/python3"; do
+  for c in "$BREW_PREFIX/opt/python@$ver/bin/python$ver" "$BREW_PREFIX/bin/python$ver" "$BREW_PREFIX/usr/bin/python$ver" "$BREW_PREFIX/bin/python3"; do
     [ -x "$c" ] && { echo "$c"; return; }
   done
   command -v python3 >/dev/null 2>&1 && { command -v python3; return; }
@@ -924,17 +978,18 @@ py_start_proc(){ # name dir cmd port venv pyver
   local pidf="$BH_HOME/run/py-$name.pid" logf="$BH_HOME/logs/py-$name.log"
   ( cd "$dir" && exec env PATH="$(py_runpath "$dir" "$venv" "$ver")" PORT="$port" \
        PYTHONUNBUFFERED=1 bash -c "$cmd" ) >>"$logf" 2>&1 &
-  echo $! > "$pidf"
+  echo $! > "$pidf"; app_mark "$pidf"
   ok "$name started (pid $(cat "$pidf"), port $port)  → logs/py-$name.log"
 }
 
-py_stop_proc(){ local pidf="$BH_HOME/run/py-$1.pid"; [ -f "$pidf" ] || return 0; kill_tree "$(cat "$pidf")"; rm -f "$pidf"; }
+py_stop_proc(){ app_stop "$BH_HOME/run/py-$1.pid"; }
 
 # Create/refresh a project virtualenv (idempotent).
 py_make_venv(){ # dir pyver
   local dir="$1" ver="$2"
-  [ -d "$dir/.venv" ] && return 0
+  "$dir/.venv/bin/python" -c '' >/dev/null 2>&1 && return 0   # a half-made one is completed below, nothing in it is deleted
   local py; py="$(py_python "$ver")"
+  case "$("$py" --version 2>&1)" in "Python $ver"|"Python $ver".*) ;; *) warn "Python $ver is not installed, using $("$py" --version 2>&1)" ;; esac
   hdr "Creating virtualenv (.venv) with $("$py" --version 2>&1)"
   ( cd "$dir" && "$py" -m venv .venv ) || { warn "venv creation failed — the app will run with the system python"; return 1; }
   ok "virtualenv ready: $dir/.venv"
@@ -964,7 +1019,10 @@ pysite_add(){
   case "$venv" in yes|no) ;; *) die "--venv must be yes or no" ;; esac
   pyver="${pyver#python@}"; pyver="${pyver#3.}"; pyver="3.${pyver}"   # accept 3.13 / python@3.13 / 13
   local tld; tld="$(jget tld test)"; local domain="$name.$tld"
+  one_line "$dir" "$cmd" "$port" "$pyver"
   mkdir -p "$BH_HOME/py-sites" "$dir"
+  py_stop_proc "$name"   # an edit: what runs still has the old command, folder and port
+  vhost_file_on "$name"
   [ "$venv" = yes ] && py_make_venv "$dir" "$pyver" || true
   cat > "$BH_HOME/py-sites/$name.json" <<JSON
 {
@@ -1014,7 +1072,7 @@ pysite_list(){
     local r=stopped; py_proc_running "$n" && r=running
     ok "$(printf '%-16s' "$n") https://$(njson "$f" domain)  app:$r"
   done
-  [ "$found" = 0 ] && info "no python sites — bhserve pysite add <name> --dir <path> --port <n>"
+  if [ "$found" = 0 ]; then info "no python sites — bhserve pysite add <name> --dir <path> --port <n>"; fi
 }
 
 pysite_rm(){
@@ -1032,9 +1090,11 @@ pysite_pip(){
   local dir; dir="$(njson "$j" dir)"; local venv; venv="$(njson "$j" venv)"; local ver; ver="$(njson "$j" pyver)"
   [ -d "$dir" ] || die "dir not found: $dir"
   [ "$venv" = yes ] || die "this site has no virtualenv (--venv no); install deps yourself"
-  py_make_venv "$dir" "$ver"
+  py_make_venv "$dir" "$ver" || die "no virtualenv in $dir"
   local pip="$dir/.venv/bin/pip"
-  [ -x "$pip" ] || die "pip not found in .venv — venv may be broken; remove $dir/.venv and re-add"
+  [ -x "$pip" ] || "$dir/.venv/bin/python" -m ensurepip >/dev/null 2>&1 || true
+  [ -x "$pip" ] || pip="$dir/.venv/bin/pip3"
+  [ -x "$pip" ] || die "this virtualenv has no pip and it could not be added — install Python under Services, then try again"
   hdr "pip install — $name  ($dir)"
   if [ -f "$dir/requirements.txt" ]; then
     ( cd "$dir" && "$pip" install --upgrade pip >/dev/null 2>&1; "$pip" install -r requirements.txt ) || die "pip install failed"
@@ -1061,14 +1121,17 @@ cmd_pysite(){
 }
 
 render_apache_vhost() {
-  local name="$1" domain="$2" root="$3" phpkey="$4" sock conf
+  local name="$1" domain="$2" root="$3" phpkey="$4" sock conf aliases
   sock="$(php_sock "$phpkey")"; conf="$BH_HOME/apache/sites/$name.conf"
+  # nginx passes the visitor's Host on, so Apache must know the subdomains too.
+  aliases="$(vhost_server_names "$name" "$domain")"; aliases="${aliases#"$domain"}"
   mkdir -p "$BH_HOME/apache/sites"
-  cat > "$conf" <<APACHE
+  cat > "$conf" <<APACHE || return 1
 # BHServe Apache backend: $name ($domain) php=$phpkey
 <VirtualHost 127.0.0.1:$APACHE_PORT>
     ServerName $domain
-    # TLS terminates at nginx; mark proxied-https requests so PHP sees \$_SERVER['HTTPS'].
+${aliases:+    ServerAlias$aliases
+}    # TLS terminates at nginx; mark proxied-https requests so PHP sees \$_SERVER['HTTPS'].
     # Without this, https-enforcing apps (FOSSBilling/WHMCS/WordPress) see plain HTTP and
     # redirect to https forever (ERR_TOO_MANY_REDIRECTS).
     SetEnvIf X-Forwarded-Proto "https" HTTPS=on
@@ -1143,11 +1206,15 @@ have_apache_sites(){ grep -lq "server=apache" "$BH_HOME"/nginx/sites/*.conf 2>/d
 # missing it, reconstructing the args from the conf itself. Without the marker, https
 # apps behind the apache backend redirect-loop.
 apache_heal_vhosts(){
-  local f name domain root mm
+  local f v name domain root mm
   for f in "$BH_HOME"/apache/sites/*.conf; do
     [ -f "$f" ] || continue
-    grep -q 'X-Forwarded-Proto' "$f" && continue
-    name="$(basename "$f" .conf)"
+    name="$(basename "$f" .conf)"; v="$(vhost_file "$name")"
+    # Also sites whose subdomains Apache was never told about (up to 2.0.2).
+    if grep -q 'X-Forwarded-Proto' "$f"; then
+      grep -q 'ServerAlias' "$f" && continue
+      [ -f "$v" ] && [ -n "$(vhost_domains "$v" | sed 1d)" ] || continue
+    fi
     domain="$(awk '/ServerName/{print $2; exit}' "$f")"
     root="$(awk -F'"' '/DocumentRoot/{print $2; exit}' "$f")"
     mm="$(sed -n 's#.*run/php-\([0-9.]*\)\.sock.*#\1#p' "$f" | head -1)"
@@ -1165,7 +1232,7 @@ apache_start(){
   apache_heal_vhosts
   render_apache_main
   if apache_running; then ok "apache already running (:$APACHE_PORT)"; return 0; fi
-  "$bin" -f "$BH_HOME/apache/httpd.conf" -k start && ok "apache started (:$APACHE_PORT)" || no "apache failed to start"
+  "$bin" -f "$BH_HOME/apache/httpd.conf" -k start && ok "apache started (:$APACHE_PORT)" || { no "apache failed to start"; return 1; }
 }
 apache_stop(){
   local bin; bin="$(APACHE_BIN)"
@@ -1236,7 +1303,7 @@ php_admin_value[mysql.default_socket] = $dbsock
 FPM
   # route mail() to Mailpit when it's installed (sendmail-compatible shim)
   if svc_installed mailpit; then
-    printf 'php_admin_value[sendmail_path] = %s/bin/mailpit sendmail -t --smtp-addr 127.0.0.1:1025\n' "$BREW_PREFIX" >> "$conf"
+    printf 'php_admin_value[sendmail_path] = %s sendmail -t --smtp-addr 127.0.0.1:1025\n' "$BREW_PREFIX/$(svc_probe mailpit)" >> "$conf"
   fi
   ok "php-fpm pool: $conf  (socket $sock)"
   # auto-apply: if this pool is already running, restart it so new settings take
@@ -1248,13 +1315,18 @@ FPM
   fi
 }
 
+php_own_ini(){ echo "$BH_HOME/php/ini/$(php_label "$1")/php.ini"; }
 fpm_start(){
   local key="$1" label conf binp pid
   label="$(php_label "$key")"; conf="$BH_HOME/php/php-$label.conf"; binp="$(php_fpm_bin "$key")"
   # Heal a pool conf written before the DB-socket pin (mysqli.default_socket) or the
   # session/tmp pin (session.save_path) — re-render it once so old pools gain the fixes
   # on next start/restart without a manual PHP-version switch.
-  if [ -f "$conf" ] && { ! grep -q 'mysqli.default_socket' "$conf" || ! grep -q 'session.save_path' "$conf"; }; then
+  # The same when Mailpit came or went since, or (Linux, up to 2.0.2) was looked for in the wrong folder.
+  local want="" have=""
+  if svc_installed mailpit; then want="$BREW_PREFIX/$(svc_probe mailpit)"; fi
+  if [ -f "$conf" ]; then have="$(sed -n 's/^php_admin_value\[sendmail_path\] = \([^ ]*\) .*/\1/p' "$conf")"; fi
+  if [ -f "$conf" ] && { ! grep -q 'mysqli.default_socket' "$conf" || ! grep -q 'session.save_path' "$conf" || [ "$want" != "$have" ]; }; then
     render_fpm_pool "$key" >/dev/null 2>&1 || true
   fi
   [ -f "$conf" ] || render_fpm_pool "$key" || return 1
@@ -1266,7 +1338,8 @@ fpm_start(){
   # zend_extension, and brew ships opcache as a zend_extension in its conf.d — if ours loaded
   # last, ionCube would fatal with "The Loader must appear as the first entry". Created empty if unused.
   local cd_dir="$BH_HOME/php/conf.d/$label"; mkdir -p "$cd_dir"
-  PHP_INI_SCAN_DIR="$cd_dir:" "$binp" -y "$conf" -p "$BH_HOME" && ok "php-fpm $key started" || no "php-fpm $key failed to start"
+  local ini; ini="$(php_own_ini "$key")"; [ -f "$ini" ] || ini=""   # Linux: the user's own php.ini
+  PHP_INI_SCAN_DIR="$cd_dir:" "$binp" ${ini:+-c "$ini"} -y "$conf" -p "$BH_HOME" && ok "php-fpm $key started" || { no "php-fpm $key failed to start"; return 1; }
 }
 fpm_stop(){
   local key="$1" label pid
@@ -1284,6 +1357,7 @@ cmd_site() {
   case "$sub" in
     add) site_add "$@" ;;
     rm|remove) site_rm "$@" ;;
+    plan) site_plan "$@" ;;
     subdomain) site_subdomain "$@" ;;
     list|ls) site_list ;;
     php) site_set_php "$@" ;;
@@ -1291,7 +1365,7 @@ cmd_site() {
     root) site_set_root "$@" ;;
     enable)  site_toggle "${1:-}" on ;;
     disable) site_toggle "${1:-}" off ;;
-    *) die "usage: bhserve site {add|rm|subdomain|list|php|server|root|enable|disable}" ;;
+    *) die "usage: bhserve site {add|rm|plan|subdomain|list|php|server|root|enable|disable}" ;;
   esac
 }
 
@@ -1347,7 +1421,13 @@ site_subdomain_reissue_if_secure(){
   fi
 }
 site_subdomain_apply_reload(){
-  local conf="$1"
+  local conf="$1" name php
+  if [ "$(vhost_server "$conf")" = apache ]; then
+    name="$(basename "${conf%.disabled}" .conf)"
+    php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$conf" | head -1)"
+    render_apache_vhost "$name" "$(site_canonical_domain "$conf")" "$(vhost_root_read "$conf")" "$php"
+    apache_reload
+  fi
   if grep -q "ssl_certificate " "$conf"; then
     hosts_sync_all
     nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
@@ -1459,6 +1539,8 @@ site_set_root() {
   server="$(vhost_server "$conf")"
   mkdir -p "$newroot"
   render_site_vhost "$name" "$domain" "$newroot" "$phpkey" "$server"
+  # The project folder recorded when the site was added belongs to the old root.
+  if [ "$(site_meta_root_read "$name")/public" != "$newroot" ]; then rm -f "$(site_meta_root_file "$name")"; fi
   ok "$name root → $newroot"
   [ "$server" = apache ] && apache_reload || true
   maybe_reload_nginx
@@ -1468,16 +1550,18 @@ site_set_root() {
 vhost_server(){ local s; s="$(sed -n 's/.*server=\([^ ]*\).*/\1/p' "$1" | head -1)"; echo "${s:-nginx}"; }
 
 site_add() {
-  local name="" root="" phpv="" server="" type="others"
-  [ $# -ge 1 ] || die "usage: bhserve site add <name> [--php 8.4] [--root path] [--server nginx|apache] [--type wordpress|php|laravel|others]"
+  local name="" root="" phpv="" server="" type="others" https=""
+  [ $# -ge 1 ] || die "usage: bhserve site add <name> [--php 8.4] [--root path] [--server nginx|apache] [--type wordpress|php|laravel|others] [--https on|off]"
   name="$1"; shift
   while [ $# -gt 0 ]; do case "$1" in
     --php) phpv="$2"; shift 2;;
     --root) root="$2"; shift 2;;
     --server) server="$2"; shift 2;;
     --type) type="$2"; shift 2;;
+    --https) https="$2"; shift 2;;
     *) die "unknown flag: $1";;
   esac; done
+  case "$https" in ""|on|off) ;; *) die "--https must be on or off" ;; esac
   valid_site_name "$name"; valid_site_root "$root"
   # `site root` has always required an absolute path; `site add --root` must too, or a relative
   # one (now typeable in the GUI's Location entry) is resolved against whatever cwd the engine
@@ -1533,12 +1617,15 @@ PHP
   case "$server" in nginx|apache) ;; *) die "--server must be nginx or apache" ;; esac
   svc_installed httpd || [ "$server" != apache ] || die "apache backend needs httpd — bhserve install httpd"
 
+  vhost_file_on "$name"
+  # What is recorded under this name is about an earlier site if no such site exists now.
+  [ -f "$BH_HOME/nginx/sites/$name.conf" ] || rm -f "$(site_meta_db_file "$name")"
   render_fpm_pool "$phpkey" || true
   fpm_start "$phpkey" >/dev/null 2>&1 || true   # ensure the site's PHP pool is up (no 502)
   render_site_vhost "$name" "$domain" "$vhost_root" "$phpkey" "$server"
   # Remember the project root when it isn't the document root (Laravel), so `site rm --purge`
   # removes the application and not just its public/ folder.
-  if [ "$vhost_root" != "$root" ]; then site_meta_root_write "$name" "$root"; fi
+  if [ "$vhost_root" != "$root" ]; then site_meta_root_write "$name" "$root"; else rm -f "$(site_meta_root_file "$name")"; fi
   # apache_start no-ops when httpd is already up, so the FIRST apache site worked but every
   # LATER one was never loaded (requests fell through to the first vhost). Reload when running.
   if [ "$server" = apache ]; then
@@ -1551,7 +1638,7 @@ PHP
   info "php    : $phpkey   server: $server   type: $type"
 
   site_provision "$name" "$type" "$root" "$domain"
-  site_autosecure "$name" "$domain"
+  if [ "$https" != off ]; then site_autosecure "$name" "$domain"; fi
   maybe_reload_nginx
 }
 
@@ -1580,9 +1667,14 @@ site_provision(){
     warn "no DB server running — install/start MariaDB, then create DB '$db' yourself"
     return 0
   fi
-  mysql_run -e "CREATE DATABASE IF NOT EXISTS \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
-    && ok "database '$db' ready  (user: root · password: none · host: localhost)" \
-    || warn "could not create database '$db'"
+  # Without IF NOT EXISTS it works only when the database is new. Just that one is recorded as the site's
+  # own, and only that one is ever deleted with the site.
+  if mysql_run -e "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>/dev/null; then
+    mkdir -p "$BH_HOME/sites-meta" && printf '%s\n' "$db" > "$(site_meta_db_file "$name")" || true
+    ok "database '$db' ready  (user: root · password: none · host: localhost)"
+  elif mysql_run -e "USE \`$db\`;" 2>/dev/null; then
+    ok "using the existing database '$db'  (user: root · password: none · host: localhost)"
+  else warn "could not create database '$db'"; fi
   [ "$type" = wordpress ] && site_install_wordpress "$root" "$db"
   # Always return success: for a non-WordPress site the test above is FALSE (returns 1), which under
   # `set -e` would ABORT site_add before maybe_reload_nginx — so the vhost is written + DB created but
@@ -1626,7 +1718,7 @@ site_install_wordpress(){
 site_autosecure(){
   local name="$1" domain="$2"
   svc_installed mkcert || return 0
-  local caroot; caroot="$("$BREW_PREFIX/bin/mkcert" -CAROOT 2>/dev/null)"
+  local caroot; caroot="$("$BREW_PREFIX/bin/mkcert" -CAROOT 2>/dev/null || true)"
   [ -n "$caroot" ] && [ -f "$caroot/rootCA.pem" ] || { info "https: bhserve secure $domain"; return 0; }
   ( cd "$BH_HOME/certs" && "$BREW_PREFIX/bin/mkcert" -cert-file "$domain.pem" -key-file "$domain-key.pem" "$domain" ) >/dev/null 2>&1 \
     && { local root php server; root="$(vhost_root_read "$BH_HOME/nginx/sites/$name.conf")"
@@ -1636,43 +1728,100 @@ site_autosecure(){
     || info "https: bhserve secure $domain"
 }
 
+# ── What "remove with files and database" deletes ─────────────────────────────
+# One plan for what the app shows and what is then done. Only what surely belongs to this site is in it;
+# everything else stays, with the reason. Results: plan_path plan_kind plan_path_why plan_db plan_db_why
+real_dir(){ [ -n "$1" ] && [ -d "$1" ] && ( cd "$1" 2>/dev/null && pwd -P ); }
+# every other site's folder (web root, project, Node/Python app), one per line
+other_site_dirs(){
+  local f n
+  for f in "$BH_HOME"/nginx/sites/*.conf "$BH_HOME"/nginx/sites/*.conf.disabled; do
+    [ -f "$f" ] || continue
+    n="$(basename "${f%.disabled}" .conf)"; [ "$n" != "$1" ] || continue
+    real_dir "$(vhost_root_read "$f")" || true
+    real_dir "$(site_meta_root_read "$n")" || true
+  done
+  for f in "$BH_HOME"/node-sites/*.json "$BH_HOME"/py-sites/*.json; do
+    [ -f "$f" ] && [ "$(basename "$f" .json)" != "$1" ] || continue
+    for n in fe_dir be_dir dir; do real_dir "$(njson "$f" "$n")" || true; done
+  done
+}
+site_plan_make(){
+  local name="$1" conf root meta real home d f n
+  plan_path="" plan_kind=root plan_path_why="" plan_db="" plan_db_why=""
+  conf="$(site_conf_path "$name")" || die "no site '$name'"
+  root="$(vhost_root_read "$conf")"; meta="$(site_meta_root_read "$name")"
+  # Laravel is served from <project>/public: the project is meant, if the site still points there.
+  if [ -n "$meta" ] && [ "$root" = "$meta/public" ]; then root="$meta"; plan_kind=project; fi
+  home="$(real_dir "$HOME" || true)"; real="$(real_dir "$root" || true)"
+  if [ -z "$root" ]; then plan_path_why="This site has no folder of its own."
+  elif [ -z "$real" ]; then plan_path_why="The folder $root does not exist."
+  elif [ -z "$home" ] || [ "${real#"$home"/}" = "$real" ]; then plan_path_why="$real is not inside your home folder. Delete it yourself if you no longer need it."
+  else
+    for d in "$(real_dir "$(jget sites_root "$HOME/BHServe/www")" || true)" "$(real_dir "$BH_HOME" || true)"; do
+      if [ -n "$d" ] && { [ "$d" = "$real" ] || [ "${d#"$real"/}" != "$d" ]; }; then plan_path_why="$real holds more than this site."; fi
+    done
+    while IFS= read -r d; do
+      if [ -n "$d" ] && { [ "$d" = "$real" ] || [ "${d#"$real"/}" != "$d" ]; }; then plan_path_why="$real is also used by another site."; fi
+    done < <(other_site_dirs "$name")
+    if [ -z "$plan_path_why" ]; then plan_path="$real"; fi
+  fi
+  if [ -f "$(site_meta_db_file "$name")" ]; then n="$(head -1 "$(site_meta_db_file "$name")")"; else n=""; fi
+  if [ -z "$n" ] || [ "$n" != "$(db_dbname "$name")" ]; then
+    plan_db_why="BHServe has no record of creating a database for this site. If it has one, delete it under Databases."
+  else
+    plan_db="$n"
+    # demo.one and demo-one both use demo_one
+    for f in "$BH_HOME"/nginx/sites/*.conf "$BH_HOME"/nginx/sites/*.conf.disabled; do
+      [ -f "$f" ] || continue
+      d="$(basename "${f%.disabled}" .conf)"
+      if [ "$d" != "$name" ] && [ "$(db_dbname "$d")" = "$n" ]; then plan_db=""; plan_db_why="The site $d uses the same database name ($n)."; fi
+    done
+  fi
+}
+site_plan(){
+  local name="" a plan_path plan_kind plan_path_why plan_db plan_db_why df=false dd=false
+  for a in "$@"; do case "$a" in --json) ;; *) name="$a" ;; esac; done
+  [ -n "$name" ] || die "usage: bhserve site plan <name> --json"
+  valid_site_name "$name"; site_plan_make "$name"
+  if [ -n "$plan_path" ]; then df=true; fi
+  if [ -n "$plan_db" ]; then dd=true; fi
+  printf '{"name":"%s","files":{"path":"%s","delete":%s,"kind":"%s","reason":"%s"},"database":{"name":"%s","engine":"mysql","delete":%s,"user":false,"reason":"%s"}}\n' \
+    "$name" "$(json_esc "$plan_path")" "$df" "$plan_kind" "$(json_esc "$plan_path_why")" "$plan_db" "$dd" "$(json_esc "$plan_db_why")"
+}
+
 site_rm() {
-  local name="" purge=0
-  while [ $# -gt 0 ]; do case "$1" in --purge) purge=1; shift;; *) name="$1"; shift;; esac; done
+  local name="" purge=0 want_path="" want_db="" check_path=0 check_db=0
+  local plan_path="" plan_kind="" plan_path_why="" plan_db="" plan_db_why=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --purge) purge=1; shift;;
+    --expect-path) want_path="${2:-}"; check_path=1; shift 2;;
+    --expect-db) want_db="${2:-}"; check_db=1; shift 2;;
+    --*) die "unknown flag: $1";;
+    *) name="$1"; shift;;
+  esac; done
   [ -n "$name" ] || die "usage: bhserve site rm <name> [--purge]"
   valid_site_name "$name"
-  # capture the doc root BEFORE deleting the vhost (needed for --purge file deletion)
-  local conf="$BH_HOME/nginx/sites/$name.conf" root=""
-  [ -f "$conf" ] && root="$(vhost_root_read "$conf")"
-  # For a Laravel site the vhost holds <project>/public. Purging that alone would delete the
-  # public folder, still drop the database, and report success — so prefer the recorded project
-  # root when there is one.
-  local metaroot; metaroot="$(site_meta_root_read "$name")"
-  if [ -n "$metaroot" ]; then root="$metaroot"; fi
-  rm -f "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled" \
-        "$BH_HOME/apache/sites/$name.conf" "$(site_meta_root_file "$name")"
-  ok "removed vhost for $name"
   if [ "$purge" = 1 ]; then
-    # drop the site's database (named after the site) + its user
-    local db; db="$(db_dbname "$name")"
-    if mysql_run -e "DROP DATABASE IF EXISTS \`$db\`; DROP USER IF EXISTS '$(mysql_esc "$db")'@'localhost';" 2>/dev/null; then
-      ok "dropped database '$db'"
-    else warn "couldn't drop database '$db' (server not running?)"; fi
-    # delete the site files — ONLY if the root is inside the user's home. Canonicalize
-    # first (resolve symlinks + ..) so a crafted root like "$HOME/../etc" can't escape.
-    if [ -n "$root" ] && [ -d "$root" ]; then
-      local realroot realhome
-      realroot="$(cd "$root" 2>/dev/null && pwd -P)" || realroot=""
-      realhome="$(cd "$HOME" 2>/dev/null && pwd -P)" || realhome="$HOME"
-      if [ -n "$realroot" ] && [ "$realroot" != "$realhome" ] && [ "${realroot#"$realhome"/}" != "$realroot" ]; then
-        rm -rf "$realroot" && ok "deleted files: $realroot" || warn "couldn't delete $realroot"
-      else
-        warn "left files in place — root isn't safely inside your home folder: $root"
-      fi
+    site_plan_make "$name"
+    if { [ "$check_path" = 1 ] && [ "$want_path" != "$plan_path" ]; } || { [ "$check_db" = 1 ] && [ "$want_db" != "$plan_db" ]; }; then
+      die "nothing was deleted: this site changed since you confirmed. Open Remove again and check what will be deleted"
     fi
-  else
-    info "(site files + database left in place)"
+    # First what can fail: the site stays until its database and files are really gone.
+    if [ -n "$plan_db" ]; then
+      mysql_run -e "DROP DATABASE IF EXISTS \`$plan_db\`;" 2>/dev/null \
+        || die "nothing was deleted: the database '$plan_db' could not be dropped (start the database server, then try again)"
+      rm -f "$(site_meta_db_file "$name")"; ok "dropped database '$plan_db'"
+    else info "database: $plan_db_why"; fi
+    if [ -n "$plan_path" ]; then
+      rm -rf "${plan_path:?}" || die "could not delete all of $plan_path — the site is still there, so you can try again"
+      ok "deleted files: $plan_path"
+    else info "files: $plan_path_why"; fi
   fi
+  rm -f "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled" \
+        "$BH_HOME/apache/sites/$name.conf" "$(site_meta_root_file "$name")" "$(site_meta_db_file "$name")"
+  ok "removed vhost for $name"
+  [ "$purge" = 1 ] || info "(site files + database left in place)"
   maybe_reload_nginx
   apache_reload
 }
@@ -1837,7 +1986,7 @@ dnsmasq_stop(){
 # window); no root needed. In a terminal, and once trusted, nothing changes.
 mac_ca_trust(){
   [ "$(uname)" = Darwin ] && [ "${BHSERVE_GUI:-}" = 1 ] && [ "$(id -u)" != 0 ] || return 0
-  local mkc="$BREW_PREFIX/bin/mkcert" root t; root="$("$mkc" -CAROOT 2>/dev/null)"; [ -n "$root" ] || return 0
+  local mkc="$BREW_PREFIX/bin/mkcert" root t; root="$("$mkc" -CAROOT 2>/dev/null || true)"; [ -n "$root" ] || return 0
   if [ ! -f "$root/rootCA.pem" ]; then   # any certificate run creates the CA
     t="$(mktemp -d)"; "$mkc" -cert-file "$t/c.pem" -key-file "$t/k.pem" bhserve.test >/dev/null 2>&1 || true; rm -rf "${t:?}"
   fi
@@ -1859,7 +2008,7 @@ cmd_secure() {
     "$mkc" -install || die "mkcert -install failed"
   fi
   local names="$domain"
-  local conf="$BH_HOME/nginx/sites/${domain%.$(jget tld test)}.conf"
+  local conf; conf="$(vhost_file "${domain%.$(jget tld test)}")"
   [ -f "$conf" ] && names="$(vhost_domains "$conf" | tr '\n' ' ')"
   ( cd "$BH_HOME/certs" && "$mkc" -cert-file "$domain.pem" -key-file "$domain-key.pem" $names ) \
     && ok "cert: $BH_HOME/certs/$domain.pem" || die "mkcert failed"
@@ -1875,33 +2024,43 @@ cmd_secure() {
 # connections (up to keepalive_timeout, ~65s), so REMOVING https looked like it did nothing until a
 # manual restart-all. stop+start kills those workers so secure/unsecure/resecure apply instantly.
 _rerender_site_vhost() {
-  local domain="$1" tld name conf
+  local domain="$1" tld name
   tld="$(jget tld test)"
   # Strip the TLD suffix, NOT to the first label — else a multi-label site (api.myapp.test) resolves
   # to "api" and its api.myapp.conf is never found, so the re-render silently no-ops.
   name="${domain%.$tld}"
-  conf="$BH_HOME/nginx/sites/$name.conf"
-  if [ -f "$BH_HOME/py-sites/$name.json" ]; then
-    render_nginx_node_vhost "$name" "$domain" "$(njson "$BH_HOME/py-sites/$name.json" port)" "" "" python
-  elif [ -f "$BH_HOME/node-sites/$name.json" ]; then
-    local j="$BH_HOME/node-sites/$name.json"
-    render_nginx_node_vhost "$name" "$domain" "$(njson "$j" fe_port)" "$(njson "$j" be_port)" "$(njson "$j" api_paths)"
-  elif [ -f "$conf" ]; then
-    local root php server
-    server="$(vhost_server "$conf")"
-    if [ "$server" = proxy ]; then
-      local port; port="$(sed -n 's#.*proxy_pass http://127.0.0.1:\([0-9]*\).*#\1#p' "$conf" | head -1)"
-      render_nginx_proxy_site "$name" "$domain" "${port:-8025}"
-    else
-      root="$(vhost_root_read "$conf")"
-      php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$conf" | head -1)"
-      render_site_vhost "$name" "$domain" "$root" "$php" "$server"
-    fi
-  else
-    return 0   # no vhost for this domain — cert changed but nothing to re-render
-  fi
+  [ -f "$(vhost_file "$name")" ] || return 0   # no vhost for this domain — cert changed but nothing to re-render
+  vhost_rerender "$name" "$domain" || die "could not write the site's nginx file"
   hosts_sync_all
   nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
+}
+
+# Write one site's vhost again as the kind of site it is (PHP on any server, Node, Python, web tool),
+# with everything it had. Used for HTTPS on/off and for new ports or a new domain ending.
+vhost_rerender(){
+  local name="$1" domain="$2" conf root php server port j a="$BH_HOME/apache/sites/$1.conf"
+  conf="$(vhost_file "$name")"; [ -f "$conf" ] || return 0
+  server="$(vhost_server "$conf")"
+  root="$(vhost_root_read "$conf")"
+  php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$conf" | head -1)"
+  port="$(sed -n 's#.*proxy_pass http://127.0.0.1:\([0-9][0-9]*\).*#\1#p' "$conf" | head -1)"
+  # Up to 2.0.2 a port change turned Node, Python and Apache sites into plain proxies ("proxy"): undo that too.
+  case "$server" in node|python|proxy)
+    j="$BH_HOME/py-sites/$name.json"
+    if [ -f "$j" ]; then render_nginx_node_vhost "$name" "$domain" "$(njson "$j" port)" "" "" python; return; fi
+    j="$BH_HOME/node-sites/$name.json"
+    if [ -f "$j" ]; then render_nginx_node_vhost "$name" "$domain" "$(njson "$j" fe_port)" "$(njson "$j" be_port)" "$(njson "$j" api_paths)"; return; fi ;;
+  esac
+  if [ "$server" = proxy ] && [ "$port" = "$APACHE_PORT" ] && [ -f "$a" ]; then
+    server=apache; root="$(awk -F'"' '/DocumentRoot/{print $2; exit}' "$a")"
+    php="$(sed -n 's/.* php=\([^[:space:]]*\).*/\1/p' "$a" | head -1)"
+  fi
+  case "$server" in
+    proxy) render_nginx_proxy_site "$name" "$domain" "${port:-8025}" ;;
+    node|python) warn "$name: its settings file is missing, left as it is" ;;
+    *) if [ -z "$root" ]; then warn "$name has no document root, left as it is"; return 0; fi
+       render_site_vhost "$name" "$domain" "$root" "$php" "$server" ;;
+  esac
 }
 
 # Reliable stop→start for cert changes. `nginx -s stop` is ASYNC — the master can keep :80/:443
@@ -2126,7 +2285,7 @@ nginx_start(){
   # start before we ever launch nginx (the real start below runs with sudo and binds).
   local t; t="$("$bin" -t -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)" || true
   grep -q "syntax is ok" <<<"$t" || { printf '%s\n' "$t"; die "nginx config test failed"; }
-  $pre "$bin" -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" && ok "nginx started${pre:+ (sudo)}" || no "nginx failed to start"
+  $pre "$bin" -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" && ok "nginx started${pre:+ (sudo)}" || { no "nginx failed to start"; return 1; }
   if ports_ready && nginx_running; then
     local p i=0; p="$(jget http_port 80)"
     until ports_open "$p"; do
@@ -2234,11 +2393,13 @@ site_php_keys(){
   local f s label
   for f in "$BH_HOME"/nginx/sites/*.conf; do
     [ -f "$f" ] || continue
-    grep -ho 'php-[0-9.]*\.sock\|php-default\.sock' "$f" 2>/dev/null
-  done | sort -u | while read -r s; do
-    label="${s#php-}"; label="${label%.sock}"
-    [ "$label" = default ] && echo php || echo "php@$label"
-  done
+    # Behind Apache or OpenLiteSpeed the socket is in their config, not here: read the version in the first line.
+    sed -n '1s/^# BHServe site:.* php=\(php[@0-9.]*\)\( .*\)\{0,1\}$/\1/p' "$f"
+    for s in $(grep -ho 'php-[0-9.]*\.sock\|php-default\.sock' "$f" 2>/dev/null || true); do
+      label="${s#php-}"; label="${label%.sock}"
+      [ "$label" = default ] && echo php || echo "php@$label"
+    done
+  done | sort -u
 }
 
 # brew-services managed daemons (db/cache/mail)
@@ -2336,17 +2497,18 @@ bh_as_user(){
 }
 
 start_all(){
-  local lu
+  local lu rc=0
   if lu="$(bh_login_user)"; then
-    bh_as_user "$lu" start all || warn "some services failed to start as $lu (continuing)"
+    bh_as_user "$lu" start all || { rc=1; warn "some services failed to start as $lu (continuing)"; }
     hdr "Starting nginx + DNS (admin)"
-    BHSERVE_ROOT_ROLES_ONLY=1 _start_all_core
-    return 0
-  fi
-  _start_all_core
+    BHSERVE_ROOT_ROLES_ONLY=1 _start_all_core || rc=1
+  else _start_all_core || rc=1; fi
+  # At boot (Linux) a failed start would make systemd stop everything that did start.
+  [ -z "${BHSERVE_OWNER_UID:-}" ] || return 0
+  return $rc
 }
 _start_all_core(){
-  local rootonly="${BHSERVE_ROOT_ROLES_ONLY:-}" skiproot="${BHSERVE_SKIP_ROOT_ROLES:-}"
+  local failed="" rootonly="${BHSERVE_ROOT_ROLES_ONLY:-}" skiproot="${BHSERVE_SKIP_ROOT_ROLES:-}"
   [ -n "$rootonly" ] || hdr "Starting enabled services"
   # ensure the default PHP pool conf exists so a fresh install has something to start
   if [ -z "$rootonly" ]; then
@@ -2359,7 +2521,7 @@ _start_all_core(){
   for pk in $(site_php_keys); do
     svc_installed "$pk" || continue
     fpm_running "$pk" && continue
-    ( fpm_start "$pk" ) || warn "$pk failed to start (continuing)"
+    ( fpm_start "$pk" ) || { failed="$failed $pk"; warn "$pk failed to start (continuing)"; }
   done
   fi
   local key formula probe role
@@ -2376,10 +2538,10 @@ _start_all_core(){
     # Each start runs in a subshell so a failure (e.g. nginx `die` on a bad vhost)
     # can't abort the whole loop — every other service still gets started.
     case "$role" in
-      php) ( fpm_start "$key" ) || warn "$key failed to start (continuing)" ;;
-      web) [ "$key" = nginx ] && { ( nginx_start ) || warn "nginx failed to start — check vhost configs (continuing)"; }
-           [ "$key" = httpd ] && { ( apache_start ) || warn "apache failed to start (continuing)"; } ;;
-      db|cache|mail) ( brew_svc start "$key" ) </dev/null || warn "$key failed to start (continuing)" ;;
+      php) ( fpm_start "$key" ) || { failed="$failed $key"; warn "$key failed to start (continuing)"; } ;;
+      web) [ "$key" = nginx ] && { ( nginx_start ) || { failed="$failed nginx"; warn "nginx failed to start — check vhost configs (continuing)"; }; }
+           [ "$key" = httpd ] && { ( apache_start ) || { failed="$failed apache"; warn "apache failed to start (continuing)"; }; } ;;
+      db|cache|mail) ( brew_svc start "$key" ) </dev/null || { failed="$failed $key"; warn "$key failed to start (continuing)"; } ;;
       dns) # macOS: runs as the user once /etc/resolver is set up (cmd_dns says when admin is needed).
            # As root (hand-off root part) always run it, so the one-time setup / migration happens.
            if [ "$(uname)" = Darwin ]; then
@@ -2393,7 +2555,8 @@ _start_all_core(){
     esac
   done < <(services)
   # bring Apache up if any site uses it, even when httpd isn't in the enabled set
-  [ -n "$rootonly" ] || { have_apache_sites && apache_start >/dev/null 2>&1 || true; }
+  if [ -z "$rootonly" ] && have_apache_sites && ! apache_running && ! ( apache_start >/dev/null 2>&1 ); then failed="$failed apache"; fi
+  if [ -n "$failed" ]; then no "not started:$(tr ' ' '\n' <<<"$failed" | sort -u | tr '\n' ' ')"; return 1; fi
 }
 # Stop everything that's running (web + all PHP pools + DB/cache/mail daemons).
 stop_all(){
@@ -2768,7 +2931,9 @@ db_drop(){
   case "$engine" in
     mysql|mariadb)
       mysql_run -e "DROP DATABASE IF EXISTS \`$name\`; DROP USER IF EXISTS '$(mysql_esc "$name")'@'localhost';" \
-        && ok "dropped mysql db '$name' (and its user, if any)" || die "drop failed (is the server running?)" ;;
+        && ok "dropped mysql db '$name' (and its user, if any)" || die "drop failed (is the server running?)"
+      # A new database of this name won't be one BHServe made for a site.
+      local m; for m in "$BH_HOME"/sites-meta/*.db; do if [ -f "$m" ] && [ "$(head -1 "$m")" = "$name" ]; then rm -f "$m"; fi; done ;;
     pg|postgres) local c; c="$(PG_BIN dropdb)"; [ -x "$c" ] || die "postgresql not installed"
       "$c" -U "$USER_NAME" "$name" && ok "dropped postgres db '$name'" || die "drop failed (is the server running?)" ;;
     mongodb|mongo) mongo_ready; mongo_name "$name"
@@ -2836,7 +3001,7 @@ json_set(){
     tld) tld="$v";; http_port) httpp="$v";; https_port) httpsp="$v";;
     default_php) dphp="$v";; default_web) dweb="$v";; sites_root) sroot="$v";; autostart) autostart="$v";;
   esac
-  cat > "$BH_HOME/config/bhserve.json" <<JSON
+  cat > "$BH_HOME/config/bhserve.json.new" <<JSON || return 1
 {
   "tld": "$tld",
   "http_port": $httpp,
@@ -2848,33 +3013,56 @@ json_set(){
   "autostart": $autostart
 }
 JSON
+  mv "$BH_HOME/config/bhserve.json.new" "$BH_HOME/config/bhserve.json"
 }
 
-# Re-render every site vhost (e.g. after a TLD/port change).
-regen_all_vhosts(){
+# Write every site's vhost again (after a new port or domain ending), switched-off sites too.
+regen_all_vhosts(){ # [the domain ending before]
   shopt -s nullglob
-  local tld; tld="$(jget tld test)"
-  local f n root php server port
-  for f in "$BH_HOME"/nginx/sites/*.conf; do
-    n="$(basename "$f" .conf)"
-    # Proxy/tool sites (e.g. mailpit) have a proxy_pass and NO root — re-render them
-    # as a proxy, never as a normal site (that produced a broken `root ;` directive).
-    port="$(sed -n 's#.*proxy_pass http://127.0.0.1:\([0-9][0-9]*\).*#\1#p' "$f" | head -1)"
-    if [ -n "$port" ]; then render_nginx_proxy_site "$n" "$n.$tld" "$port"; continue; fi
-    root="$(vhost_root_read "$f")"
-    [ -n "$root" ] || continue   # no root + no proxy → can't safely re-render, leave as-is
-    php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$f" | head -1)"
-    server="$(vhost_server "$f")"
-    render_site_vhost "$n" "$n.$tld" "$root" "$php" "$server"
+  local tld old f n; tld="$(jget tld test)"; old="${1:-$tld}"
+  for f in "$BH_HOME"/nginx/sites/*.conf "$BH_HOME"/nginx/sites/*.conf.disabled; do
+    n="$(basename "${f%.disabled}" .conf)"
+    if [ "$old" != "$tld" ]; then vhost_new_tld "$n" "$old" "$tld" || return 1; fi
+    vhost_rerender "$n" "$n.$tld" || { no "could not write $n's nginx file"; return 1; }
   done
-  apache_reload
+}
+# All names of a site get the new ending, its subdomains too.
+vhost_new_tld(){
+  local f j; f="$(vhost_file "$1")"
+  site_subdomain_apply_names "$f" $(vhost_domains "$f" | sed "s/\.$2\$/.$3/") || return 1
+  for j in "$BH_HOME/node-sites/$1.json" "$BH_HOME/py-sites/$1.json"; do
+    if [ -f "$j" ]; then sedi "s/^\"domain\": .*/\"domain\": \"$1.$3\",/" "$j"; fi
+  done
+}
+# The working files, to go back to if new ones don't work.
+VHOSTS_KEPT="config/bhserve.json nginx/nginx.conf nginx/sites apache/sites node-sites py-sites"
+vhosts_keep(){
+  local d="$BH_HOME/tmp/before-change" p
+  rm -rf "${BH_HOME:?}/tmp/before-change"; mkdir -p "$d" || return 1
+  for p in $VHOSTS_KEPT; do
+    [ -e "$BH_HOME/$p" ] || continue
+    mkdir -p "$d/$(dirname "$p")" && cp -Rp "$BH_HOME/$p" "$d/$p" || return 1
+  done
+}
+vhosts_back(){
+  local d="$BH_HOME/tmp/before-change" p
+  for p in $VHOSTS_KEPT; do
+    if [ -d "$d/$p" ]; then cp -Rp "$d/$p/." "$BH_HOME/$p/"; elif [ -f "$d/$p" ]; then cp -p "$d/$p" "$BH_HOME/$p"; fi
+  done
+}
+# nginx's own complaint about its config; nothing (and 1) when the config is fine or nginx isn't there.
+nginx_complaint(){
+  local b t; b="$(NGINX_BIN)"; [ -x "$b" ] && [ -f "$BH_HOME/nginx/nginx.conf" ] || return 1
+  t="$("$b" -t -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)" || true
+  case "$t" in *"syntax is ok"*) return 1 ;; esac
+  printf '%s\n' "$t" | grep '\[emerg\]' | head -1
 }
 
 config_set(){
   [ $# -ge 2 ] || die "usage: bhserve config set <key> <value>"
   local key="$1" val="$2"
   case "$key" in
-    http_port|https_port) [[ "$val" =~ ^[0-9]+$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 65535 ] || die "$key must be a port number (1-65535)" ;;
+    http_port|https_port) [[ "$val" =~ ^[0-9]{1,9}$ ]] && val=$((10#$val)) && [ "$val" -ge 1 ] && [ "$val" -le 65535 ] || die "$key must be a port number (1-65535)" ;;
     tld) [[ "$val" =~ ^[a-z][a-z0-9-]*$ ]] || die "tld must be lowercase letters/digits/hyphen" ;;
     # Written into bhserve.json (a heredoc, no escaping) and nginx vhosts: refuse what breaks either.
     sites_root) [ -n "$val" ] || die "sites_root cannot be empty"
@@ -2885,15 +3073,21 @@ config_set(){
     autostart) [[ "$val" =~ ^(true|false)$ ]] || die "autostart must be true|false" ;;
     *) die "unknown/uneditable key: $key" ;;
   esac
-  json_set "$key" "$val"
-  ok "set $key = $val"
+  local old why=""; old="$(jget tld test)"
+  case "$key" in http_port|https_port|tld) vhosts_keep || die "could not save the current settings first — nothing was changed" ;; esac
+  json_set "$key" "$val" || die "could not save $key"
   case "$key" in
     http_port|https_port|tld)
-      regen_all_vhosts
-      render_nginx_main "$(jget http_port 80)"
+      if ! regen_all_vhosts "$old" || ! render_nginx_main "$(jget http_port 80)"; then why="a file could not be written"
+      # Swapping the two ports passes through a moment where both are the same; nginx is asked after the second.
+      elif [ "$(jget http_port 80)" = "$(jget https_port 443)" ]; then warn "HTTP and HTTPS have the same port now — change one of them"
+      else why="$(nginx_complaint || true)"; fi
+      if [ -n "$why" ]; then vhosts_back; die "$key was not changed: $why"; fi
+      apache_reload
       warn "restart nginx to apply (bhserve restart nginx)"
       if [ "$key" = tld ]; then warn "TLD changed — HTTPS certs are per-domain; re-run 'bhserve secure <name>.$val' per site"; fi ;;
   esac
+  ok "set $key = $val"
 }
 
 # ── logs ─────────────────────────────────────────────────────────────────────
@@ -2993,12 +3187,13 @@ php_cli_bin(){ local b; b="$(php_fpm_bin "$1")"; echo "${b%/sbin/php-fpm}/bin/ph
 # Resolve the loaded php.ini for a php key, creating one if the version has none
 # (Homebrew leaves some kegs without an etc/php/<mm>/php.ini). Prints the path.
 php_ini_path(){
-  local key="$1" b ini dir
-  b="$(php_cli_bin "$key")"; [ -x "$b" ] || b="$BREW_PREFIX/bin/php"
-  [ -x "$b" ] || die "$key not installed"
-  ini="$("$b" -r 'echo php_ini_loaded_file() ?: "";' 2>/dev/null)"
+  local key="$1" b ini dir info t
+  # Ask the program that serves the sites. The command-line PHP can have another php.ini (Debian: cli/ and fpm/).
+  b="$(php_fpm_bin "$key")"; [ -x "$b" ] || die "$key not installed"
+  info="$("$b" -i 2>/dev/null)" || true
+  ini="$(sed -n 's/^Loaded Configuration File => \(\/.*\)$/\1/p' <<<"$info" | head -1)"
   if [ -z "$ini" ]; then
-    dir="$("$b" -r 'echo PHP_CONFIG_FILE_PATH;' 2>/dev/null)"
+    dir="$(sed -n 's/^Configuration File (php.ini) Path => \(\/.*\)$/\1/p' <<<"$info" | head -1)"
     [ -n "$dir" ] || dir="$BREW_PREFIX/etc/php/$(php_mm "$key")"
     mkdir -p "$dir"; ini="$dir/php.ini"
     # Seed from a dist template, else a sibling version's php.ini, else a stub.
@@ -3025,7 +3220,7 @@ php_ini_reload(){
   local key="$1"
   if fpm_running "$key"; then
     fpm_stop "$key" >/dev/null 2>&1 || true
-    fpm_start "$key" >/dev/null 2>&1 && ok "php-fpm $key reloaded" || warn "$key reload failed"
+    fpm_start "$key" >/dev/null 2>&1 && ok "php-fpm $key reloaded" || { no "$key did not start again — check the php.ini you saved"; return 1; }
   else
     info "$key not running — changes apply on next start"
   fi
@@ -3672,7 +3867,7 @@ cmd_api() {
   local rn=false; [ "$(uname)" = Darwin ] && [ -f "$SUDOERS_FILE" ] && ! ports_ready && rn=true
   local dbf=false; db_fast_enabled && dbf=true
   local dbfs=false; db_fast_supported && dbfs=true
-  printf '{"config":%s,"services":[%s],"sites":[%s],"helper":%s,"brew":%s,"cloudflared":%s,"loginitem":%s,"dbfast":%s,"dbfastSupported":%s,"rootNginx":%s}\n' "$(cat "$cfg")" "$svcs" "$sites" "$helper" "$brew" "$cf" "$li" "$dbf" "$dbfs" "$rn"
+  printf '{"config":%s,"services":[%s],"sites":[%s],"helper":%s,"brew":%s,"cloudflared":%s,"loginitem":%s,"dbfast":%s,"dbfastSupported":%s,"rootNginx":%s}\n' "$(sed 's/\(_port": \)0*\([1-9]\)/\1\2/' "$cfg")" "$svcs" "$sites" "$helper" "$brew" "$cf" "$li" "$dbf" "$dbfs" "$rn"
 }
 
 # Install the core stack in one go (after Homebrew exists). Used by GUI onboarding.
@@ -3730,8 +3925,10 @@ BHServe — usage:
   bhserve install <svc|all>      brew install a service
   bhserve update <svc|all>       brew upgrade a service
   bhserve uninstall <svc>        brew uninstall a service
-  bhserve site add <name> [--php 8.4] [--root path] [--server nginx|apache] [--type wordpress|php|laravel|others]
-  bhserve site list|rm <name>
+  bhserve site add <name> [--php 8.4] [--root path] [--server nginx|apache] [--type wordpress|php|laravel|others] [--https on|off]
+  bhserve site list
+  bhserve site plan <name> --json                              (what "rm --purge" would delete, and what it leaves alone)
+  bhserve site rm <name> [--purge]                             (--purge: its files too, and the database BHServe made for it)
   bhserve site php <name> <ver>  switch a site's PHP version
   bhserve db {list|create|drop|passwd} [name] [--engine mysql|pg|mongodb] [--password PW]
   bhserve node {list|remote|install|use|uninstall} [version]   (multi-version via fnm)
@@ -3757,6 +3954,7 @@ U
 
 # ── Platform delta layer ──────────────────────────────────────────────────────
 # On Linux, source apt/systemd overrides (BHServe for Linux). macOS is untouched.
+hosts_sync_all(){ :; }   # macOS resolves *.test itself; Linux keeps /etc/hosts in step (platform-linux.sh)
 if [ "$(uname)" = "Linux" ]; then
   # readlink -f so an installed /usr/bin/bhserve symlink still finds platform-linux.sh
   # next to the REAL engine file (e.g. /usr/lib/bhserve/engine/).

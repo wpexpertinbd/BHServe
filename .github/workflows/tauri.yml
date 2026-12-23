@@ -8,7 +8,25 @@ name: tauri app
 on:
   push:
     branches: [master, tauri-phase1]
-    paths: ["app/**", "engine/**", "linux/tests/**", "macos/tests/**", "macos/packaging/pkg-scripts/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
+    paths: &inputs
+      - "app/**"
+      - "engine/**"
+      - "linux/build.sh"        # the .deb takes its postinst from here
+      - "linux/packaging/**"
+      - "linux/tests/**"
+      - "macos/tests/**"
+      - "macos/packaging/**"
+      - "macos/make-dist.sh"
+      - "windows/src/BHServe.Cli/**"
+      - "windows/src/BHServe.Core/**"
+      - "windows/src/BHServe.Elevate/**"
+      - "windows/tests/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/tauri.yml"
+  pull_request:
+    paths: *inputs
   workflow_dispatch:
 
 concurrency:
@@ -37,6 +55,8 @@ jobs:
       - run: cargo test -p bhserve
       - name: engine parses
         run: bash -n engine/bhserve && bash -n engine/platform-linux.sh && php -l engine/adminer-login.php && php -l engine/mongo-admin.php
+      - name: engine logic (sites, settings, removal)
+        run: engine/tests/engine.sh
 
   linux:
     name: Linux .deb (${{ matrix.arch }})
@@ -63,13 +83,21 @@ jobs:
       - name: package checks
         run: |
           deb=$(ls app/dist-linux/*.deb)
-          dpkg-deb -c "$deb" | grep -E ' ./usr/lib/bhserve/engine/bhserve$| ./usr/bin/bhserve-gui -> | ./usr/lib/bhserve/BHServe$'
+          dpkg-deb -c "$deb" > /tmp/files; dpkg-deb -e "$deb" /tmp/control
+          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,platform-linux.sh,adminer-login.php,mongo-admin.php,nginx-as-user,apache2-as-user} \
+                   share/applications/com.biswashost.bhserve.desktop share/polkit-1/actions/com.biswashost.bhserve.policy; do
+            grep -qE " \./usr/${f//./\\.}\$" /tmp/files || { echo "missing: /usr/$f"; exit 1; }
+          done
+          for f in bhserve bhserve-gui bhserve-tray; do grep -qF " ./usr/bin/$f -> " /tmp/files || { echo "missing: /usr/bin/$f"; exit 1; }; done
+          for f in postinst prerm; do [ -x "/tmp/control/$f" ] || { echo "missing: $f"; exit 1; }; done
           [ "$(dpkg-deb -f "$deb" Package)" = bhserve ]
+          [ "$(dpkg-deb -f "$deb" Architecture)" = "${{ matrix.arch }}" ]
           # install it on the runner: dependencies resolve and the binary starts far enough to link
           sudo dpkg -i "$deb" || sudo apt-get -f install -y
-          dpkg-query -W -f='${Status} ${Version}\n' bhserve
-          ldd /usr/lib/bhserve/BHServe | grep -q 'not found' && { ldd /usr/lib/bhserve/BHServe; exit 1; } || true
-          bhserve help >/dev/null || true
+          [ "$(dpkg-query -W -f='${Status}' bhserve)" = "install ok installed" ]
+          ldd /usr/lib/bhserve/BHServe > /tmp/ldd
+          if grep 'not found' /tmp/ldd; then exit 1; fi
+          bhserve help | grep -q 'bhserve site add'
           cd app/dist-linux && sha256sum *.deb > SHA256SUMS-linux-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
@@ -201,6 +229,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - name: engine logic (sites, settings, removal) with the Mac's own bash
+        run: engine/tests/engine.sh
       - run: npm ci && npx tauri build --bundles app
         working-directory: app
 
@@ -235,7 +265,7 @@ jobs:
           $e db create shopm --engine mongodb
           $e db list --json | grep -q '"shopm","engine":"mongodb"'
           lsof -nP -iTCP:27017 -sTCP:LISTEN | tee /dev/stderr | grep -q '127.0.0.1:27017'
-          ! lsof -nP -iTCP:27017 -sTCP:LISTEN | grep -E '\*:27017'
+          if lsof -nP -iTCP:27017 -sTCP:LISTEN | tail -n +2 | grep -v '127.0.0.1:27017'; then echo "MongoDB listens on more than this computer"; exit 1; fi
           $e adminer install || true   # no nginx here: PHP's own server shows the same files
           (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -S 127.0.0.1:8799 >/dev/null 2>&1) &
           sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""

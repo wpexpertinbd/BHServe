@@ -6,8 +6,9 @@ should never be exposed to the public internet.
 
 ## Security posture
 
-**Everything binds to loopback (`127.0.0.1`) only.** No BHServe-managed service listens on
-a routable interface, so nothing it runs is reachable from the LAN or the internet:
+**The servers BHServe manages bind to loopback (`127.0.0.1`).** Other computers can't connect to them; programs
+and users of this computer can. Two things are outside this: a site you share yourself with a Cloudflare tunnel,
+and a Node or Python program whose own start command listens on another address.
 
 | Service     | Bind                              |
 |-------------|-----------------------------------|
@@ -20,15 +21,16 @@ a routable interface, so nothing it runs is reachable from the LAN or the intern
 | Mailpit     | `127.0.0.1:8025` / `:1025`        |
 
 **Passwordless `root` on MySQL** is the universal local-dev convention (Laragon, XAMPP, MAMP
-do the same). It is safe here only because (a) the account is `root@localhost` — host-
-restricted to loopback — and (b) the server binds to `127.0.0.1`. Do not change the bind
-address or create `'user'@'%'` accounts unless you understand the exposure. Per-database
-users with passwords are available (`bhserve db create <name> <password>`).
+do the same). It relies on (a) the account being `root@localhost` and (b) the server binding to
+`127.0.0.1`. It does not protect against other programs or people using this computer. Do not change the
+bind address or create `'user'@'%'` accounts unless you understand the exposure. Set a password in the app
+under **Databases ▸ Root password**, or give a database its own user and password when you create it there;
+the app hands passwords over without putting them on a command line.
 
 ## Input handling
 
 - **Site names** are validated `^[a-z0-9][a-z0-9-]*$`; **database names** `^[A-Za-z0-9_]+$`
-  (interpolated only as backtick-quoted identifiers) — no SQL or path-traversal surface.
+  (interpolated only as backtick-quoted identifiers) — so no SQL and no paths can be passed in a name.
 - **The elevated helper** (`bhserve-elevate.exe`, used only for hosts-file edits + the mkcert
   CA) validates every domain against a strict hostname regex before writing, so a crafted
   value cannot inject extra lines into the hosts file. Args are passed via `ArgumentList`
@@ -40,8 +42,8 @@ users with passwords are available (`bhserve db create <name> <password>`).
 ## Known, accepted trade-offs (by design for a local tool)
 
 - **The installer/app is unsigned** (no paid code-signing certificate). Windows SmartScreen
-  shows an "unknown publisher" prompt, and some antivirus may flag the on-demand downloader —
-  see [`ANTIVIRUS.md`](ANTIVIRUS.md). This is a publisher-reputation matter, not a code flaw.
+  shows an "unknown publisher" prompt, and some antivirus may flag the on-demand downloader.
+  What to do then, without weakening the computer: [`ANTIVIRUS.md`](ANTIVIRUS.md).
 - **No checksum pinning** on downloaded binaries beyond TLS to the official source. This
   matches mainstream tools (scoop, Chocolatey community packages). Integrity rests on HTTPS +
   the source's own distribution.

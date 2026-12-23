@@ -1,5 +1,8 @@
 # BHServe — progress & next steps
 
+> **Historical.** This was the plan for the first macOS version (2026). Since 2.0 there is one app for all three
+> systems (`app/`, Rust + Tauri + React). For building it today see "Build from source" in the [README](../README.md).
+
 ## Decisions locked
 - **Form:** native **SwiftUI menu-bar app** driving a transparent **bash engine** (`engine/bhserve`).
 - **Driver:** a free, fully self-controlled stack (no vendor lock-in), latest versions via Homebrew.

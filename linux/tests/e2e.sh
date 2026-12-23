@@ -126,7 +126,30 @@ t "another web server for the site" adm site server demo apache
 t "https through apache" https demo.test "website is live"
 t "and back" adm site server demo nginx
 t "https through nginx" https demo.test "website is live"
-t "a site can go" adm site rm rl --purge
+plan(){ usr site plan "$1" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)"; }
+hasdb(){ mariadb -N -e "SHOW DATABASES LIKE '$1'" | grep -qx "$1"; }
+t "the plan names the site's own folder and database" test "$(plan rl "d['files']['path'],d['files']['delete'],d['database']['name'],d['database']['delete']")" = "('$H/BHServe/www/rl', True, 'rl', True)"
+t "(control) the database is there" hasdb rl
+t "a changed answer stops the removal" not adm site rm rl --purge --expect-path "$H/BHServe/www/rl" --expect-db other
+t "nothing went" bash -c "[ -d '$H/BHServe/www/rl' ] && [ -f '$B/nginx/sites/rl.conf' ]"
+mariadb -e 'CREATE DATABASE mine'; adm site add mine --type php --server nginx >/dev/null 2>&1
+t "a site takes over no database of yours" adm site rm mine --purge
+t "yours is still there" hasdb mine
+t "a site can go" adm site rm rl --purge --expect-path "$H/BHServe/www/rl" --expect-db rl
+t "its database is gone" not hasdb rl
+# php.ini: what the editor shows is what the site's PHP uses, and it belongs to the user
+K="php@$(usr api | grep -o '"default_php":"[^"]*' | grep -o '[0-9.]*$')"; INI="$(usr php ini path "$K")"
+t "php.ini is the user's own copy" bash -c "[ -f '$INI' ] && [ \"\$(stat -c %U '$INI')\" = $U ] && case '$INI' in $B/*) ;; *) exit 1 ;; esac"
+t "the same one for root" test "$(adm php ini path "$K")" = "$INI"
+echo 'memory_limit = 333M' >> "$INI"; echo '<?php echo ini_get("memory_limit");' > "$H/BHServe/www/demo/ini.php"
+t "PHP restarts with it" usr php ini reload "$K"
+t "the site uses it" https demo.test/ini.php 333M
+t "a subdomain" adm site subdomain add demo www
+t "on Apache too" adm site server demo apache
+t "it reaches its own site" bash -c "curl -skL --resolve www.demo.test:443:127.0.0.1 https://www.demo.test/ini.php | grep -q 333M"
+t "back to nginx" adm site server demo nginx
+t "Mailpit updates" adm update mailpit
+t "an unknown service is a failure" not adm update nosuch
 t "its files and address are gone" bash -c "[ ! -e '$B/nginx/sites/rl.conf' ] && ! grep -q ' rl\.test' /etc/hosts"
 t "site files belong to the user" bash -c "[ -z \"\$(find $H/BHServe ! -user $U -print -quit)\" ]"
 t "a local user without a role stays out" not runuser -u nobody -- psql -d postgres -c 'select 1'
@@ -165,4 +188,14 @@ t "nginx is the user's again" owner "$B/run/nginx.pid"
 t "site served, now as the user" https demo.test "website is live"
 t "turning it on twice is fine" adm helper install
 t "polkit action is valid" bash -c "pkaction --verbose --action-id com.biswashost.bhserve | grep -q auth_admin_keep"   # its exit code is 1 on old polkit even when found
+t "start at boot is on" adm loginitem enable
+t "setup without the box" adm bootstrap --web nginx --php auto --db mariadb --tools phpmyadmin --no-boot
+t "switches it off" bash -c "[ ! -e /etc/systemd/system/bhserve.service ] && [ ! -e '$H/.config/autostart/com.biswashost.bhserve-tray.desktop' ]"
+adm loginitem enable >/dev/null 2>&1; loginctl enable-linger "$U"
+t "(control) it is there again" test -e /etc/systemd/system/bhserve.service
+t "the package goes" dpkg -r bhserve
+t "nothing of it is left in the system" bash -c "[ ! -e /etc/systemd/system/bhserve.service ] && [ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ] && [ ! -e '$H/.config/autostart/com.biswashost.bhserve-tray.desktop' ]"
+t "its web server stopped" not web
+t "sites, settings and databases stay" bash -c "[ -f '$H/BHServe/www/demo/ini.php' ] && [ -f '$B/nginx/sites/demo.conf' ] && systemctl is-active --quiet mariadb"
+t "the account's own linger setting stays" test -e "/var/lib/systemd/linger/$U"
 [ $FAIL = 0 ] && echo "ALL OK"; exit $FAIL

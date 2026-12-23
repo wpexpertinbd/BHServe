@@ -1,0 +1,27 @@
+#!/bin/bash
+# Before the package is really removed (not on an upgrade): take back what BHServe set up outside its own
+# folder, while the engine is still here to do it. Sites, databases and ~/.bhserve stay.
+[ "$1" = remove ] || exit 0
+E=/usr/lib/bhserve/engine/bhserve
+UNIT=/etc/systemd/system/bhserve.service
+PORTS=/etc/sysctl.d/60-bhserve.conf
+[ -x "$E" ] || exit 0
+uid=""; home=""
+if [ -f "$UNIT" ] && grep -q "$E" "$UNIT"; then
+  uid="$(sed -n 's/^Environment=BHSERVE_OWNER_UID=\([0-9][0-9]*\)$/\1/p' "$UNIT" | head -1)"
+  home="$(sed -n 's/^Environment=BHSERVE_HOME=\(\/.*\)$/\1/p' "$UNIT" | head -1)"
+fi
+[ -n "$uid" ] || uid="$(sed -n 's/^# bhserve-user-uid=\([0-9][0-9]*\)$/\1/p' "$PORTS" 2>/dev/null | head -1)"
+if [ -n "$uid" ] && getent passwd "$uid" >/dev/null; then
+  bh(){ env -u PKEXEC_UID -u SUDO_UID -u SUDO_USER BHSERVE_OWNER_UID="$uid" ${home:+BHSERVE_HOME="$home"} "$E" "$@" </dev/null >/dev/null 2>&1; }
+  bh loginitem disable || true     # start at boot, tray at login
+  bh helper uninstall || true      # stops nginx, Apache and PHP; removes the sudo rule and the port setting
+fi
+# Whatever the engine could not do: nothing may point to a program that is gone.
+if [ -f "$UNIT" ] && grep -q "$E" "$UNIT"; then systemctl disable bhserve.service >/dev/null 2>&1 || true; rm -f "$UNIT"; fi
+if [ -f /etc/systemd/system/bhserve-ols-watch.service ]; then
+  systemctl disable --now bhserve-ols-watch.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/bhserve-ols-watch.service
+fi
+systemctl daemon-reload >/dev/null 2>&1 || true
+exit 0

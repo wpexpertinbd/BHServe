@@ -141,6 +141,8 @@ svc_installed(){
   case "$1" in
     mariadb) dpkg-query -W -f='${Status}\n' mariadb-server  2>/dev/null | grep -q 'ok installed' ;;
     mysql)   dpkg-query -W -f='${Status}\n' 'mysql-server*' 2>/dev/null | grep -q 'ok installed' ;;
+    # python3 is always there; what sites need is the package that makes virtual environments
+    python)  dpkg-query -W -f='${Status}\n' python3-venv    2>/dev/null | grep -q 'ok installed' ;;
     *)       local p; p="$(svc_probe "$1")"; [ -n "$p" ] && [ -x "$BREW_PREFIX/$p" ] ;;
   esac
 }
@@ -168,6 +170,22 @@ php_fpm_bin(){
   local key="$1" v
   if [ "$key" = "php" ]; then v="$(jget default_php 8.5)"; v="${v#php@}"; else v="${key#php@}"; fi
   echo "/usr/sbin/php-fpm$v"
+}
+
+# Debian's php.ini belongs to root and is shared with PHP outside BHServe. The editor therefore works on
+# BHServe's own copy per version, made from the one this version's FPM uses; fpm_start uses it when it exists.
+php_ini_path(){
+  local key="$1" f src bin
+  if _bh_other_user; then _bh_run_user php ini path "$key"; return; fi
+  bin="$(php_fpm_bin "$key")"; [ -x "$bin" ] || die "$key not installed"
+  f="$(php_own_ini "$key")"
+  if [ ! -f "$f" ]; then
+    mkdir -p "$(dirname "$f")"
+    src="$("$bin" -i 2>/dev/null | sed -n 's/^Loaded Configuration File => \(\/.*\)$/\1/p' | head -1 || true)"
+    if [ -n "$src" ] && [ -r "$src" ]; then cat "$src" > "$f"
+    else printf '; php.ini for %s in BHServe\n; Add your settings below.\n' "$key" > "$f"; fi
+  fi
+  printf '%s\n' "$f"
 }
 
 # Resolve a php key, but when resolving the DEFAULT (no explicit version) and the configured
@@ -315,7 +333,7 @@ cmd_install() {
   local key pkg v failed=0
   for key in "${targets[@]}"; do
     svc_exists "$key" || { warn "unknown service: $key (skipped)"; continue; }
-    if svc_installed "$key"; then ok "$key already installed"; case "$key" in postgresql@*) _pg_user_role start ;; esac; continue; fi
+    if [ "${again:-}" != "$key" ] && svc_installed "$key"; then ok "$key already installed"; case "$key" in postgresql@*) _pg_user_role start ;; esac; continue; fi
     pkg="$(svc_formula "$key")"
     case "$key" in
       php@*)
@@ -425,31 +443,36 @@ cmd_update() {
   if [ "$1" = all ]; then
     while IFS='|' read -r key _ _ _; do [ -n "$key" ] && svc_installed "$key" && targets+=("$key"); done < <(services)
   else targets=("$@"); fi
-  local key role
+  local key role bad failed=0
   for key in "${targets[@]}"; do
-    svc_exists "$key" || { warn "unknown service: $key"; continue; }
-    svc_installed "$key" || { warn "$key not installed"; continue; }
-    role="$(svc_role "$key")"
-    hdr "Updating $key → latest  (apt upgrade)"
+    svc_exists "$key" || { warn "unknown service: $key"; failed=1; continue; }
+    svc_installed "$key" || { warn "$key not installed"; failed=1; continue; }
+    role="$(svc_role "$key")"; bad=0
+    hdr "Updating $key → latest"
     case "$key" in
       php@*)
         if _is_static_php "${key#php@}"; then _static_php_install "${key#php@}"   # re-fetch newest static patch
-        else _ensure_php_repo; _apt install -y --only-upgrade $(_php_pkgs "${key#php@}") 2>&1 | tail -2 || true; fi ;;
-      *)     _apt install -y --only-upgrade "$(svc_formula "$key")" 2>&1 | tail -2 || true ;;
+        else _ensure_php_repo; _apt install -y --only-upgrade $(_php_pkgs "${key#php@}") 2>&1 | tail -2; fi || bad=1 ;;
+      # These two come from their makers, not from apt: installing is updating.
+      fnm|mailpit) local again="$key"; cmd_install "$key" || bad=1; again="" ;;
+      *)     _apt install -y --only-upgrade "$(svc_formula "$key")" 2>&1 | tail -2 || bad=1 ;;
     esac
+    if [ "$bad" = 1 ]; then no "$key was not updated (the message is above)"; failed=1; continue; fi
     # Restart BHServe's own running instance onto the new binary so sites keep working.
     case "$role" in
       php) fpm_running "$key" && { fpm_stop "$key" >/dev/null 2>&1; fpm_start "$key" >/dev/null 2>&1; } || true ;;
-      web) [ "$key" = nginx ] && nginx_running && nginx_restart >/dev/null 2>&1 || true ;;
+      web) [ "$key" = nginx ] && nginx_running && nginx_restart >/dev/null 2>&1 || true
+           if [ "$key" = httpd ] && apache_running; then apache_stop >/dev/null 2>&1 || true; apache_start >/dev/null 2>&1 || true; fi ;;
       db|cache|mail) brew_svc_running "$key" && { brew_svc stop "$key" >/dev/null 2>&1; sleep 1; brew_svc start "$key" >/dev/null 2>&1; } || true ;;
     esac
     ok "$key updated"
   done
+  return $failed
 }
 
 cmd_uninstall() {
   need_init; [ $# -ge 1 ] || die "usage: bhserve uninstall <svc>"
-  local key pkg
+  local key pkg failed=0
   for key in "$@"; do
     svc_exists "$key" || { warn "unknown service: $key"; continue; }
     svc_installed "$key" || { warn "$key not installed"; continue; }
@@ -464,8 +487,9 @@ cmd_uninstall() {
     pkg="$(svc_formula "$key")"
     hdr "Uninstalling $key  (apt remove $pkg)"
     svc_stop_any "$key"
-    if _apt remove -y "$pkg"; then ok "$key uninstalled"; else no "uninstall $key failed"; fi
+    if _apt remove -y "$pkg"; then ok "$key uninstalled"; else no "uninstall $key failed"; failed=1; fi
   done
+  return $failed
 }
 
 # ── Service control for DB / cache / mail = systemd (the `brew services` analog) ──
@@ -679,16 +703,20 @@ HOSTS_BEGIN="# BHSERVE-START (managed — do not edit; rewritten on site changes
 HOSTS_END="# BHSERVE-END"
 
 # All domains currently served (server_name lines across every vhost, minus the catch-all).
-_bh_all_domains(){
-  grep -hoE 'server_name[[:space:]]+[^;]+;' "$BH_HOME"/nginx/sites/*.conf 2>/dev/null \
-    | sed -E 's/server_name[[:space:]]+//; s/;//' \
-    | tr ' ' '\n' | grep -vE '^(_|)$' | sort -u
+_bh_all_domains(){   # no site at all is a normal answer: the last address must go then too
+  local f all="" d
+  for f in "$BH_HOME"/nginx/sites/*.conf; do
+    [ -f "$f" ] || continue
+    d="$(vhost_domains "$f")" || return 1
+    all="$all$d"$'\n'
+  done
+  printf '%s' "$all" | sed '/^$/d' | sort -u
 }
 
 # Rewrite the managed block in /etc/hosts to exactly the current domain set (idempotent).
 hosts_sync_all(){
   local want block line
-  want="$(_bh_all_domains)"
+  want="$(_bh_all_domains)" || { warn "skipped /etc/hosts sync — a site's nginx file can't be read"; return 0; }
   block="$HOSTS_BEGIN"$'\n'
   while IFS= read -r line; do [ -n "$line" ] && block+="127.0.0.1 $line"$'\n'; done <<<"$want"
   block+="$HOSTS_END"
@@ -791,7 +819,7 @@ _loginitem_retire_user_unit(){
   fi
   rm -f "$HOME/.config/systemd/user/bhserve.service" \
         "$HOME/.config/systemd/user/default.target.wants/bhserve.service" 2>/dev/null || true
-  loginctl disable-linger "${USER_NAME:-$(id -un)}" >/dev/null 2>&1 || true
+  # Not `loginctl disable-linger`: that is a setting of the whole account, other services may rely on it.
 }
 cmd_loginitem(){
   local sub="${1:-status}" unit auto; unit="$(_loginitem_unit)"; auto="$(_loginitem_autostart)"
@@ -1082,7 +1110,9 @@ cmd_bootstrap(){
   case ",$tools," in *,adminer,*) _step adminer cmd_adminer install ;; esac
   _do_mail(){ cmd_install mailpit && cmd_mailpit setup; }
   case ",$tools," in *,mailpit,*) _step mailpit _do_mail ;; esac
-  if [ "$boot" = 1 ]; then _step boot _do_boot; fi
+  # Running the setup again without the box switches it off again.
+  if [ "$boot" = 1 ]; then _step boot _do_boot
+  elif loginitem_enabled; then cmd_loginitem disable && cmd_config set autostart false || true; fi
   rm -f "$out"
   if [ "$failed" = 0 ]; then ok "BHServe is ready — add your first site"; else die "some steps failed — see Logs › setup.log"; fi
 }
@@ -1207,6 +1237,7 @@ bhs_signed(){
     && openssl pkeyutl -verify -pubin -inkey "$d/key" -rawin -in "$d/msg" -sigfile "$d/sig" >/dev/null 2>&1; then ok=0; fi
   rm -r "$d"; return $ok
 }
+_bh_pkg_ok(){ case "$(dpkg-query -W -f='${Status}' bhserve 2>/dev/null || true)" in *" ok installed") ;; *) return 1 ;; esac; }
 cmd_self_update(){
   local feed arch name latest cur tmp now base="https://github.com/wpexpertinbd/BHServe/releases"
   # `|| true` on every command substitution: the engine runs under `set -e`, where a failing curl/
@@ -1222,7 +1253,8 @@ cmd_self_update(){
   latest="$(printf '%s\n' "$feed" | grep -oE '/releases/tag/linux-v[0-9]+(\.[0-9]+)+"' | sed -E 's#.*linux-v(.*)"#\1#' | sort -V | tail -1 || true)"
   [ -n "$latest" ] || { no "no Linux release found — see $base"; return 1; }
   info "installed: ${cur:-unknown}    latest: $latest"
-  if [ -n "$cur" ] && dpkg --compare-versions "$cur" ge "$latest"; then ok "already up to date ($cur)"; return 0; fi
+  # The version alone is not enough: a package whose installation broke off has it too.
+  if [ -n "$cur" ] && _bh_pkg_ok && dpkg --compare-versions "$cur" ge "$latest"; then ok "already up to date ($cur)"; return 0; fi
   name="bhserve_${latest}_$arch.deb"; tmp="$(mktemp -d)"
   hdr "Downloading + installing $latest…"
   if ! curl $_CURL_HTTPS -fsSL "$base/download/linux-v$latest/$name" -o "$tmp/$name" \
@@ -1240,7 +1272,7 @@ cmd_self_update(){
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -f install -y >/dev/null 2>&1 || true
   rm -r "$tmp"
   now="$(dpkg-query -W -f='${Version}' bhserve 2>/dev/null || true)"
-  if [ "$now" = "$latest" ]; then ok "updated ${cur:-?} → $latest"; return 0; fi
+  if [ "$now" = "$latest" ] && _bh_pkg_ok; then ok "updated ${cur:-?} → $latest"; return 0; fi
   no "self-update failed (dpkg/apt error) — download $name from $base and run: sudo apt install ./$name"; return 1
 }
 
@@ -1681,12 +1713,13 @@ _ols_heal_vhosts(){
 
 # nginx front that proxies the whole host to OLS — mirror of the apache front.
 render_nginx_ols_proxy_vhost(){
-  local name="$1" domain="$2" root="$3" phpkey="$4" conf="$BH_HOME/nginx/sites/$1.conf"
-  cat > "$conf" <<NGINX
+  local name="$1" domain="$2" root="$3" phpkey="$4" conf names; conf="$(vhost_file "$1")"
+  names="$(vhost_server_names "$name" "$domain")"
+  cat > "$conf" <<NGINX || return 1
 # BHServe site: $name  ($domain)  php=$phpkey server=ols
 server {
 $(nginx_listen_block "$domain")
-    server_name $domain;
+    server_name $names;
     root "$root";   # served by OpenLiteSpeed (:$OLS_PORT); kept for tooling/metadata
 
     access_log $BH_HOME/logs/$name-access.log;
@@ -1867,9 +1900,10 @@ _rm_app_dir(){ _bh_own_home; _bh_as_owner rm -rf "${BH_HOME:?}/apps/${1:?}"; }
 eval "$(declare -f site_rm | sed '1s/^site_rm/_bh_shared_site_rm/')"
 site_rm(){
   local _name="" _a _was_ols=0
-  for _a in "$@"; do case "$_a" in --*) ;; *) _name="$_a" ;; esac; done
-  if [ -n "$_name" ] && [ -f "$BH_HOME/nginx/sites/$_name.conf" ] \
-     && [ "$(vhost_server "$BH_HOME/nginx/sites/$_name.conf")" = ols ]; then _was_ols=1; fi
+  local _prev=""
+  for _a in "$@"; do case "$_prev:$_a" in --expect-*) ;; *:--*) ;; *) _name="$_a" ;; esac; _prev="$_a"; done
+  if [ -n "$_name" ] && [ -f "$(vhost_file "$_name")" ] \
+     && [ "$(vhost_server "$(vhost_file "$_name")")" = ols ]; then _was_ols=1; fi
   _bh_shared_site_rm "$@"; local rc=$?
   if [ "$_was_ols" = 1 ]; then
     $SUDO rm -rf "$LSWS_ROOT/conf/vhosts/bhserve-$_name" 2>/dev/null || true
@@ -1883,7 +1917,7 @@ eval "$(declare -f start_all | sed '1s/^start_all/_bh_shared_start_all/')"
 start_all(){
   # a browser installed since last time gets the local CA too (no-op without mkcert's CA)
   if [ -f "$(_bh_mkcert_root)/rootCA.pem" ]; then _bh_ca_trust >/dev/null 2>&1 || true; fi
-  _bh_shared_start_all "$@"; local rc=$?
+  local rc=0; _bh_shared_start_all "$@" || rc=$?
   have_ols_sites && ols_start >/dev/null 2>&1 || true
   return $rc
 }
@@ -2006,7 +2040,7 @@ _bh_site_fn(){
   if [ "$fn" = site_set_server ]; then server="${2:-}"; fi
   case "$server" in ols|openlitespeed) "_bh_own_$fn" "$@"; return ;; esac
   for a in "$@"; do
-    a="$BH_HOME/nginx/sites/${a%".$(jget tld test)"}.conf"
+    a="$(vhost_file "${a%".$(jget tld test)"}")"
     if [ -f "$a" ] && [ "$(vhost_server "$a")" = ols ]; then "_bh_own_$fn" "$@"; return; fi
   done
   if [ "$fn" = site_add ] && [ -z "$root" ]; then root="$(jget sites_root "$HOME/BHServe/www")"; fi
@@ -2027,6 +2061,7 @@ _bh_site_fn(){
   esac
 }
 for _f in render_nginx_main migrate_vhost_binds render_apache_main apache_heal_vhosts render_fpm_pool json_set \
+          vhosts_keep vhosts_back vhost_new_tld render_nginx_node_vhost \
           enable_svc disable_svc tool_autosecure render_nginx_proxy_site render_nginx_ols_proxy_vhost render_site_vhost; do _bh_wrap "$_f" _bh_write_fn; done
 for _f in site_add site_rm site_set_php site_set_root site_set_server site_toggle site_subdomain \
           nodesite_add nodesite_rm nodesite_start nodesite_stop pysite_add pysite_rm pysite_start pysite_stop \

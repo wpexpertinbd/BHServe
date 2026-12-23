@@ -56,16 +56,24 @@ jobs:
           KEYID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/{print $5; exit}')
           echo "$KEYID:6:" | gpg --import-ownertrust   # trust it so signing is non-interactive
 
-      - name: Download the latest Linux .deb
+      - name: Download the .debs of the latest stable Linux release
         if: steps.check.outputs.configured == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           mkdir -p debs
-          TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName \
+          TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --exclude-drafts --exclude-pre-releases --json tagName \
                   -q '[.[] | select(.tagName | startswith("linux-v"))][0].tagName')
           echo "latest Linux release: $TAG"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p '*_all.deb' -D debs
+          v="${TAG#linux-v}"; [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "no Linux release found"; exit 1; }
+          # Both or nothing: the published repository stays as it is when one is missing or not what it says.
+          for arch in amd64 arm64; do
+            f="bhserve_${v}_$arch.deb"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$f" -p "$f.sig" -D debs
+            [ "$(dpkg-deb -f "debs/$f" Package)/$(dpkg-deb -f "debs/$f" Version)/$(dpkg-deb -f "debs/$f" Architecture)" = "bhserve/$v/$arch" ]
+            bash linux/apt-repo/check-signed.sh "debs/$f"
+          done
           ls -l debs
 
       - name: Build the apt repository

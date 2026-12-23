@@ -11,8 +11,8 @@ DIST="dist"
 APP="$DIST/$APP_NAME.app"
 # --tauri: package the Tauri app (app/) instead of the SwiftUI one. Same bundle id, path and .pkg
 # scripts, so existing users upgrade in place. Its version comes from the Cargo workspace.
-GUI="swift"
-[ "${1:-}" = "--tauri" ] && GUI="tauri"
+GUI="swift"; ENGINE="Contents/Resources/bhserve"   # where each app keeps its engine
+if [ "${1:-}" = "--tauri" ]; then GUI="tauri"; ENGINE="Contents/Resources/engine/bhserve"; fi
 SIGN_KEY="$HOME/.bh-release/update-signing.key"
 
 echo "▶ building app ($GUI)..."
@@ -51,7 +51,7 @@ PKGTMP="$DIST/.pkg-build"
 rm -rf "$PKGTMP"; mkdir -p "$PKGTMP/res"
 # The scripts, with the engine postinstall runs as root (see there why it isn't the one in /Applications).
 cp -R packaging/pkg-scripts "$PKGTMP/scripts"
-cp "$APP/Contents/Resources/engine/bhserve" "$PKGTMP/scripts/engine-bhserve"
+cp "$APP/$ENGINE" "$PKGTMP/scripts/engine-bhserve"
 # component package (the actual payload)
 pkgbuild --root "$PKGROOT" --install-location / \
   --identifier "$IDENT" --version "$VERSION" --ownership recommended \

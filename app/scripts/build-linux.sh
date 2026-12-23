@@ -102,6 +102,7 @@ CONTROL
 sed -n '/^cat > "\$PKG\/DEBIAN\/postinst" <<.POST.$/,/^POST$/p' "$ROOT/linux/build.sh" | sed '1d;$d' > "$PKG/DEBIAN/postinst"
 grep -q 'update-desktop-database' "$PKG/DEBIAN/postinst" || { echo "✗ could not copy postinst from linux/build.sh" >&2; exit 1; }
 chmod 0755 "$PKG/DEBIAN/postinst"
+tr -d '\r' < "$ROOT/linux/packaging/prerm" > "$PKG/DEBIAN/prerm"; chmod 0755 "$PKG/DEBIAN/prerm"
 
 # Release gate: no build-machine home or checkout path anywhere in the package.
 LEAKS=$(grep -rlaF -e "$HOME/" -e "$ROOT" "$PKG" || true)

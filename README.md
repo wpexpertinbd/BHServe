@@ -22,7 +22,7 @@ Since version 2, one app built on **Rust + Tauri** runs on all three systems.
 
 ## ✨ Features (all platforms)
 
-- **Multiple PHP versions** — 7.4 and 8.1 → 8.6, **per site**, each with its own pool.
+- **Multiple PHP versions** — 7.4 and 8.1 → 8.6 (Windows: up to 8.5), **per site**, each with its own pool.
   ionCube + the common extensions for WordPress / OpenCart / WHMCS / Blesta are enabled.
 - **nginx _and_ Apache** — pick per site. Apache mode gives full **`.htaccess`** support
   (nginx → Apache reverse proxy); nginx is the fast default. *(Linux also offers an
@@ -97,65 +97,33 @@ handles future versions.
 ### 🪟 Windows
 
 1. **Download and run `BHServe-Setup-x.x.x.exe`.**
-2. It's **unsigned**, so Windows SmartScreen shows *"Windows protected your PC"* →
-   click **More info → Run anyway**. (One-time; signing certs are costly — the code is all here.)
+2. Windows may say that the publisher is unknown: see the notes below before you go on.
 3. Finish the installer and launch BHServe.
 
-**🛡️ Recommended FIRST — add an antivirus folder exclusion (do this *before* installing).**
-BHServe is unsigned and downloads server binaries (PHP, nginx, MariaDB, redis, memcached…), so
-some antivirus engines false-positive and quarantine them — sometimes *after* a clean install
-(on the next scan), which silently breaks things. Excluding BHServe's two folders avoids this
-entirely, and you can **leave your antivirus on**. Add **both**:
+**Check the file first (optional, one minute).** Download only from this repository's
+[**Releases** page](https://github.com/wpexpertinbd/BHServe/releases). GitHub shows a **sha256** value next to
+each file there; this prints the one of your download, and the two must be the same:
 
-```
-C:\Program Files\BHServe
-```
-```
-C:\Users\<your-user>\AppData\Local\BHServe
+```powershell
+Get-FileHash .\BHServe-Setup-x.x.x.exe -Algorithm SHA256
 ```
 
-The first is the app + CLI; the second is BHServe's data dir (config, downloaded server binaries,
-your site vhosts, certs). Replace `<your-user>` with your Windows username.
+**Keep your antivirus and Windows protections on.** BHServe needs no exclusions. The app is not signed with a
+Windows publisher certificate yet, so you may meet one of these:
 
-How to add a **folder exclusion** in common antivirus:
+- **SmartScreen** (*"Windows protected your PC"*) only says that the publisher is unknown. If the sha256 value
+  matches, **More info → Run anyway** starts the installer.
+- **Smart App Control** (*"An Application Control policy has blocked this file"*) blocks unsigned apps and has no
+  exception for a single app. We don't recommend turning it off for BHServe: use another computer or wait for a
+  signed build. Microsoft explains the setting, and when it can be turned on again, in its
+  [Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions).
+- **Your antivirus reports or removes a file.** Don't assume that it is wrong. Leave the file in quarantine and
+  [open an issue](https://github.com/wpexpertinbd/BHServe/issues) with the name of the detection, the file and the
+  BHServe version. We check it and report a false alarm to the antivirus maker.
+  More in [`windows/ANTIVIRUS.md`](windows/ANTIVIRUS.md).
 
-- **Windows Security (Defender):** Virus & threat protection → **Manage settings** → Exclusions →
-  **Add or remove exclusions** → **Add an exclusion → Folder** → pick each folder above.
-- **ESET** (NOD32 / Internet Security): Advanced setup (**F5**) → **Detection engine → Exclusions →
-  Performance exclusions → Edit → Add**, and enter each folder path (e.g. `C:\Program Files\BHServe`).
-  (For on-execute blocks also check **HIPS / Detection engine → Real-time file system protection**.)
-- **Avast / AVG:** Menu → Settings → **General → Exceptions → Add exception** → paste each folder.
-- **Bitdefender:** Protection → Antivirus → **Settings → Manage exceptions → Add an exception** → folder.
-- **Kaspersky:** Settings → **Security settings → Exclusions / trusted apps → Manage exclusions → Add**.
-- **Malwarebytes:** Settings → **Allow list → Add → Allow a file or folder** → pick each folder.
-- **Other AVs:** look for **Exclusions / Exceptions / Allow list / Trusted folders** and add the two
-  paths above.
-
-> ⚠️ An exclusion tells your antivirus to skip those folders — only do this because you trust
-> BHServe (the full source is in this repo). If you ever uninstall BHServe, remove the exclusions.
-
-If BHServe was already installed and a server won't start (its binary got quarantined), add the
-exclusions above, **restore** the quarantined file from your antivirus, then reinstall that service
-(Services tab) or relaunch BHServe.
-
-**🚫 "An Application Control policy has blocked this file" / "we can't confirm who published
-BHServe.App.exe"** — this is **Smart App Control** (a Windows 11 feature), not a virus. It blocks
-**unsigned** apps it doesn't recognize. Two cases:
-
-- **SmartScreen** (*"Windows protected your PC"*, blue dialog) — click **More info → Run anyway**.
-  You can also right-click the downloaded `BHServe-Setup-x.x.x.exe` → **Properties** → tick
-  **Unblock** → **OK**, then run it.
-- **Smart App Control** (the *"Application Control policy has blocked this file"* error) — unlike
-  SmartScreen, SAC has **no per-app "allow"**. To run an unsigned app you have to turn it off:
-  **Settings → Privacy & security → Windows Security → App & browser control → Smart App Control
-  settings → Off**.
-  > ⚠️ **This is a one-way change** — once Smart App Control is **Off**, it can only be turned back
-  > **On** by resetting/reinstalling Windows. It's a security trade-off; only do it if you understand
-  > that. If you'd rather not, wait for a signed build.
-
-> **Why this happens:** BHServe is currently **unsigned** (code-signing certificates are an ongoing
-> cost). Each new release is a fresh unsigned file with no reputation yet, so SmartScreen/Smart App
-> Control can flag it. A signed build (planned) removes this entirely.
+> Updates from inside the app are a different check: every update file carries BHServe's own signature, and the
+> app refuses one without it. That is not a Windows publisher signature, so Windows can't see it.
 
 ### 🐧 Linux (Ubuntu/Debian)
 
@@ -219,7 +187,7 @@ locations, database export/import, WordPress URL search-replace, and troubleshoo
 ## 🗄️ Databases & phpMyAdmin — important for new users
 
 For convenience on a local machine, **all databases use the `root` user with _no password_**
-(blank). Nothing is reachable from outside your machine (see Security), so this is safe.
+(blank). Other computers can't reach them (see Security); programs on this computer can.
 
 | Setting   | Value                          |
 |-----------|--------------------------------|
@@ -251,11 +219,15 @@ BHServe is a **local development** tool, hardened accordingly:
 
 - **Loopback-only:** nginx, Apache, the databases, Mailpit, and your Node apps listen on **`127.0.0.1`**
   — your sites, phpMyAdmin/Adminer, and Mailpit are **never exposed to your network**.
-- **DBs use `root` / no password by design** — safe because nothing is reachable off this machine.
+- **DBs use `root` / no password by design**, as local stacks usually do: other computers can't reach them, but
+  every program and person using **this** computer can. Set a password if that is not what you want.
+- Programs you start yourself (a Node or Python site told to listen on `0.0.0.0`) can be reached from your network.
 - Site / DB / log names are validated (no path traversal or config injection); DB inputs are
   SQL-escaped; passwords pass via environment, never on the command line.
 - Privileged steps are minimal and explicit — binding `:80/:443` and `*.test` DNS (macOS sudo /
-  Windows UAC). On macOS the optional password-less helper grants `sudo` to **only** the `nginx` binary.
+  Windows UAC). nginx, Apache and PHP run **as you**, not as root: on macOS a small system rule passes
+  ports 80/443 on to your own nginx, on Linux the optional password-less control opens those ports to
+  normal users and allows starting and stopping exactly the database, cache and mail services.
 - The one exception to loopback-only is a **Cloudflare Tunnel you start yourself** — that
   intentionally exposes that one site publicly while it's running.
 

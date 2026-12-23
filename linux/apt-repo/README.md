@@ -83,7 +83,7 @@ With the signing secret key in your local gpg keyring:
 
 ```bash
 # build from the newest built .deb into ./public, then eyeball / serve it
-bash linux/apt-repo/build-repo.sh public linux/dist/bhserve_*_all.deb
+bash linux/apt-repo/build-repo.sh public linux/dist/bhserve_*_{amd64,arm64}.deb
 ( cd public && python3 -m http.server 8080 )   # then add http://127.0.0.1:8080 as a test repo
 ```
 

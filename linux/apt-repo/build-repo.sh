@@ -20,8 +20,7 @@ echo "==> signing with key $KEYID"
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/conf"
-# reprepro rejects 'all' as an architecture: list the real ones; an Architecture: all .deb is served
-# to each of them automatically.
+# One package per processor type since 2.0.
 cat > "$WORK/conf/distributions" <<EOF
 Origin: BiswasHost
 Label: BHServe
@@ -68,7 +67,7 @@ echo "deb [signed-by=/usr/share/keyrings/bhserve.gpg] $PAGES_URL stable main" \\
 sudo apt update && sudo apt install bhserve</pre>
 <h2>Update</h2>
 <pre>sudo apt update && sudo apt upgrade bhserve</pre>
-<p>Works on any Debian/Ubuntu (the package is architecture-independent).
+<p>Works on any Debian/Ubuntu on Intel/AMD (amd64) and ARM (arm64).
 Source &amp; releases: <a href="https://github.com/wpexpertinbd/BHServe">github.com/wpexpertinbd/BHServe</a>.</p>
 </body></html>
 HTML
