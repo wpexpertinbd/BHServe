@@ -2173,9 +2173,22 @@ maybe_reload_nginx(){
   nginx_reload
 }
 
+# ROOT (macOS): stop our nginx, whoever runs it, by signal. Root doesn't run Homebrew's nginx for that.
+_nginx_kill(){
+  local pat="nginx: master.*$BH_HOME/nginx/nginx.conf" i=0
+  pgrep -f "$pat" >/dev/null 2>&1 || { rm -f "$BH_HOME/run/nginx.pid"; info "nginx not running"; return 0; }
+  pkill -TERM -f "$pat" 2>/dev/null || true
+  while pgrep -f "$pat" >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -lt 50 ] || { pkill -KILL -f "$pat" 2>/dev/null || true; sleep 0.3; break; }
+    sleep 0.1
+  done
+  if pgrep -f "$pat" >/dev/null 2>&1; then no "could not stop nginx"; return 1; fi
+  rm -f "$BH_HOME/run/nginx.pid"; ok "nginx stopped"
+}
 nginx_stop(){
   local lu
   if ports_ready && lu="$(bh_login_user)"; then bh_as_user "$lu" stop nginx; return; fi
+  if [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ]; then _nginx_kill; return; fi
   local bin pre=""; bin="$(NGINX_BIN)"; needs_root_ports && pre="sudo"
   if nginx_running; then
     $pre "$bin" -s stop -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>/dev/null \
@@ -2779,7 +2792,7 @@ helper_install(){
 
 helper_uninstall(){
   [ "$(id -u)" = 0 ] || die "needs root: sudo bhserve helper uninstall"
-  nginx_stop
+  nginx_stop || true
   ports_remove; rm -f "$SUDOERS_FILE" || die "remove failed"
   ok "password-less control removed — nginx is stopped; its next Start asks for your password once and sets it up again"
 }
@@ -2863,7 +2876,7 @@ config_set(){
       regen_all_vhosts
       render_nginx_main "$(jget http_port 80)"
       warn "restart nginx to apply (bhserve restart nginx)"
-      [ "$key" = tld ] && warn "TLD changed — HTTPS certs are per-domain; re-run 'bhserve secure <name>.$val' per site" ;;
+      if [ "$key" = tld ]; then warn "TLD changed — HTTPS certs are per-domain; re-run 'bhserve secure <name>.$val' per site"; fi ;;
   esac
 }
 
