@@ -27,11 +27,6 @@ if ($bhsLocal && is_readable('/proc/net/tcp')) {
 }
 // END BH-LOCAL
 
-// Adminer's MongoDB driver is a file of its own and wants to know where the users are kept.
-if (isset($bhs['mongo'])) {
-    putenv('MONGO_AUTH_SOURCE' . ($bhsLocal && isset($_GET['mongo']) && ($_GET['username'] ?? null) === '' ? '=admin' : ''));
-}
-
 // After Log out show the choice instead of logging straight in again.
 $bhsCookie = ['path' => '/', 'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off', 'httponly' => true, 'samesite' => 'Lax'];
 if (isset($_POST['logout'])) {
@@ -67,6 +62,11 @@ function adminer_object()
             $l = $this->bhsAuto();
             if (!$l) {
                 return parent::credentials();
+            }
+            if (Adminer\DRIVER === 'mongo') {
+                // Adminer would name the database last opened as the login's home, and without a user some
+                // versions of PHP's MongoDB extension refuse that.
+                unset($_SESSION['db']['mongo'][''][$l['user']]);
             }
             $pw = '';
             if (!empty($l['password_file']) && is_file($l['password_file'])) {
