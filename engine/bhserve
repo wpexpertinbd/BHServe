@@ -327,7 +327,7 @@ in_list(){ printf '%s\n' "$2" | grep -xF "$1" >/dev/null; }
 # Repair what broke since brew_change_begin: update it, or install the same version again when there is no newer one.
 # Call it before restarting anything: a service can't start without its library.
 brew_repair(){
-  local broken="" name now old key f _p _r
+  local round="${1:-1}" broken="" name now old key f _p _r
   now="$(brew_broken || true)"
   for name in $now; do in_list "$name" "$BROKEN_BEFORE" || broken="$broken $name"; done
   [ -n "$broken" ] || return 0
@@ -342,12 +342,12 @@ brew_repair(){
   done
   now="$(brew_broken || true)"
   for name in $broken; do
-    if in_list "$name" "$now"; then warn "couldn't repair $name — try: brew reinstall $name"; continue; fi
+    if in_list "$name" "$now"; then warn "couldn't repair $name — try: brew reinstall $name"; BROKEN_BEFORE="$BROKEN_BEFORE"$'\n'"$name"; continue; fi
     ok "$name repaired"
     # The same version installed again also needs a restart: forget the version we noted.
     while IFS='|' read -r key f _p _r; do if [ "${f##*/}" = "$name" ]; then svc_keg_note "$key" ""; fi; done < <(services)
   done
-  BROKEN_BEFORE="$now"
+  if [ "$round" -lt 3 ]; then brew_repair $((round+1)); fi   # a repair can move a library that another package needs
 }
 
 # Upgrade ONE service to the latest stable: brew upgrade, restart onto the new binary so
@@ -2308,7 +2308,7 @@ mongo_wait(){
   local i
   for i in $(seq 1 240); do
     mongo_up && return 0
-    if [ "$i" -gt 20 ] && ! pgrep -x mongod >/dev/null; then return 1; fi
+    if [ "$i" -gt 60 ] && ! pgrep -x mongod >/dev/null; then return 1; fi
     sleep 0.25
   done
   return 1
