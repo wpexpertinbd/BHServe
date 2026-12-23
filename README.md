@@ -1,7 +1,7 @@
 # BHServe — your own free local web server
 
 A native, self-controlled local development stack by **BiswasHost** — a free alternative
-to ServBay / Herd / Laragon. Multiple PHP versions, nginx + Apache, MySQL/MariaDB/PostgreSQL,
+to ServBay / Herd / Laragon. Multiple PHP versions, nginx + Apache, MySQL/MariaDB/PostgreSQL/MongoDB,
 Redis, Memcached, phpMyAdmin/Adminer/Mailpit and Node.js — with automatic `*.test` domains,
 trusted local HTTPS, one-click WordPress sites, managed Node apps, and public sharing via
 Cloudflare Tunnel. 100% open-source.
@@ -10,9 +10,11 @@ Cloudflare Tunnel. 100% open-source.
 
 | Platform | Status |
 |----------|--------|
-| 🍎 **macOS** | ✅ **Stable** — native menu-bar app (Apple Silicon + Intel) |
-| 🪟 **Windows** | ✅ **Stable** — native WinUI app (Windows 10/11) |
-| 🐧 **Linux** | ✅ **Stable** — GTK4 app (Ubuntu/Debian, `.deb`) |
+| 🍎 **macOS** | ✅ **Stable** — menu-bar app (Apple Silicon, macOS 14+) |
+| 🪟 **Windows** | ✅ **Stable** — system-tray app (Windows 10/11) |
+| 🐧 **Linux** | ✅ **Stable** — tray app (Ubuntu/Debian `.deb`, Intel/AMD + ARM) |
+
+Since version 2, one app built on **Rust + Tauri** runs on all three systems.
 
 > 🟢 Runs the author's daily dev work — WordPress, OpenCart, WHMCS, Blesta, Laravel, Next.js.
 
@@ -25,11 +27,12 @@ Cloudflare Tunnel. 100% open-source.
 - **nginx _and_ Apache** — pick per site. Apache mode gives full **`.htaccess`** support
   (nginx → Apache reverse proxy); nginx is the fast default. *(Linux also offers an
   **OpenLiteSpeed** backend — live `.htaccess` reload + LiteSpeed Cache.)*
-- **Databases** — MariaDB / MySQL + PostgreSQL. Create/drop databases, set passwords, all
-  from the GUI. (Default login is **root with no password** — see below.)
+- **Setup wizard** — a fresh install asks what you need and sets it up, HTTPS and `*.test` included.
+- **Databases** — MariaDB / MySQL, PostgreSQL and **MongoDB**. Create/drop databases, set passwords,
+  all from the GUI. (Default login is **root with no password** — see below.)
 - **Caching** — Redis + Memcached.
-- **Web tools** — **phpMyAdmin · Adminer · Mailpit**, each with a one-click on/off
-  (phpMyAdmin allows **uploads up to 2 GB**).
+- **Web tools** — **phpMyAdmin · Adminer · Mailpit**, installed from Services. phpMyAdmin and Adminer
+  **log in by themselves** (phpMyAdmin allows **uploads up to 2 GB**).
 - **Trusted HTTPS** — one click issues a locally-trusted certificate (mkcert) for any site.
   No browser warnings.
 - **Automatic `*.test` domains** — every site is reachable at `name.test`.
@@ -49,8 +52,8 @@ Cloudflare Tunnel. 100% open-source.
   `https://…trycloudflare.com` URL. No account, no port-forwarding.
 - **Live dashboard** — CPU / RAM / disk / network + per-service status cards.
 - **Tray / menu-bar resident** — starts your services at login and sits quietly in the
-  **menu bar** (macOS) / **system tray** (Windows). Open the dashboard whenever you want.
-- **In-app auto-updater** — Settings ▸ Updates.
+  **menu bar** (macOS) / **system tray** (Windows, Linux). Open the dashboard whenever you want.
+- **In-app updater** — Settings ▸ Updates. It only installs updates signed with the BHServe release key.
 
 *(The engine differs per OS — Homebrew on macOS, portable downloads on Windows, native
 apt + the Ondřej PHP repo on Linux — but the app, the features, and your sites work the
@@ -58,19 +61,10 @@ same everywhere.)*
 
 ### 🐧 Linux (Ubuntu/Debian)
 
-```bash
-# download bhserve_<version>_all.deb from the linux-v* release, then:
-sudo dpkg -i ./bhserve_<version>_all.deb
-sudo apt-get -f install -y      # first install only: pulls in deps
-bhserve-gui        # or launch “BHServe” from your apps menu
-```
-
-The `.deb` provides the engine + a **GTK4 / libadwaita** control panel (the same 8 panes
-as macOS/Windows). The servers themselves are installed on demand via apt — PHP comes from
-the **Ondřej Surý** repo (7.4 → 8.4), with a portable static build for versions the distro
-can't provide. `*.test` resolves via a managed `/etc/hosts` block by default (wildcard
-dnsmasq is opt-in). Closing the window keeps BHServe in the top-bar tray. Tested on
-**Ubuntu 24.04 + GNOME**.
+The `.deb` provides the engine + the BHServe app. The servers themselves are installed on demand
+via apt — PHP comes from the **Ondřej Surý** repo, with a portable static build for versions the
+distro can't provide. `*.test` resolves via a managed `/etc/hosts` block by default (wildcard
+dnsmasq is opt-in). Closing the window keeps BHServe in the top-bar tray.
 
 ---
 
@@ -84,16 +78,17 @@ Grab the latest build for your OS from the
 
 ### 🍎 macOS
 
-Download **`BHServe-x.y.z.pkg`** (installer) or **`.dmg`** (drag to Applications).
+Download **`BHServe-x.x.x.pkg`** (installer) or **`.dmg`** (drag to Applications). Requires an Apple Silicon Mac.
 
 **⚠️ First launch — "unidentified developer" / "damaged" (read this):** BHServe is free and
 open-source but **not notarized by Apple** (that needs a paid Apple Developer account), so
 macOS shows a one-time warning the **first** time you open it. You only do this **once**:
 
-- **`.pkg`:** if macOS says *"unidentified developer"* → **right-click the `.pkg` → Open → Open**.
+- **`.pkg`:** if macOS offers *Move to Trash* → click **Done**, then **System Settings → Privacy & Security**
+  → **Open Anyway**.
 - **`.dmg`:** drag **BHServe** to Applications and open it. If it says *"can't be opened…"*
   or *"is damaged"* → **System Settings → Privacy & Security**, scroll down to
-  *"BHServe was blocked…"* → **Open Anyway** → **Open**. *(Older macOS: right-click → Open → Open.)*
+  *"BHServe was blocked…"* → **Open Anyway** → **Open**.
 
 The "damaged"/"can't be checked" message is just the download-quarantine flag on an
 un-notarized app — nothing is actually wrong. After the first launch, **Settings ▸ Updates**
@@ -164,15 +159,17 @@ BHServe.App.exe"** — this is **Smart App Control** (a Windows 11 feature), not
 
 ### 🐧 Linux (Ubuntu/Debian)
 
-Download **`bhserve_x.y.z_all.deb`** from the latest **`linux-v*`** release and install it:
+Download the latest **`linux-v*`** release: **`bhserve_x.x.x_amd64.deb`** (Intel/AMD) or
+**`bhserve_x.x.x_arm64.deb`** (ARM), and install it:
 
 ```bash
 cd ~/Downloads
-sudo dpkg -i ./bhserve_*.deb && sudo apt-get -f install -y
+sudo apt install ./bhserve_*.deb
 bhserve-gui        # or launch “BHServe” from your apps menu
 ```
 
-Future updates: `bhserve self-update`. Full guide → [`linux/README.md`](linux/README.md).
+If BHServe was open during an update, quit it from the tray and open it again.
+Future updates: **Settings ▸ Updates**.
 Debian/Ubuntu only (uses `apt`); tested on Ubuntu 24.04 + 26.04.
 
 ---
@@ -232,9 +229,11 @@ For convenience on a local machine, **all databases use the `root` user with _no
 | User      | `root`                         |
 | Password  | *(leave blank — no password)*  |
 
-- **phpMyAdmin** (`http://phpmyadmin.test`) / **Adminer** (`http://adminer.test`): log in as
-  **`root`** with an **empty password**. WordPress and other sites BHServe sets up are already wired this way.
-- Open these from the **Web tools** card — each has an on/off switch.
+- The table above is MariaDB / MySQL. **PostgreSQL** (port `5432`) and **MongoDB** (port `27017`, needs PHP 8.1+)
+  also need no password from your own computer.
+- **phpMyAdmin** and **Adminer** open already logged in: use the buttons on the **Databases** page. Install them from
+  **Services ▸ Web tools**.
+- WordPress and other sites BHServe sets up are already wired this way.
 - **Want a password?** Set one anytime in **Databases ▸ Root password** (then update your app configs to match).
 
 ---
@@ -251,7 +250,7 @@ No Cloudflare account, no router config. **Stop sharing** when done. (cloudflare
 
 BHServe is a **local development** tool, hardened accordingly:
 
-- **Loopback-only:** nginx, Apache, MySQL, Mailpit, and your Node apps listen on **`127.0.0.1`**
+- **Loopback-only:** nginx, Apache, the databases, Mailpit, and your Node apps listen on **`127.0.0.1`**
   — your sites, phpMyAdmin/Adminer, and Mailpit are **never exposed to your network**.
 - **DBs use `root` / no password by design** — safe because nothing is reachable off this machine.
 - Site / DB / log names are validated (no path traversal or config injection); DB inputs are
@@ -267,11 +266,12 @@ BHServe is a **local development** tool, hardened accordingly:
 
 Everything is in this repo:
 
-- **macOS** — Bash engine (`engine/bhserve`) + SwiftUI app (`macos/`). `cd macos && ./build-app.sh`
-  then `./make-dist.sh` → `.dmg` + `.pkg`.
-- **Windows** — C# / .NET + WinUI (`windows/`). See **`windows/README.md`** (`build.ps1`).
-- **Linux** — Bash engine (`engine/bhserve` + `engine/platform-linux.sh`) + GTK4/PyGObject app
-  (`linux/`). `cd linux && ./build.sh` → `dist/bhserve_<ver>_all.deb`. See **`linux/README.md`**.
+- **The app** (all three systems) — Rust + Tauri + React (`app/`).
+- **macOS** — Bash engine (`engine/bhserve`). `cd macos && ./make-dist.sh --tauri` → `.dmg` + `.pkg`.
+- **Windows** — C# / .NET engine (`windows/src/BHServe.Cli`, `BHServe.Core`). `app/scripts/build-windows.ps1`.
+- **Linux** — Bash engine (`engine/bhserve` + `engine/platform-linux.sh`). `app/scripts/build-linux.sh` → `.deb`.
+
+The older per-system apps (SwiftUI in `macos/`, WinUI in `windows/`, GTK in `linux/`) are still in the repo.
 
 Data lives in `~/.bhserve/` (macOS) / `%LOCALAPPDATA%\BHServe` (Windows); sites default to
 `~/BHServe/www/`. The engine is usable directly too (`bhserve doctor`, `site add`, `secure`, `status`, …).

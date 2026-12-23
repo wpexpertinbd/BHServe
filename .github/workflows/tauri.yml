@@ -7,7 +7,7 @@ name: tauri app
 
 on:
   push:
-    branches: [tauri-phase1]
+    branches: [master, tauri-phase1]
     paths: ["app/**", "engine/**", "linux/tests/**", "windows/src/BHServe.Cli/**", "windows/src/BHServe.Core/**", "Cargo.toml", "Cargo.lock", ".cargo/**", ".github/workflows/tauri.yml"]
   workflow_dispatch:
 
