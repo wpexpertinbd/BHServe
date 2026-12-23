@@ -1988,7 +1988,14 @@ _bh_wrap(){ # function wrapper: root → wrapper, user → the function itself
 _bh_write_fn(){
   if [ "$1" = render_site_vhost ] && [ "${6:-}" = ols ]; then "_bh_own_$1" "${@:2}"; return; fi
   if [ "$1" = tool_autosecure ]; then _bh_ca_trust >/dev/null || true; fi   # the system's trust store is root's
-  _bh_as_user_fn "$@"
+  _bh_as_user_fn "$@" || return $?
+  if [ "$1" = render_fpm_pool ]; then _bh_pool_restart "$2"; fi
+}
+# New pool settings need a restart. The user's half does it itself, unless PHP still runs as root (old mode).
+_bh_pool_restart(){
+  if _bh_rootless || ! fpm_running "$1"; then return 0; fi
+  fpm_stop "$1" >/dev/null 2>&1 || true
+  fpm_start "$1" >/dev/null 2>&1 || true
 }
 # Site actions: all of it as the user, then root brings the servers in line.
 _bh_site_fn(){
@@ -2002,6 +2009,7 @@ _bh_site_fn(){
   _bh_as_user_fn "$fn" "$@" || rc=$?
   [ "$rc" = 0 ] || return "$rc"
   for k in $(site_php_keys); do
+    case "$fn" in site_add|site_set_php) _bh_pool_restart "$k" ;; esac
     if svc_installed "$k" && ! fpm_running "$k"; then fpm_start "$k" >/dev/null 2>&1 || true; fi
   done
   if have_apache_sites && ! apache_running; then apache_start >/dev/null 2>&1 || true; else apache_reload; fi
@@ -2018,9 +2026,10 @@ for _f in site_add site_rm site_set_php site_set_root site_set_server site_toggl
 unset _f
 # The user's half of such a run: servers and /etc/hosts are root's half, right after it.
 if [ "${BHSERVE_USER_PART:-}" = 1 ] && [ "$(id -u)" != 0 ]; then
-  for _f in hosts_sync_all nginx_reload maybe_reload_nginx nginx_start nginx_restart fpm_start apache_start apache_reload _bh_ca_trust; do
+  for _f in hosts_sync_all nginx_reload maybe_reload_nginx nginx_start nginx_restart apache_start apache_reload _bh_ca_trust; do
     eval "$_f(){ :; }"
   done
+  if ! _bh_rootless; then fpm_start(){ :; }; fpm_stop(){ :; }; fi   # PHP runs as root there
   unset _f
 fi
 

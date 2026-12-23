@@ -144,6 +144,10 @@ t "remove password-less control" adm helper uninstall
 t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
 t "admin start works again without it" adm start all
 t "site served in the old mode too" https demo.test "website is live"
+t "a new site in the old mode" adm site add oldm --type php --server nginx
+t "https on it" https oldm.test "website is live"
+t "and it goes again" adm site rm oldm --purge
+t "PHP still answers" https demo.test "website is live"
 t "turning it on from the Dashboard (outside setup)" adm helper install
 t "nginx is the user's again" owner "$B/run/nginx.pid"
 t "site served, now as the user" https demo.test "website is live"
