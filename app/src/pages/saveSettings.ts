@@ -1,5 +1,6 @@
 // Saving the Settings page: all changes, or none. No React here, so it can be tested with a fake engine.
 import type { Snapshot } from "../types";
+import { actionKey } from "../notices.ts";
 import { svcInstalled, svcRunning } from "./sites/common.ts";
 
 type Warn = (reason: string) => string;
@@ -33,6 +34,8 @@ export async function saveSettings(s: SettingsRunner, changes: [string, string][
     let back = true;
     for (const [k, v] of undo) back = (await set(k, v, "going back to the old settings…")) && back;
     if (restart) back = (await s.control("restart", "nginx", keep)) && back;
+    // One message says it all.
+    for (const args of [["restart", "nginx"], ...changes.map(([k, v]) => ["config", "set", k, v])]) s.setError(null, actionKey(args));
     s.setError(back
       ? `Nothing was changed: ${reason}\nThe old settings are in use again.`
       : `The settings could not be saved: ${reason}\nGoing back to the old ones failed too: ${why}`, "settings");
