@@ -1949,7 +1949,7 @@ public sealed class Engine
         }
         else if (AdminerLogin.Present(ours))
         {
-            foreach (var f in new[] { "index.php", "adminer.php", "bhserve-login.php" }) File.Delete(Path.Combine(ours, f));
+            foreach (var f in new[] { "index.php", "adminer.php", "bhserve-login.php", "mongo.php" }) File.Delete(Path.Combine(ours, f));
             if (!Directory.EnumerateFileSystemEntries(ours).Any()) Directory.Delete(ours);
         }
         if (Directory.Exists(ours)) Warn($"left your other files in {ours}");
