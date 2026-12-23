@@ -52,7 +52,7 @@ public static class Database
         var pdArg = Directory.Exists(pdir) ? $"--plugin-dir=\"{pdir}\" " : "";
         var psi = new ProcessStartInfo
         {
-            FileName = cli, Arguments = $"{BaseArgs} {pdArg}-N",
+            FileName = cli, Arguments = $"{BaseArgs} {pdArg}-N --binary-mode",
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, StandardInputEncoding = new System.Text.UTF8Encoding(false),
             RedirectStandardOutput = true, RedirectStandardError = true,

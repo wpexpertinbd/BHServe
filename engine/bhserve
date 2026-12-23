@@ -1968,12 +1968,17 @@ PORTS_RULES="/etc/pf.anchors/com.biswashost.bhserve"
 PORTS_LABEL="com.biswashost.bhserve.ports"
 PORTS_DAEMON="/Library/LaunchDaemons/$PORTS_LABEL.plist"
 ports_low(){ [[ "$1" =~ ^[1-9][0-9]{0,2}$|^10[01][0-9]$|^102[0-3]$ ]]; }
+# The block rules: while nginx is stopped, another account of this Mac could listen on our port instead and
+# get what is sent to 80/443. pf asks who owns the listener and refuses anyone but the owner of this folder.
 ports_want(){
-  local p
+  local p low="" uid; uid="$(/usr/bin/stat -f %u "$BH_HOME" 2>/dev/null || true)"
   printf '# BHServe: these ports of this computer go to nginx, which runs as you instead of root.\n# Remove with: sudo bhserve helper uninstall\n'
   for p in "$(jget http_port 80)" "$(jget https_port 443)"; do
-    if ports_low "$p"; then printf 'rdr pass on lo0 inet proto tcp from any to 127.0.0.1 port %s -> 127.0.0.1 port %s\n' "$p" "$((20000+p))"; fi
+    if ports_low "$p"; then
+      printf 'rdr on lo0 inet proto tcp from any to 127.0.0.1 port %s -> 127.0.0.1 port %s\n' "$p" "$((20000+p))"; low="$low $p"
+    fi
   done
+  for p in $low; do printf 'block return in quick on lo0 inet proto tcp from any to 127.0.0.1 port %s user != %s\n' "$((20000+p))" "$uid"; done
 }
 ports_ready(){
   [ "$(uname)" = Darwin ] && [ -f "$PORTS_DAEMON" ] && [ -f "$PORTS_RULES" ] || return 1
@@ -1982,15 +1987,21 @@ ports_ready(){
 # The port nginx really listens on for a public port.
 listen_port(){ if ports_low "$1" && ports_ready; then echo "$((20000+$1))"; else echo "$1"; fi; }
 ports_open(){ ( exec 3<>"/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; }
+# Loads them every time: that repairs any partial loss too, and open connections stay.
 # (No & or < in here: it also goes into the daemon's XML.)
 ports_load_cmd(){
-  printf '%s' "/sbin/pfctl -a $PORTS_ANCHOR -s nat 2>/dev/null | /usr/bin/grep -q rdr || /sbin/pfctl -q -a $PORTS_ANCHOR -f $PORTS_RULES; /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q 'Status: Enabled' || /sbin/pfctl -q -E"
+  printf '%s' "/sbin/pfctl -q -a $PORTS_ANCHOR -f $PORTS_RULES 2>/dev/null; /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q 'Status: Enabled' || /sbin/pfctl -q -E"
 }
 # ROOT. Undo everything ports_setup did. (pf itself stays on: something else may rely on it by now.)
 ports_remove(){
   /bin/launchctl bootout "system/$PORTS_LABEL" 2>/dev/null || true
   rm -f "$PORTS_DAEMON" "$PORTS_RULES"
   /sbin/pfctl -q -a "$PORTS_ANCHOR" -F nat 2>/dev/null || true
+  /sbin/pfctl -q -a "$PORTS_ANCHOR" -F rules 2>/dev/null || true
+}
+# ROOT. Are all the rules loaded right now?
+ports_loaded(){
+  [ "$({ /sbin/pfctl -a "$PORTS_ANCHOR" -s nat; /sbin/pfctl -a "$PORTS_ANCHOR" -s rules; } 2>/dev/null | grep -cE '^(rdr|block) ')" = "$(grep -cE '^(rdr|block) ' "$PORTS_RULES")" ]
 }
 # ROOT. Does a connection to the public port really arrive at ours? A tiny listener answers there.
 # The listener runs as the user: macOS keeps a port root just used from other users for a while.
@@ -2013,7 +2024,12 @@ ports_setup(){
   [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ] || return 1
   [ -d "$BH_HOME" ] && [ ! -L "$BH_HOME" ] && [ "$(/usr/bin/stat -f %Su "$BH_HOME")" = "$lu" ] || return 1
   want="$(ports_want)"
-  if grep -q '^rdr ' <<<"$want" && ! { ports_ready && /sbin/pfctl -a "$PORTS_ANCHOR" -s nat 2>/dev/null | grep rdr >/dev/null; }; then
+  if grep -q '^rdr ' <<<"$want" && ! { ports_ready && ports_loaded; }; then
+    # A site config that is broken by now doesn't disturb the nginx that runs, but a new one wouldn't start with it.
+    if pgrep -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; then
+      tmp="$(/usr/bin/sudo -u "$lu" -H "$(NGINX_BIN)" -t -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)" || true
+      grep -q "syntax is ok" <<<"$tmp" || { printf '%s\n' "$tmp"; warn "a site's nginx config has an error — fix it first; nginx keeps running the old way, as root"; return 1; }
+    fi
     hdr "Letting nginx run as $lu instead of root (one-time admin step)"
     mkdir -p /etc/pf.anchors
     tmp="$(mktemp)"; printf '%s\n' "$want" > "$tmp"
@@ -2782,7 +2798,7 @@ helper_install(){
   [ "$(id -u)" = 0 ] || die "needs root: sudo bhserve helper install   (or use the GUI button)"
   local u was=0; u="$(bh_login_user)" || die "could not determine the login user"
   if nginx_running; then was=1; fi
-  ports_setup "$u" || die "password-less control isn't available here: macOS doesn't pass ports 80/443 on to nginx (a VPN or firewall app may block it)"
+  ports_setup "$u" || die "nothing was changed — see the reason above"
   if [ "$was" = 1 ]; then bh_as_user "$u" restart nginx || true
     local i=0; until nginx_running; do i=$((i+1)); [ "$i" -lt 30 ] || break; sleep 0.1; done   # it writes its pid a moment later
     nginx_running || die "nginx didn't come back — press Start in BHServe, or see Logs › nginx-error.log"; fi

@@ -101,11 +101,18 @@ ln -sfn /etc/bhserve-canary "$B/run/adminer-login.new"; rm -f "$B/apps/adminer/b
 t "root did not write through a link in the user's folder" test ! -e /etc/bhserve-canary
 # Links planted where site actions write: root must not follow any of them.
 plant(){ ln -sfn /etc/bhserve-canary "$1"; chown -h "$U" "$1"; }
+mkdir -p /usr/local/lsws   # OpenLiteSpeed on the computer changes nothing for other sites
 plant "$B/nginx/sites/trap.conf"; plant "$B/certs/trap.test.pem"; plant "$B/certs/trap.test-key.pem"; plant "$B/apache/sites/trap.conf"
 adm site add trap --type php --server apache >/dev/null 2>&1; adm secure trap.test >/dev/null 2>&1
 adm nodesite add trap --fe-dir "$H" --fe-port 3999 >/dev/null 2>&1
 t "a site action did not write through links" test ! -e /etc/bhserve-canary
 rm -f "$B"/nginx/sites/trap.conf "$B"/apache/sites/trap.conf "$B"/certs/trap.test*.pem "$B"/node-sites/trap.json
+rmdir /usr/local/lsws
+t "a sites folder outside the home" adm config set sites_root /srv/bhsites
+t "a site in it" adm site add srv --type php --server nginx
+t "it is served" https srv.test "website is live"
+t "and goes" adm site rm srv
+adm config set sites_root "$H/BHServe/www" >/dev/null
 t "HTTPS off" adm unsecure demo.test
 t "its certificate is gone" test ! -e "$B/certs/demo.test.pem"
 t "HTTPS on again" adm secure demo.test

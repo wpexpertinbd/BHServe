@@ -144,6 +144,9 @@ jobs:
             $env:MYSQL_PWD = "a b'c`"d\e"; "SELECT 'in';" | & $sql -N -u $u -h 127.0.0.1; if ($LASTEXITCODE -ne 0) { throw "login as $u with the password" }
             $env:MYSQL_PWD = "wrong"; "SELECT 'in';" | & $sql -N -u $u -h 127.0.0.1; if ($LASTEXITCODE -eq 0) { throw "$u gets in with a wrong password" }
           }
+          # a line break stays what it is
+          Remove-Item Env:MYSQL_PWD; $env:BHSERVE_DB_PASSWORD = "x`r`ny"; & $cli db passwd shopq; if ($LASTEXITCODE -ne 0) { throw "password with a line break" }
+          $env:BHSERVE_DB_PASSWORD = ""; $env:MYSQL_PWD = "x`r`ny"; "SELECT 'in';" | & $sql -N -u shopq -h 127.0.0.1; if ($LASTEXITCODE -ne 0) { throw "login with a line break" }
           Remove-Item Env:MYSQL_PWD; $LASTEXITCODE = 0
           & $cli stop mariadb; Start-Sleep 2; if (Get-Process mariadbd, mysqld -ErrorAction SilentlyContinue) { throw "mariadb still runs" }
           & $cli start mariadb; if ($LASTEXITCODE -ne 0) { throw "mariadb with a root password" }

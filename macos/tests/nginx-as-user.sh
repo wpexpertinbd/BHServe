@@ -42,6 +42,11 @@ if r helper install; then fail "installed on a taken port"; fi
 kill "$np"; clean "refused"; [ -f /etc/sudoers.d/bhserve ] || fail "the old rule is gone"
 serves "after a refusal"
 
+echo "== a site config that got broken: refuse, the running nginx keeps serving"
+echo 'server { bogus on; }' > "$H/nginx/sites/broken.conf"
+if r helper install; then fail "installed with a broken config"; fi
+rm "$H/nginx/sites/broken.conf"; clean "refused (broken config)"; serves "after that refusal"
+
 echo "== the change"
 r helper install
 [ "$(owner)" = "$USER " ] || fail "nginx runs as: $(owner)"
@@ -58,6 +63,19 @@ e restart nginx; serves "restart"; e stop nginx; [ -z "$(owner)" ] || fail "stil
 r start nginx; [ "$(owner)" = "$USER " ] || fail "admin start: $(owner)"; serves "admin start"
 r stop all; [ -z "$(owner)" ] || fail "stop all"; r start all; e start php@8.5; [ "$(owner)" = "$USER " ] || fail "start all: $(owner)"; serves "admin start all"
 e site add two --php 8.5 || true; e site disable two; e site enable two; serves "reload after a new site"
+
+echo "== another account on our port gets nothing"
+e stop nginx
+( while :; do echo stolen; done | sudo -u nobody nc -l 127.0.0.1 20080 >/dev/null 2>&1 ) & sleep 1
+sudo lsof -nP -iTCP:20080 -sTCP:LISTEN | grep nobody >/dev/null || fail "(control) the other account doesn't listen"
+[ -z "$(curl -s -m 4 --http0.9 http://127.0.0.1/ 2>/dev/null | head -c 20 | tr -d '\0')" ] || fail "another account answers on port 80"
+[ -z "$(curl -s -m 4 --http0.9 http://127.0.0.1:20080/ 2>/dev/null | head -c 20 | tr -d '\0')" ] || fail "another account answers on port 20080"
+sudo pkill -u nobody -x nc || true; sleep 1; e start nginx; serves "ours again"
+
+echo "== only one rule is lost"
+grep ' port 80 ' "$RULES" | sudo pfctl -q -a com.apple/250.BHServe -f - 2>/dev/null
+get https://demo.test/ >/dev/null && fail "(control) https still passed on" || true
+for i in $(seq 1 80); do get https://demo.test/ >/dev/null && break; sleep 1; done; serves "it came back after ${i}s"
 
 echo "== another program throws the rules out"
 sudo pfctl -q -a com.apple/250.BHServe -F nat 2>/dev/null; get http://demo.test/ >/dev/null && fail "the rules were still there" || true

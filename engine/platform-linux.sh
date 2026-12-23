@@ -2000,10 +2000,16 @@ _bh_pool_restart(){
 # Site actions: all of it as the user, then root brings the servers in line.
 _bh_site_fn(){
   local fn="$1" a prev="" type="" root="" rc=0 k; shift
-  for a in "$@"; do case "$prev" in --type) type="$a" ;; --root) root="$a" ;; esac; prev="$a"; done
-  # OpenLiteSpeed, and a folder outside the user's home that only root can make, still go the old way.
+  for a in "$@"; do case "$prev" in --type) type="$a" ;; --root|--dir) root="$a" ;; esac; prev="$a"; done
+  # An OpenLiteSpeed site, and a folder outside the user's home that only root can make, still go the old way.
   case " $* " in *" ols "*|*" openlitespeed "*) "_bh_own_$fn" "$@"; return ;; esac
-  if [ -d "$LSWS_ROOT" ] || { [ -n "$root" ] && [ "${root#"$HOME"/}" = "$root" ]; }; then "_bh_own_$fn" "$@"; return; fi
+  for a in "$@"; do
+    a="$BH_HOME/nginx/sites/${a%".$(jget tld test)"}.conf"
+    if [ -f "$a" ] && [ "$(vhost_server "$a")" = ols ]; then "_bh_own_$fn" "$@"; return; fi
+  done
+  if [ "$fn" = site_add ] && [ -z "$root" ]; then root="$(jget sites_root "$HOME/BHServe/www")"; fi
+  if [ "$fn" = site_set_root ]; then root="${2:-}"; fi
+  if [ -n "$root" ] && [ "${root#"$HOME"/}" = "$root" ]; then "_bh_own_$fn" "$@"; return; fi
   case "$fn" in *secure|site_add) _bh_ca_trust >/dev/null || true ;; esac
   case "$type" in ""|others) ;; *) db_ready_rootblank || true ;; esac
   _bh_as_user_fn "$fn" "$@" || rc=$?
