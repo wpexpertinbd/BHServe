@@ -209,13 +209,16 @@ jobs:
           $e adminer install || true   # no nginx here: PHP's own server shows the same files
           (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -S 127.0.0.1:8799 >/dev/null 2>&1) &
           sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""
-          # A package whose library is gone, as after another install moved it, is repaired by the next install.
+          # A package that loses its library during an install is repaired by it (this copy of the engine breaks jq there).
           brew install jq </dev/null
-          jq="$(brew --prefix)/opt/jq/bin/jq"; lib=$(otool -L "$(realpath "$jq")" | awk '/libonig/ {print $1}')
-          chmod u+w "$(realpath "$jq")"; install_name_tool -change "$lib" "${lib%/*}/libonig.0.dylib" "$(realpath "$jq")"
-          codesign -f -s - "$(realpath "$jq")"; ! "$jq" --version
-          $e install memcached | tee /dev/stderr | grep 'jq repaired'
-          "$jq" --version
+          jq="$(brew --prefix)/opt/jq/bin/jq"
+          printf '%s\n' 'f=$(realpath "$1"); l=$(otool -L "$f" | grep -o "/.*libonig[^ ]*"); chmod u+w "$f"' \
+            'install_name_tool -change "$l" "${l%/*}/libonig.0.dylib" "$f"; codesign -f -s - "$f"; ! "$f" --version' > /tmp/break.sh
+          sed "s#local installed=\"\"; brew_change_begin#&; bash /tmp/break.sh $jq#" engine/bhserve > engine/bhserve-test
+          grep -c break.sh engine/bhserve-test
+          /bin/bash engine/bhserve-test install memcached | tee /dev/stderr | grep 'jq repaired'
+          rm engine/bhserve-test; "$jq" --version
+          $e start memcached; $e update memcached; $e stop memcached
           lsof -nP -iTCP:27017 -sTCP:LISTEN >/dev/null   # MongoDB kept running
           $e db drop shopm --engine mongodb; $e stop mongodb
           $e uninstall mongodb

@@ -219,7 +219,7 @@ cmd_install() {
   else
     targets=("$@")
   fi
-  local installed=""; svc_kegs_record
+  local installed=""; brew_change_begin
   for key in "${targets[@]}"; do
     svc_exists "$key" || { warn "unknown service: $key (skipped)"; continue; }
     if svc_installed "$key"; then ok "$key already installed"; continue; fi
@@ -304,15 +304,16 @@ brew_broken(){
 }
 brew_keg(){ readlink "$BREW_PREFIX/opt/$1" 2>/dev/null || true; }   # which version is in use
 
-# Which version of every installed service is in use; after an install or update, svc_restart_changed restarts the
-# running ones that Homebrew replaced along the way (update_one restarts and records its own).
-SVC_KEGS=""
+# Before an install or update: what is broken already (not ours to touch), and which version of every service is in use.
+BROKEN_BEFORE=""; SVC_KEGS=""
 svc_keg(){ local f; f="$(svc_formula "$1")"; brew_keg "${f##*/}"; }
-svc_kegs_record(){ # [key] — all without one
+brew_change_begin(){
   local key _r
-  if [ $# -gt 0 ]; then SVC_KEGS="$(printf '%s\n' "$SVC_KEGS" | grep -vF "$1|" || true)"$'\n'"$1|$(svc_keg "$1")"; return 0; fi
+  BROKEN_BEFORE="$(brew_broken || true)"
   SVC_KEGS="$(while IFS='|' read -r key _r; do [ -n "$key" ] && svc_installed "$key" && echo "$key|$(svc_keg "$key")"; done < <(services); true)"
 }
+svc_keg_note(){ SVC_KEGS="$(printf '%s\n' "$SVC_KEGS" | grep -vF "$1|" || true)"$'\n'"$1|$2"; }
+# Restart the running services that Homebrew replaced along the way (update_one restarts and notes its own).
 svc_restart_changed(){
   local key keg
   while IFS='|' read -r key keg; do
@@ -321,30 +322,32 @@ svc_restart_changed(){
     svc_after_upgrade "$key" </dev/null
   done <<< "$SVC_KEGS"
 }
+in_list(){ printf '%s\n' "$2" | grep -xF "$1" >/dev/null; }
 
-# Repair what is broken: update it, or install the same version again when there is no newer one. What even that can't
-# repair is remembered by version, so the next install doesn't try it again.
+# Repair what broke since brew_change_begin: update it, or install the same version again when there is no newer one.
+# Call it before restarting anything: a service can't start without its library.
 brew_repair(){
-  local broken name old again="" left="" seen="$BH_HOME/run/unrepaired"
-  broken="$(brew_broken)" || return 0
-  broken="$(for name in $broken; do grep -qxF "$name|$(brew_keg "$name")" "$seen" 2>/dev/null || echo "$name"; done)"
+  local broken="" name now old key f _p _r
+  now="$(brew_broken || true)"
+  for name in $now; do in_list "$name" "$BROKEN_BEFORE" || broken="$broken $name"; done
   [ -n "$broken" ] || return 0
-  hdr "Repairing packages this change broke: $(echo $broken)"
+  hdr "Repairing packages this change broke:$broken"
   old="$(brew outdated --formula --quiet </dev/null 2>/dev/null | sed 's#.*/##' || true)"
   for name in $broken; do
-    if printf '%s\n' "$old" | grep -xF "$name" >/dev/null; then brew upgrade "$name" </dev/null 2>&1 | tail -2 || true; fi
+    if in_list "$name" "$old"; then brew upgrade "$name" </dev/null 2>&1 | tail -2 || true; fi
   done
-  left="$(brew_broken)" || true
+  now="$(brew_broken || true)"
   for name in $broken; do
-    printf '%s\n' "$left" | grep -xF "$name" >/dev/null || continue
-    brew reinstall "$name" </dev/null 2>&1 | tail -2 || true; again=1
+    if in_list "$name" "$now"; then brew reinstall "$name" </dev/null 2>&1 | tail -2 || true; fi
   done
-  if [ -n "$again" ]; then left="$(brew_broken)" || true; fi
+  now="$(brew_broken || true)"
   for name in $broken; do
-    if printf '%s\n' "$left" | grep -xF "$name" >/dev/null; then
-      echo "$name|$(brew_keg "$name")" >> "$seen"; warn "couldn't repair $name — try: brew reinstall $name"
-    else ok "$name repaired"; fi
+    if in_list "$name" "$now"; then warn "couldn't repair $name — try: brew reinstall $name"; continue; fi
+    ok "$name repaired"
+    # The same version installed again also needs a restart: forget the version we noted.
+    while IFS='|' read -r key f _p _r; do if [ "${f##*/}" = "$name" ]; then svc_keg_note "$key" ""; fi; done < <(services)
   done
+  BROKEN_BEFORE="$now"
 }
 
 # Upgrade ONE service to the latest stable: brew upgrade, restart onto the new binary so
@@ -353,8 +356,9 @@ update_one(){
   local key="$1" f; f="$(svc_formula "$key")"
   hdr "Updating $key → latest stable  (brew upgrade $f)"
   brew upgrade "$f" 2>&1 | tail -3 || true
+  brew_repair
   svc_after_upgrade "$key"
-  svc_kegs_record "$key"
+  svc_keg_note "$key" "$(svc_keg "$key")"
 }
 svc_after_upgrade(){
   local key="$1" f role; f="$(svc_formula "$key")"; role="$(svc_role "$key")"
@@ -372,7 +376,7 @@ cmd_update() {
   need_init; [ $# -ge 1 ] || die "usage: bhserve update <svc|all>"
   [ -n "$BREW" ] || die "Homebrew not found"
   brew update >/dev/null 2>&1 || true
-  svc_kegs_record
+  brew_change_begin
   if [ "$1" = all ]; then
     hdr "Updating all installed services → latest stable"
     local key _f _p _r
@@ -383,7 +387,7 @@ cmd_update() {
       # rest and "update all" silently updates ONE service, then reports success.
       update_one "$key" </dev/null
     done < <(services)
-    brew_repair; svc_restart_changed
+    svc_restart_changed
     ok "all services updated to latest stable"
     return
   fi
@@ -392,7 +396,7 @@ cmd_update() {
     svc_installed "$key" || { warn "$key not installed"; continue; }
     update_one "$key"
   done
-  brew_repair; svc_restart_changed
+  svc_restart_changed
 }
 
 cmd_uninstall() {
@@ -2299,7 +2303,16 @@ cmd_restart() {
 # Local use like the other databases here: this computer only (127.0.0.1), no password until you set one for a
 # database. BHServe and Adminer talk to it through PHP's MongoDB extension (mongo-admin.php), so no mongosh is needed.
 mongo_up(){ ( exec 3<>/dev/tcp/127.0.0.1/27017 ) 2>/dev/null; }
-mongo_wait(){ local i; for i in $(seq 1 40); do mongo_up && return 0; sleep 0.25; done; return 1; }
+# Up to a minute (after a crash or an upgrade it first puts its data in order), but no longer than it runs.
+mongo_wait(){
+  local i
+  for i in $(seq 1 240); do
+    mongo_up && return 0
+    if [ "$i" -gt 20 ] && ! pgrep -x mongod >/dev/null; then return 1; fi
+    sleep 0.25
+  done
+  return 1
+}
 mongo_conf(){ echo "$BREW_PREFIX/etc/mongod.conf"; }
 mongo_started(){
   mongo_wait || { no "MongoDB was started but does not answer — see its log (the path is in $(mongo_conf))"; return 1; }
