@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 and 1 are out (version 2.1, 2026-12-29); step 2 (version 2.2) in progress: done for macOS and Linux, Windows is next.**
+Status: **approved 2026-12-28. Steps 0 and 1 are out (version 2.1, 2026-12-29); step 2 (version 2.2) is done for macOS and Linux and being tested.**
 
 ## Why
 
@@ -105,6 +105,8 @@ The files move now; the servers follow in steps 3, 4 and 6.
 
 - One change at a time: the new engine holds `run/files.lock` while it writes. Two commands at once wait for each other.
 - While a site is removed with its files and database, `run/removing` keeps every other change out until it is done.
+- Windows keeps its own site code in 2.2 and moves with step 4 (decided 2026-12-29): there one site change is a single
+  step with the nginx check, hosts file, certificates and server start, all undone together.
 - Tests: `compare-files.sh` (the same as the old engine), `careful.sh` (where the new one is more careful).
 - Reviewed by Codex (2026-12-29). Left on purpose: without the password-less mode, Linux still starts the servers as root
   (gone with step 4); a site change is not tried with `nginx -t` before it is saved, or a broken site could not be

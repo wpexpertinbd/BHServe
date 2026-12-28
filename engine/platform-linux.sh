@@ -2110,7 +2110,9 @@ _bh_site_fn(){
     [ -n "$root" ] || root="$(jget sites_root "$HOME/BHServe/www")/$1"
     if [ "$type" = laravel ]; then root="$root/public"; fi
   fi
-  if [ "$fn" = site_set_root ]; then root="${2:-}"; fi
+  if [ "$fn" = site_set_root ]; then   # an app has no folder to change: refused by the user's half, so none is made
+    a="$(vhost_file "$1")"; case "$([ -f "$a" ] && vhost_server "$a")" in ""|node|python|proxy) ;; *) root="${2:-}" ;; esac
+  fi
   # Outside the user's home only root can make the folder; all the rest is done as the user.
   case "$root" in "$HOME"/*) ;; /*) _bh_make_folder "$root" ;; esac
   case "$fn" in *secure|site_add) _bh_ca_trust >/dev/null || true ;; esac

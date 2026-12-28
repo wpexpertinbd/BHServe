@@ -104,11 +104,23 @@ fn folders_of(file: &Path, base: &Path, apache: bool, deep: u8, found: &mut Vec<
             }
             continue;
         };
-        for f in list(dir)?.iter().filter(|f| f.is_file()) {
+        let pattern = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for f in list(dir)?.iter().filter(|f| f.is_file() && matches(&pattern, &f.file_name().unwrap_or_default().to_string_lossy())) {
             folders_of(f, base, apache, deep - 1, found)?;
         }
     }
     Ok(())
+}
+
+/// `*.conf`. One with [a-z] in it may mean any name.
+fn matches(pattern: &str, name: &str) -> bool {
+    match (pattern.chars().next(), name.chars().next()) {
+        _ if pattern.contains('[') => true,
+        (None, n) => n.is_none(),
+        (Some('*'), n) => matches(pattern.get(1..).unwrap_or_default(), name) || n.is_some_and(|n| matches(pattern, name.get(n.len_utf8()..).unwrap_or_default())),
+        (Some(p), Some(n)) if p == '?' || p == n => matches(pattern.get(p.len_utf8()..).unwrap_or_default(), name.get(n.len_utf8()..).unwrap_or_default()),
+        _ => false,
+    }
 }
 
 /// What is in a folder; nothing if it isn't there.
@@ -338,6 +350,9 @@ mod tests {
         assert_eq!(nginx("include a.conf; include \"/b/*.conf\";").1, ["a.conf", "/b/*.conf"]);
         let apache = "<VirtualHost *:8080>\n  DocumentRoot \"/g h\"\n# DocumentRoot /no\nDOCUMENTROOT /i\n Alias /x '/j k'\nIncludeOptional more/*.conf\n</VirtualHost>";
         assert_eq!(folders_in(apache, true), (vec!["/g h".into(), "/i".into(), "/j k".into()], vec!["more/*.conf".into()]));
+        for (pattern, name, yes) in [("*.conf", "a.conf", true), ("*.conf", "a.conf.bak", false), ("a?c*", "aüc", true), ("*", "", true), ("a", "ab", false), ("[ab].x", "b.x", true)] {
+            assert_eq!(matches(pattern, name), yes, "{pattern} {name}");
+        }
         assert_eq!(database_name("a.b-c_1"), "a_b_c_1");
     }
 }

@@ -3,7 +3,7 @@
 //! It writes files and nothing else; the servers are the old engine's half (see [`crate::report`]).
 
 use crate::change::Change;
-use crate::processes::{ask, everything, succeeds, Listen};
+use crate::processes::{ask, everything, output_of, Listen};
 use crate::report::Report;
 use crate::site_change::Changing;
 use crate::sites::{write, Sites};
@@ -98,10 +98,23 @@ fn removing_file(home: &Path) -> PathBuf {
 }
 /// The site another command, still running, is deleting.
 fn removing(ctx: &Ctx, by: &str) -> Option<String> {
-    let text = crate::files::text(removing_file(&ctx.home))?;
+    let marker = removing_file(&ctx.home);
+    let text = crate::files::text(&marker)?;
     let (pid, site) = text.trim_end().split_once(' ')?;
     let number = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
-    (pid != by && number && succeeds("ps", &["-p", pid])).then(|| site.to_string())
+    if pid == by || !number {
+        return None;
+    }
+    // Older than the marker, or its number belongs to another program by now.
+    let runs = Duration::from_secs(seconds(&output_of("ps", &["-o", "etime=", "-p", pid]))?);
+    let marked = std::fs::metadata(&marker).and_then(|m| m.modified()).ok()?.elapsed().unwrap_or_default();
+    (runs + Duration::from_secs(2) >= marked).then(|| site.to_string())
+}
+/// `[[days-]hours:]minutes:seconds`
+fn seconds(etime: &str) -> Option<u64> {
+    let (days, time) = etime.trim().split_once('-').unwrap_or(("0", etime.trim()));
+    let time = time.split(':').try_fold(0, |all, part| Some(all * 60 + part.parse::<u64>().ok()?))?;
+    Some(days.parse::<u64>().ok()? * 86400 + time)
 }
 
 /// Held until the file is closed, also when this program is ended.
@@ -193,6 +206,13 @@ fn complaint(said: &str, good: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_long_a_program_runs() {
+        for (text, want) in [(" 00:07\n", Some(7)), ("01:02:03", Some(3723)), ("2-01:00:00", Some(176_400)), ("", None), ("x", None)] {
+            assert_eq!(seconds(text), want, "{text:?}");
+        }
+    }
 
     #[test]
     fn what_nginx_says() {

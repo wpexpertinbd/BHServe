@@ -35,8 +35,10 @@ impl Change {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
+        // Remembered once it happened: what never changed needs no undoing.
+        put(&path, text.as_bytes(), rights)?;
         self.remember(&path, before);
-        put(&path, text.as_bytes(), rights)
+        Ok(())
     }
 
     /// Delete a file, or the link itself if it is one. Not there: fine.
@@ -45,16 +47,18 @@ impl Change {
         if matches!(before, Before::Nothing) {
             return Ok(());
         }
+        fs::remove_file(path)?;
         self.remember(path, before);
-        fs::remove_file(path)
+        Ok(())
     }
 
     /// Give a file another name; one that has this name already is replaced.
     pub fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
         let (a, b) = (look(from)?, look(to)?);
+        fs::rename(from, to)?;
         self.remember(from, a);
         self.remember(to, b);
-        fs::rename(from, to)
+        Ok(())
     }
 
     fn remember(&mut self, path: &Path, before: Before) {
@@ -231,6 +235,15 @@ mod tests {
         c.remove(&d.join("sub/x")).unwrap();
         fs::remove_dir(d.join("sub")).unwrap();
         assert!(c.undo().first().is_some_and(|w| w.contains("sub/x (")));
+        // What could not be changed is as it was, and no reason to say anything.
+        fs::create_dir(d.join("closed")).unwrap();
+        fs::write(d.join("closed/x"), "x").unwrap();
+        fs::set_permissions(d.join("closed"), Permissions::from_mode(0o500)).unwrap();
+        let mut c = Change::default();
+        if c.remove(&d.join("closed/x")).is_err() {
+            assert!(c.write(&d.join("closed/x"), "y").is_err() && c.undo().is_empty());
+        }
+        fs::set_permissions(d.join("closed"), Permissions::from_mode(0o700)).unwrap();
         // A link to nowhere is refused, not replaced.
         symlink(d.join("nowhere"), d.join("broken")).unwrap();
         assert!(Change::default().write(&d.join("broken"), "x").is_err());

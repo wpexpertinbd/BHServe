@@ -140,6 +140,10 @@ t "its python was run, and only as the user" test "$(sort -u /tmp/bh-who)" = "$U
 adm pysite rm pyout >/dev/null 2>&1; rm -rf /srv/pyapp; rm -f /tmp/bh-who
 t "a new folder outside the home" adm site root demo /srv/bhnew/demo
 t "is the user's, and what was there is not" test "$(stat -c %U /srv/bhnew /srv/bhnew/demo /srv | xargs)" = "$U $U root"
+usr nodesite add nodeapp --fe-dir "$H" --fe-port 3998 >/dev/null 2>&1
+t "an app has no folder to change" not adm site root nodeapp /srv/bhnone
+t "and none was made" test ! -e /srv/bhnone
+adm nodesite rm nodeapp >/dev/null 2>&1
 mkdir /srv/rootonly; ln -s /etc /srv/rootonly/l
 t "root follows no link to make one" not adm site root demo /srv/rootonly/l/bh-canary
 t "nothing is there" test ! -e /etc/bh-canary

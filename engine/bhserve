@@ -1007,17 +1007,20 @@ nodesite_list(){
 }
 
 # Removing "the Node site x" is not for a site of another kind: its settings and records would go too.
-app_rm_check(){ # name node|python its-settings
-  local f; f="$(vhost_file "$1")"
-  if [ -f "$3" ] || [ ! -f "$f" ]; then return 0; fi
-  case "$(vhost_server "$f")" in "$2"|proxy) ;; *) die "'$1' is not a $2 site — remove it with: bhserve site rm $1" ;; esac
+app_rm_check(){ # name node|python its-settings the-other-kind's-settings
+  local f kind; f="$(vhost_file "$1")"
+  [ -f "$f" ] || return 0
+  kind="$(vhost_server "$f")"
+  # Up to 2.0.2 a port change wrote "proxy" for both kinds: then the settings tell.
+  if [ "$kind" = proxy ] && [ ! -f "$3" ] && [ -f "$4" ]; then kind=other; fi
+  case "$kind" in "$2"|proxy) ;; *) die "'$1' is not a $2 site — remove it with: bhserve site rm $1" ;; esac
 }
 nodesite_rm(){
   local name="$1"; [ -n "$name" ] || die "usage: bhserve nodesite rm <name>"
-  app_rm_check "$name" node "$BH_HOME/node-sites/$name.json"
-  nodesite_stop "$name" >/dev/null 2>&1 || true
+  [ "${2:-}" = any ] || app_rm_check "$name" node "$BH_HOME/node-sites/$name.json" "$BH_HOME/py-sites/$name.json"
   bh_did site forget "$name" ||
   rm -f "$BH_HOME/node-sites/$name.json" "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled"
+  nodesite_stop "$name" >/dev/null 2>&1 || true   # not before: a refused removal leaves it running
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   ok "removed node site $name (project files on disk kept)"
 }
@@ -1186,10 +1189,10 @@ pysite_list(){
 
 pysite_rm(){
   local name="$1"; [ -n "$name" ] || die "usage: bhserve pysite rm <name>"
-  app_rm_check "$name" python "$BH_HOME/py-sites/$name.json"
-  pysite_stop "$name" >/dev/null 2>&1 || true
+  [ "${2:-}" = any ] || app_rm_check "$name" python "$BH_HOME/py-sites/$name.json" "$BH_HOME/node-sites/$name.json"
   bh_did site forget "$name" ||
   rm -f "$BH_HOME/py-sites/$name.json" "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled"
+  pysite_stop "$name" >/dev/null 2>&1 || true
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   ok "removed python site $name (project files on disk kept)"
 }
@@ -2005,8 +2008,8 @@ site_rm() {
     else info "files: $plan_path_why"; fi
   fi
   # A Node or Python app also has settings and a running program.
-  if [ -f "$BH_HOME/node-sites/$name.json" ]; then nodesite_rm "$name"; return; fi
-  if [ -f "$BH_HOME/py-sites/$name.json" ]; then pysite_rm "$name"; return; fi
+  if [ -f "$BH_HOME/node-sites/$name.json" ]; then nodesite_rm "$name" any; return; fi
+  if [ -f "$BH_HOME/py-sites/$name.json" ]; then pysite_rm "$name" any; return; fi
   bh_did site forget "$name" ||
   rm -f "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled" \
         "$BH_HOME/apache/sites/$name.conf" "$(site_meta_root_file "$name")" "$(site_meta_db_file "$name")"
