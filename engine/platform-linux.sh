@@ -1235,7 +1235,7 @@ db_ready_rootblank(){
   svc_installed mariadb || svc_installed mysql || return 1
   brew_svc_running mariadb || brew_svc start mariadb >/dev/null 2>&1 || brew_svc start mysql >/dev/null 2>&1 || true
   local i
-  for i in $(seq 1 15); do mysql_run -e "SELECT 1" >/dev/null 2>&1 && return 0; sleep 1; done
+  for i in $(seq 1 15); do mysql_run -e "SELECT 1" >/dev/null 2>&1 && { bh_db root-ready || true; return 0; }; sleep 1; done
   return 1
 }
 

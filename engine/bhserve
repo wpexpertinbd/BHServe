@@ -1856,7 +1856,10 @@ site_provision(){
     return 0
   fi
   local rc=0; bh_db site-new "$name" "$db" || rc=$?
-  if [ "$rc" != 64 ]; then :
+  if [ "$rc" = 1 ]; then
+    if [ "$type" = wordpress ]; then warn "WordPress is not installed: it needs a database"; fi
+    return 0
+  elif [ "$rc" = 0 ]; then :
   # Without IF NOT EXISTS it works only when the database is new. Just that one is recorded as the site's
   # own, and only that one is ever deleted with the site.
   elif mysql_run -e "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>/dev/null; then
@@ -1887,13 +1890,6 @@ site_install_wordpress(){
   # wp-config.php from the sample: DB=root/none/localhost + fresh salts
   if [ -f "$root/wp-config-sample.php" ] && [ ! -f "$root/wp-config.php" ]; then
     cp "$root/wp-config-sample.php" "$root/wp-config.php"
-    # root's password, if one was set under Databases: first as PHP writes it, then as sed reads it.
-    local pw=""; if [ -s "$(db_root_pw_file)" ]; then pw="$(sed -e 's/[\\'"'"']/\\&/g' "$(db_root_pw_file)" | sed -e 's/[\\/&]/\\&/g')"; fi
-    sedi -f /dev/stdin "$root/wp-config.php" <<SED
-s/database_name_here/$db/
-s/username_here/root/
-s/'password_here'/'$pw'/
-SED
     local salts; salts="$(curl -fsSL https://api.wordpress.org/secret-key/1.1/salt/ 2>/dev/null || true)"
     if [ -n "$salts" ]; then
       # Inject the salt block by reading it from a FILE via getline — NOT `awk -v s=...`.
@@ -1906,6 +1902,13 @@ SED
         "$root/wp-config.php" > "$root/wp-config.php.tmp" && mv "$root/wp-config.php.tmp" "$root/wp-config.php"
       rm -f "$saltfile"
     fi
+    # The keys first: they replace every line with the sample's words. Then root's password, if one was set under Databases: first as PHP writes it, then as sed reads it.
+    local pw=""; if [ -s "$(db_root_pw_file)" ]; then pw="$(sed -e 's/[\\'"'"']/\\&/g' "$(db_root_pw_file)" | sed -e 's/[\\/&]/\\&/g')"; fi
+    sedi -f /dev/stdin "$root/wp-config.php" <<SED
+s/database_name_here/$db/
+s/username_here/root/
+s/'password_here'/'$pw'/
+SED
     ok "wrote wp-config.php — visit the site and just set the title + admin user"
   fi
 }
@@ -3177,7 +3180,10 @@ db_drop(){
   if bh_db_did drop "$name" "$engine"; then return 0; fi
   case "$engine" in
     mysql|mariadb)
-      mysql_run -e "DROP DATABASE IF EXISTS \`$name\`; DROP USER IF EXISTS '$(mysql_esc "$name")'@'localhost';" \
+      # A login BHServe or the server needs stays.
+      local user="DROP USER IF EXISTS '$name'@'localhost';"
+      case "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" in root|mysql|"$(printf '%s' "$USER_NAME" | tr '[:upper:]' '[:lower:]')") user="" ;; esac
+      mysql_run -e "DROP DATABASE IF EXISTS \`$name\`; $user" \
         && ok "dropped mysql db '$name' (and its user, if any)" || die "drop failed (is the server running?)"
       # A new database of this name won't be one BHServe made for a site.
       local m; for m in "$BH_HOME"/sites-meta/*.db; do if [ -f "$m" ] && [ "$(head -1 "$m")" = "$name" ]; then rm -f "$m"; fi; done ;;

@@ -2,7 +2,7 @@
 # Stand-in for the databases' own programs (mysql, psql, createdb, dropdb, and PHP with MongoDB), for the engine's tests.
 # Everything is files in $BHSERVE_HOME: db/NAME a database, dbusers/NAME a user with its password, dbroot root's
 # password, dbdown = the server is off, dbown = the user has no login of their own,
-# dbanyone = anybody is let in but may do nothing. What was called goes to calls.log.
+# dbblind = root's login can't be looked at, dbanyone = anybody is let in but may do nothing. What was called goes to calls.log.
 import os, re, sys
 me, args, home = os.path.basename(sys.argv[0]), sys.argv[1:], os.environ['BHSERVE_HOME']
 at = lambda *p: os.path.join(home, *p)
@@ -42,10 +42,10 @@ if me == 'mysql':
 guest = me == 'mysql' and not root and get('dbanyone') is not None
 sql = re.sub(r"SET (SESSION sql_mode=''|standard_conforming_strings=on);\n?", '', sql)
 if sql.strip() not in ('SELECT 1;', 'SELECT 1', 'SELECT 1 FROM mysql.user LIMIT 1;'):
-    if guest: stop('ERROR 1044 (42000): Access denied for user')
+    if guest: stop('ERROR 1044 (42000) at line 2: Access denied for user')
     with open(at('sql.log'), 'a') as f: f.write(sql.strip() + '\n')
 quoted = r"'(?:[^'\\]|\\.)*'" if me == 'mysql' else r"'(?:[^']|'')*'"
-if guest and 'mysql.user' in sql: stop('ERROR 1142 (42000): SELECT command denied')
+if guest and 'mysql.user' in sql: stop('ERROR 1142 (42000) at line 2: SELECT command denied')
 text = "(" + quoted + ")"
 plain = lambda s: re.sub(r'\\(.)', r'\1', s[1:-1], flags=re.S) if me == 'mysql' else s[1:-1].replace("''", "'")
 # Statements end with ; outside quotes.
@@ -67,7 +67,8 @@ for s in re.findall("(?:" + quoted + r"|`[^`]*`|[^;'`])+", sql, re.S):
     elif s.startswith('SELECT user'): print('\n'.join(sorted(u for u in os.listdir(at('dbusers')) if '-' not in u)))
     elif 'authentication_string' in s:
         pw = get('dbroot') or ''
-        print(('set' if pw else 'blank') if 'LENGTH' in s else pw and ('invalid' if pw == 'invalid' else '*HASH'))
+        if get('dbblind') is not None: stop('ERROR 1142 (42000) at line 2: SELECT command denied')
+        print(('set' if pw else 'blank') if 'LENGTH' in s else '=' + (pw and ('invalid' if pw == 'invalid' else '*HASH')))
     elif 'pg_database' in s: print('\n'.join(sorted(d[3:] for d in os.listdir(at('db')) if d.startswith('pg-'))))
     elif 'pg_roles' in s: print(1 if get('dbusers/pg-' + plain(re.search(text, s)[1])) is not None else '')
     elif 'ROLE' in s and 'GRANT' not in s.split()[0]: put('dbusers/pg-' + re.search('ROLE "([^"]*)"', s)[1], plain(re.search('PASSWORD ' + text, s, re.S)[1]))

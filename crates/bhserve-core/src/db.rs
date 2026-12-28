@@ -116,16 +116,17 @@ impl<'a> Mysql<'a> {
     /// The first login that may manage databases. A server can let anybody in who then may do nothing (an anonymous
     /// user), so being let in is not enough; if there is no better one, that login is taken.
     fn open(ctx: &Ctx, computer: &'a Computer) -> Result<Mysql<'a>, Refused> {
-        let saved = crate::files::text(password_file(&ctx.home)).filter(|p| !p.is_empty()).map(Login::Saved);
+        let saved = saved_password(&ctx.home).map(Login::Saved);
         let administrator = (!computer.sudo.is_empty()).then_some(Login::Administrator);
         let (mut said, mut let_in) = (String::new(), None);
-        for login in [Some(Login::Own), Some(Login::Root), saved, administrator].into_iter().flatten() {
+        for login in [Some(Login::Own), saved, Some(Login::Root), administrator].into_iter().flatten() {
             let m = Mysql { computer, login };
-            if m.run("SELECT 1 FROM mysql.user LIMIT 1;").good {
+            let s = m.run("SELECT 1 FROM mysql.user LIMIT 1;");
+            if s.good {
                 return Ok(m);
             }
-            let s = m.run("SELECT 1;");
-            if s.good {
+            // Only a statement has a line. (Not asked a second time: a server can lock a login after a few failures.)
+            if s.err.contains(" at line ") {
                 let_in = let_in.or(Some(m));
             } else if !matches!(m.login, Login::Administrator) || said.is_empty() {
                 said = s.err; // not sudo's words, which say nothing about the database
@@ -157,9 +158,9 @@ impl<'a> Mysql<'a> {
         talk(c, &format!("SET SESSION sql_mode='';\n{sql}\n"))
     }
 
-    fn names(&self) -> Vec<String> {
-        let all = self.run("SHOW DATABASES;").out;
-        all.lines().filter(|d| !d.is_empty() && !["information_schema", "performance_schema", "mysql", "sys"].contains(d)).map(str::to_string).collect()
+    fn names(&self) -> Result<Vec<String>, Refused> {
+        let all = check(self.run("SHOW DATABASES;"), "the databases could not be listed")?;
+        Ok(all.lines().filter(|d| !d.is_empty() && !["information_schema", "performance_schema", "mysql", "sys"].contains(d)).map(str::to_string).collect())
     }
 
     /// Make a database. False: there is one with this name.
@@ -177,9 +178,18 @@ impl<'a> Mysql<'a> {
         self.run(&format!(
             "CREATE USER IF NOT EXISTS '{name}'@'localhost' IDENTIFIED BY '{password}';\n\
              ALTER USER '{name}'@'localhost' IDENTIFIED BY '{password}';\n\
-             GRANT ALL PRIVILEGES ON `{only}`.* TO '{name}'@'localhost';\n\
-             FLUSH PRIVILEGES;"
+             GRANT ALL PRIVILEGES ON `{only}`.* TO '{name}'@'localhost';"
         ))
+    }
+
+    /// Can root log in with this password?
+    fn root_opens(&self, password: &str) -> bool {
+        let login = if password.is_empty() { Login::Root } else { Login::Saved(password.into()) };
+        Mysql { computer: self.computer, login }.run("SELECT 1;").good
+    }
+    /// One statement and no FLUSH: it either happened or it did not.
+    fn set_root(&self, password: &str) -> Said {
+        self.run(&format!("ALTER USER 'root'@'localhost' IDENTIFIED BY '{}';", text(password)))
     }
 }
 
@@ -188,6 +198,9 @@ fn text(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
+fn saved_password(home: &Path) -> Option<String> {
+    crate::files::text(password_file(home)).filter(|p| !p.is_empty())
+}
 pub fn password_file(home: &Path) -> PathBuf {
     home.join("config/db-root.pw")
 }
@@ -205,9 +218,10 @@ impl Computer {
         if !there.good {
             return there;
         }
-        let verb = if there.out.trim() == "1" { "ALTER" } else { "CREATE" };
+        // A role that is there already keeps everything but its password.
+        let (verb, login) = if there.out.trim() == "1" { ("ALTER", "") } else { ("CREATE", "LOGIN ") };
         let password = password.replace('\'', "''");
-        self.postgres(&format!("{verb} ROLE \"{name}\" LOGIN PASSWORD '{password}';\nGRANT ALL PRIVILEGES ON DATABASE \"{name}\" TO \"{name}\";"))
+        self.postgres(&format!("BEGIN;\n{verb} ROLE \"{name}\" {login}PASSWORD '{password}';\nGRANT ALL PRIVILEGES ON DATABASE \"{name}\" TO \"{name}\";\nCOMMIT;"))
     }
 
     fn mongo(&self, words: &[&str], password: &str) -> Said {
@@ -243,6 +257,10 @@ fn engine(name: &str) -> Result<Engine, Refused> {
 fn valid(engine: Engine, name: &str) -> Result<(), Refused> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return Err(format!("invalid db name '{name}' (use letters, digits, underscore)").into());
+    }
+    if engine == Engine::Postgres && name.len() > 63 {
+        // It would cut the rest off, and so take another database for this one.
+        return Err("a PostgreSQL name can have at most 63 characters".into());
     }
     let (whose, own): (_, &[&str]) = match engine {
         Engine::Mysql => ("the database server's", &["mysql", "sys", "information_schema", "performance_schema"]),
@@ -281,7 +299,7 @@ impl Db<'_> {
     fn list(&self, json: bool) -> Done {
         let (mut mysql, mut users) = (Vec::new(), Vec::new());
         if let Ok(m) = Mysql::open(self.ctx, &self.computer) {
-            mysql = m.names();
+            mysql = m.names()?;
             users = m.run("SELECT user FROM mysql.user WHERE host='localhost';").out.lines().map(str::to_string).collect();
         }
         let postgres = self.computer.postgres("SELECT datname FROM pg_database WHERE datistemplate=false AND datname<>'postgres';").out;
@@ -329,9 +347,10 @@ impl Db<'_> {
                 let m = Mysql::open(self.ctx, &self.computer).map_err(|r| Refused { why: failed.clone(), said: r.said })?;
                 let new = m.create(name).map_err(|said| Refused { why: failed, said })?;
                 let mut a = a.ok(format!("created mysql db '{name}'"));
-                // Made by hand: a site that had one of this name does not own it, so it never goes with that site.
-                if new && self.forget(name).is_err() {
-                    a = a.warn(format!("BHServe still takes '{name}' for the database of an earlier site"));
+                // Made by hand: a site that had one of this name does not own it, so it must never go with that site.
+                if let Some(Err(why)) = new.then(|| self.forget(name)) {
+                    let gone = m.run(&format!("DROP DATABASE `{name}`;")).good; // new and empty
+                    return Err(format!("{why}. The database '{name}' was {}", if gone { "not made" } else { "made, but could go with a site later" }).into());
                 }
                 if password {
                     check(m.grant(name, &self.password), "user/grant failed")?;
@@ -423,12 +442,21 @@ impl Db<'_> {
         if Path::new(program).is_file() { Ok(()) } else { Err("postgresql not installed".into()) }
     }
 
-    /// A new database of this name is not one BHServe made for a site.
+    /// A new database of this name is not one BHServe made for a site. (Some servers take Shop and shop for the same.)
     fn forget(&self, database: &str) -> Result<(), String> {
         let folder = self.ctx.home.join("sites-meta");
-        let Ok(files) = std::fs::read_dir(&folder) else { return Ok(()) };
-        for f in files.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "db")) {
-            if crate::files::text(&f).is_some_and(|t| t.lines().next() == Some(database)) {
+        let unread = |e: std::io::Error| format!("could not read which databases belong to sites ({}): {e}", folder.display());
+        let files = match std::fs::read_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            files => files.map_err(unread)?,
+        };
+        for f in files {
+            let f = f.map_err(unread)?.path();
+            if f.extension().is_none_or(|e| e != "db") {
+                continue;
+            }
+            let text = crate::files::bytes(&f).map_err(unread)?;
+            if String::from_utf8_lossy(&text).lines().next().is_some_and(|l| l.eq_ignore_ascii_case(database)) {
                 std::fs::remove_file(&f).map_err(|e| format!("could not delete {}: {e}", f.display()))?;
             }
         }
@@ -488,14 +516,19 @@ impl Db<'_> {
     /// there, which no password opens. A real one is never taken away.
     fn root_ready(&self) -> Done {
         let m = Mysql::open(self.ctx, &self.computer)?;
-        let now = m.run("SELECT authentication_string FROM mysql.user WHERE user='root' AND host='localhost' LIMIT 1;").out;
+        // "=" in front, so that no answer and an empty one are not the same.
+        let now = check(m.run("SELECT CONCAT('=',COALESCE(authentication_string,'')) FROM mysql.user WHERE user='root' AND host='localhost' LIMIT 1;"), "root's login could not be looked at")?;
+        let saved = saved_password(&self.ctx.home).unwrap_or_default();
         let a = Answer::default();
         Ok(match now.trim() {
-            "" | "NULL" | "invalid" => {
-                let _ = m.run("ALTER USER 'root'@'localhost' IDENTIFIED BY ''; FLUSH PRIVILEGES;");
+            // With a saved password this is a newly installed server: root gets the one the sites and tools know.
+            "=" | "=invalid" => {
+                if now.trim() != "=" || !saved.is_empty() {
+                    check(m.set_root(&saved), "root's login could not be prepared")?;
+                }
                 a
             }
-            _ if !password_file(&self.ctx.home).is_file() => a.warn("root has a password BHServe doesn't know: new sites can't log in with it. Set it again under Databases"),
+            _ if saved.is_empty() || !m.root_opens(&saved) => a.warn("root has a password BHServe doesn't know: new sites can't log in with it. Set it again under Databases"),
             _ => a,
         })
     }
@@ -513,7 +546,11 @@ impl Db<'_> {
         let mut change = Change::default();
         let saved = if self.password.is_empty() { change.remove(&file) } else { change.write_private(&file, &self.password) };
         saved.map_err(|e| format!("the password was not changed: {} can't be written ({e})", file.display()))?;
-        check(m.run(&format!("ALTER USER 'root'@'localhost' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;", text(&self.password))), failed)?;
+        let said = m.set_root(&self.password);
+        // Without an answer it can still have happened: then the saved one has to stay too.
+        if !said.good && !m.root_opens(&self.password) {
+            check(said, failed)?;
+        }
         change.keep();
         let a = Answer::default().ok(if self.password.is_empty() { "root password cleared (blank)" } else { "root password set" });
         let mut change = Change::default();
@@ -568,6 +605,15 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
             Err(e) => return Some(refused(format!("another change of BHServe can't be waited for: {e}").into())),
         }
     };
+    // The names are checked here in any case: the old code does not do it.
+    if let ["create" | "passwd" | "drop", name, e] = words.as_slice() {
+        let checked = engine(e).and_then(|e| valid(e, name).and_then(|()| {
+            if words.first() == Some(&"drop") || db.password.is_empty() { Ok(()) } else { db.may_get_password(e, name) }
+        }));
+        if let Err(r) = checked {
+            return Some(refused(r));
+        }
+    }
     if db.computer.or_old && !matches!(words.as_slice(), [_, _, e] if engine(e).is_ok_and(|e| e != Engine::Mysql)) && Mysql::open(ctx, &db.computer).is_err() {
         return None;
     }
