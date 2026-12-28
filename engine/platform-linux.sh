@@ -1825,6 +1825,8 @@ render_site_vhost() {
   # same empty-root guard as the shared render_site_vhost (this override replaces it wholesale,
   # so it must apply the guard itself — see vhost_root_check in the shared engine).
   root="$(vhost_root_check "$name" "$root")" || return 1
+  local rc=64; if [ "$server" != ols ]; then rc=0; bh_put "$domain" put "$name" "$server" "$phpkey" "$root" || rc=$?; fi
+  [ "$rc" = 64 ] || return "$rc"
   case "$server" in
     apache)
       render_apache_vhost "$name" "$domain" "$root" "$phpkey" &&

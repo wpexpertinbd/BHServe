@@ -40,7 +40,7 @@ same() {
       grep -rlF "$T/start/" "$HOME" | while IFS= read -r f; do LC_ALL=C sed "s#$T/start/#$D/#g" "$f" > "$D/f" && cat "$D/f" > "$f"; done
       eval "$change"
       run "$w" "$@" > "$D/said.$w"; echo "$?" > "$D/code.$w"
-      rm -rf "${H:?}/tmp/before-change"   # the old engine's copy to go back to
+      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock"   # the old engine's copy to go back to, the new one's lock
       ( cd "$HOME" && find . | LC_ALL=C sort | while IFS= read -r f; do ls -ld "$f" | cut -c1-10; echo "$f"; if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then cat "$f"; fi; done ) > "$D/files.$w"
       mv "$HOME" "$D/home.$w"
     done
@@ -143,6 +143,12 @@ plan_after "a Laravel project" 'cmd_site add l --type laravel >/dev/null' l
 plan_after "a Laravel project moved elsewhere" 'cmd_site add l --type laravel >/dev/null; cmd_site root l "$HOME/o" >/dev/null' l
 plan_after "a folder that is gone" 'rm -r "$HOME/BHServe/www/db1"'
 same "something changed since the question" : cmd_site rm shop --purge --expect-path /other --expect-db ""
+same "a web tool" : render_site_vhost phpmyadmin phpmyadmin.test /srv/pma php@8.4
+same "a web tool under Apache, there already" : render_site_vhost ap ap.test /srv/pma php@8.4 apache
+same "a site file under another domain" : render_site_vhost ap other.test /srv/pma php@8.4 apache
+same "a web tool without a folder" : render_site_vhost pma pma.test "" php@8.4
+same "Mailpit" : render_nginx_proxy_site mailpit mailpit.test 8025
+same "Mailpit for the first time" 'rm "$S/mailpit.conf"' render_nginx_proxy_site mailpit mailpit.test 8025
 for s in shop ap off.one lara app front py mailpit; do
   same "$s without its certificate" 'rm "$H/certs/"*' vhost_rerender "$s" "$s.test"
   same "$s with a certificate" ': > "$H/certs/$s.test.pem"; : > "$H/certs/$s.test-key.pem"' vhost_rerender "$s" "$s.test"
@@ -160,7 +166,7 @@ refused() { # what it says, command...
   local says="$1"; shift; K=$((K+1)); local d="$T/refused$K"; mkdir "$d"
   cp -Rp "$T/start/home" "$d/home"
   if HOME="$d/home" BHSERVE_HOME="$d/home/.bhserve" run new cmd_site "$@" > "$d/said"; then echo "FAIL  site $*: not refused"
-  elif grep -qF -- "$says" "$d/said" && diff -r "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
+  elif grep -qF -- "$says" "$d/said" && rm -f "$d/home/.bhserve/run/files.lock" && diff -r "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
 }
 refused "'app' is not a PHP site" php app 8.4
 refused "'app' is not a PHP site" root app /tmp
@@ -170,5 +176,14 @@ refused "must end in .test" subdomain add shop x.example.com
 refused "invalid subdomain" subdomain add shop -x
 refused "invalid subdomain" subdomain add shop a_b
 refused "matches canonical" subdomain add shop shop.test
+# Twenty changes at once, half of them to the settings: none is lost and every file is whole.
+K=$((K+1)); D="$T/many"; mkdir "$D"; cp -Rp "$T/start/home" "$D/home"
+( export HOME="$D/home" BHSERVE_HOME="$D/home/.bhserve"; L=()
+  for i in 1 2 3 4 5 6 7 8 9; do run new cmd_site subdomain add shop "s$i" >/dev/null & L+=($!); run new cmd_config set http_port "808$i" >/dev/null & L+=($!); done
+  run new cmd_config set default_web apache >/dev/null & L+=($!); run new cmd_config set autostart true >/dev/null & L+=($!); wait "${L[@]}"
+  C="$BHSERVE_HOME/config/bhserve.json"; N="$BHSERVE_HOME/nginx/sites/shop.conf"; P="$(sed -n 's/.*"http_port": \([0-9]*\),/\1/p' "$C")"
+  if grep -q '"default_web": "apache"' "$C" && grep -q '"autostart": true' "$C" && [ "$(grep -o 's[1-9]\.shop\.test' "$N" | sort -u | grep -c .)" = 9 ] \
+    && [ "$(cat "$BHSERVE_HOME"/nginx/sites/* | grep -c "listen 127.0.0.1:$P;")" = "$(ls "$BHSERVE_HOME/nginx/sites" | grep -c .)" ] && ! ls "$BHSERVE_HOME"/*/*.new >/dev/null 2>&1; then echo "ok    twenty changes at once"
+  else echo "FAIL  twenty changes at once"; cat "$C"; grep -h listen "$BHSERVE_HOME"/nginx/sites/*; grep server_name "$N"; fi ) > "$T/result$K" 2>&1
 FAIL=0; for i in $(seq 1 $K); do cat "$T/result$i"; grep -q '^ok ' "$T/result$i" || FAIL=1; done
 [ "$FAIL" = 0 ] && echo "all $K the same"; exit $FAIL

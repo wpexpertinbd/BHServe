@@ -52,6 +52,14 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let computer = Computer { prefix: option("--prefix")?, nginx: option("--nginx")?, user: option("--user")?, group: option("--group")? };
     let words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
     let mut report = Report::default();
+    // One at a time: two of them would each write files made from what the other is just changing.
+    let _one = match lock(ctx) {
+        Ok(f) => f,
+        Err(e) => {
+            report.no(format!("another change of BHServe can't be waited for: {e}"));
+            return Some(Output { code: 1, stdout: report.into_text().into_bytes(), stderr: Vec::new() });
+        }
+    };
     let result = match words.as_slice() {
         ["config", "set", key, value] => config_set(ctx, &computer, key, value, &mut report),
         ["site", words @ ..] => site(ctx, &computer, words, &mut report)?,
@@ -67,6 +75,15 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         }
     };
     Some(Output { code, stdout: report.into_text().into_bytes(), stderr: Vec::new() })
+}
+
+/// Held until the file is closed, also when this program is ended.
+fn lock(ctx: &Ctx) -> std::io::Result<std::fs::File> {
+    let dir = ctx.home.join("run");
+    std::fs::create_dir_all(&dir)?;
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("files.lock"))?;
+    f.lock()?;
+    Ok(f)
 }
 
 fn site(ctx: &Ctx, computer: &Computer, words: &[&str], report: &mut Report) -> Option<Result<(), String>> {

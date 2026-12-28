@@ -50,6 +50,8 @@ impl Changing<'_> {
         }
         Some(match (*command, words) {
             ("add", [_, _, server, php, https, project, root]) => self.add(name, server, php, https, project, root),
+            ("put", [_, _, kind, php, root]) => self.put(name, kind, php, root),
+            ("proxy", [_, _, port]) => self.proxy(name, port),
             ("add-app", [_, kind, _, values @ ..]) => self.add_app(name, kind, values)?,
             ("plan", [_, _]) => self.plan(name),
             ("delete-folder", [_, _, confirmed]) => self.sites.delete_folder(name, &self.user_home, confirmed, self.report),
@@ -99,6 +101,23 @@ impl Changing<'_> {
         self.sites.store(site, &domain, self.change, self.report)?;
         // The project, when only a part of it is served (Laravel): removing the site means all of it.
         if project == root { self.change.remove(&record("root")).map_err(failed) } else { write(self.change, &record("root"), &format!("{project}\n")) }
+    }
+
+    /// The site file of a web tool (phpMyAdmin, Adminer), or of a site whose certificate is new.
+    fn put(&mut self, name: &str, kind: &str, php: &str, root: &str) -> Result<(), String> {
+        if !matches!(kind, "nginx" | "apache") || !is_php_key(php) {
+            return Err(format!("unknown web server or PHP version for {name}"));
+        }
+        valid_root(root)?;
+        let site = self.sites.fresh(name, kind, root, php, None)?;
+        self.sites.store(site, &format!("{name}.{}", self.tld), self.change, self.report)
+    }
+
+    fn proxy(&mut self, name: &str, port: &str) -> Result<(), String> {
+        let port = port.parse().ok().filter(|p| *p > 0).ok_or("a port must be a number from 1 to 65535")?;
+        let mut site = self.sites.fresh(name, "proxy", "", "-", None)?;
+        site.port = Some(port);
+        self.sites.store(site, &format!("{name}.{}", self.tld), self.change, self.report)
     }
 
     fn add_app(&mut self, name: &str, kind: &str, values: &[&str]) -> Option<Result<(), String>> {

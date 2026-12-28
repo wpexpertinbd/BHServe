@@ -103,6 +103,9 @@ The files move now; the servers follow in steps 3, 4 and 6.
 - `engine/tests/compare-files.sh` runs every such command with both engines from the same start and compares the whole
   folder, what was said and how it ended. Wanted differences are listed there, each with its own check.
 
+- One change at a time: the new engine holds `run/files.lock` while it writes. Two commands at once wait for each other.
+- Not moved yet: `init`, `nginx.conf` outside a settings change, healing old Apache files, OpenLiteSpeed's own files.
+
 Order: reading and writing site files, then `config`, then adding and changing, then the plan and deleting.
 
 ## Known traps to carry over

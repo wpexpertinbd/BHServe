@@ -60,7 +60,7 @@ pub struct Found {
     pub kind: String,
     pub site: Site,
     /// Where a proxy leads.
-    port: Option<u16>,
+    pub port: Option<u16>,
     /// The settings file of a Node or Python app, and its text.
     app: Option<(PathBuf, String)>,
 }

@@ -72,6 +72,8 @@ bh_files(){
 }
 # The same for a command that has nothing else to do: true = done. A refusal ends it.
 bh_did(){ local rc=0; bh_files "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
+# A site file under the site's own name (domain, then the words of bh_files site). 64 = the old code writes it.
+bh_put(){ local domain="$1"; shift; [ "$domain" = "$2.$(jget tld test)" ] || return 64; bh_files site "$@"; }
 bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
 # Only these words, and only checked names behind them.
 bh_next(){
@@ -683,6 +685,7 @@ site_meta_root_read(){
 render_site_vhost() {
   local name="$1" domain="$2" root="$3" phpkey="$4" server="${5:-nginx}"
   root="$(vhost_root_check "$name" "$root")" || return 1
+  local rc=0; bh_put "$domain" put "$name" "$server" "$phpkey" "$root" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   if [ "$server" = apache ]; then
     render_apache_vhost "$name" "$domain" "$root" "$phpkey" &&
     render_nginx_proxy_vhost "$name" "$domain" "$root" "$phpkey"
@@ -786,7 +789,8 @@ NGINX
 
 # Generic nginx vhost proxying a host to a local HTTP port (e.g. Mailpit :8025).
 render_nginx_proxy_site() {
-  local name="$1" domain="$2" port="$3" conf names; conf="$(vhost_file "$1")"
+  local name="$1" domain="$2" port="$3" conf names rc=0; conf="$(vhost_file "$1")"
+  bh_put "$domain" proxy "$name" "$port" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   names="$(vhost_server_names "$name" "$domain")"
   cat > "$conf" <<NGINX || return 1
 # BHServe site: $name  ($domain)  php=- server=proxy
