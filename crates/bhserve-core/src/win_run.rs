@@ -39,7 +39,11 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         return None;
     }
     let mut r = Run::new(ctx);
-    let done = r.lock().and_then(|()| r.command(&words));
+    let done = r.lock().and_then(|()| {
+        // The settings can have changed while we waited.
+        r.set = settings(&ctx.home);
+        r.command(&words)
+    });
     let good = done.is_ok();
     match &done {
         Ok(text) => r.report.ok(text),
@@ -262,6 +266,10 @@ impl Run {
         for (name, _, _) in crate::win_rules::sites(&self.home("apache/sites")) {
             let file = self.home("apache/sites").join(format!("{name}.conf"));
             let Some(site) = self.site(&name).filter(|s| s.v.kind == "apache" && !s.v.root.is_empty()) else { continue };
+            // Its PHP is not there now: the file has to be right when it is back.
+            if self.php_exe(&self.set.php_version(&site.v.php)).is_none() {
+                continue;
+            }
             let text = crlf(&self.apache_text(&site));
             if files::text(&file).is_some_and(|old| old != text) {
                 changed |= self.write(&file, &text).is_ok();

@@ -118,9 +118,10 @@ impl Processes {
         self.of_file(pid_file).is_some_and(|(_, p)| p.command.contains(text))
     }
 
-    /// Every process whose command line has all of these.
-    pub fn all_with(&self, texts: &[&str]) -> Vec<u32> {
-        self.0.iter().filter(|(_, p)| texts.iter().all(|t| p.command.contains(t))).map(|(pid, _)| *pid).collect()
+    /// Every process whose command line begins like this and has this file in it, whole (not `nginx.conf.old`).
+    pub fn all_with(&self, start: &str, file: &str) -> Vec<u32> {
+        let named = |c: &str| c.match_indices(&format!(" {file}")).any(|(i, f)| c.get(i + f.len()..).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')));
+        self.0.iter().filter(|(_, p)| p.command.starts_with(start) && named(&p.command)).map(|(pid, _)| *pid).collect()
     }
 
     /// The same for an app of the user, whose command line can be anything: its start time was written down.
@@ -205,6 +206,8 @@ mod tests {
         let n = p.0.get(&720).unwrap();
         assert_eq!((n.age, n.birth.as_str()), (309, "Mon Dec 8 21:00:00 2026"));
         assert!(n.command.starts_with("nginx: master"));
+        assert_eq!(p.all_with("nginx: master", "/h/.bhserve/nginx/nginx.conf"), [720]);
+        assert!(p.all_with("nginx: master", "/h/.bhserve/nginx/nginx").is_empty() && p.all_with("httpd", "/h/.bhserve/nginx/nginx.conf").is_empty());
         assert_eq!(seconds("2-01:00:05"), 2 * 86_400 + 3605);
     }
 

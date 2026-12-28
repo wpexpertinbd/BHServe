@@ -8,7 +8,7 @@ use crate::change::Change;
 use crate::site::{database_name, valid_host};
 use crate::win_plan::{Known, Plan, Record};
 use crate::win_processes::{ask, quiet};
-use crate::win_rules::{api_paths, is_php_key, node_site, php_key, php_port, python_site, right_types, sites, Settings, Vhost};
+use crate::win_rules::{api_paths, is_php_key, node_site, paths_in, php_key, php_port, python_site, right_types, sites, Settings, Vhost};
 use crate::win_run::{app_port, make_folder, windows_folder, Run};
 use crate::win_text::{crlf, App, Front};
 use crate::windows::{known_folders, read, settings};
@@ -105,6 +105,8 @@ impl Run {
             // By their domain: one that is no site's can have a certificate too.
             ["site", "secure", domain] => return self.secure(domain),
             ["site", "unsecure", domain] => return self.unsecure(domain),
+            // An app of before can end in "-".
+            ["site", _, name, ..] if name.ends_with('-') && self.is_app(name).is_some() => valid_name(name.trim_end_matches('-'))?,
             ["site", _, name, ..] => valid_name(name)?,
             _ => {}
         }
@@ -230,33 +232,42 @@ impl Run {
     fn put(&self, files: &[(PathBuf, Option<String>)]) -> Result<Change, String> {
         let mut c = Change::default();
         for (path, text) in files {
-            match text {
-                Some(text) => c.write(path, &crlf(text)).map_err(|e| format!("could not write {}: {e}", path.display()))?,
-                None => c.remove(path).map_err(|e| format!("could not delete {}: {e}", path.display()))?,
+            let done = match text {
+                Some(text) => c.write(path, &crlf(text)).map_err(|e| format!("could not write {}: {e}", path.display())),
+                None => c.remove(path).map_err(|e| format!("could not delete {}: {e}", path.display())),
+            };
+            if let Err(why) = done {
+                return Err(why + &not_put_back(&c.undo()));
             }
         }
         Ok(c)
     }
-    /// What nginx and Apache say about their files as they are now.
-    fn servers_accept(&self, apache: bool) -> Done {
-        self.nginx_files()?;
-        self.nginx_test().map_err(|e| format!("nginx refuses it:\n{e}"))?;
-        if apache { self.apache_test().map_err(|e| format!("apache refuses it:\n{e}")) } else { Ok(()) }
+    /// What nginx and Apache each say about their files as they are now.
+    fn servers_say(&self, apache: bool) -> [Done; 2] {
+        let nginx = self.nginx_files().and_then(|()| self.nginx_test()).map_err(|e| format!("nginx refuses it:\n{e}"));
+        [nginx, if apache { self.apache_test().map_err(|e| format!("apache refuses it:\n{e}")) } else { Ok(()) }]
     }
     /// Write files as one change that nginx and Apache accept, or none of it. `before`: the settings the sites had until
     /// now, when those change too. The result is undone when it is dropped without `keep`.
     fn checked(&mut self, files: &[(PathBuf, Option<String>)], before: Option<Settings>) -> Result<Change, String> {
         let apache = files.iter().any(|(p, t)| t.is_some() && p.parent() == Some(&self.home("apache/sites")));
-        let mut change = self.put(files)?;
-        let Err(why) = self.servers_accept(apache) else { return Ok(change) };
+        self.checked_by(|r| r.put(files), apache, before)
+    }
+    fn checked_by(&mut self, write: impl Fn(&Self) -> Result<Change, String>, apache: bool, before: Option<Settings>) -> Result<Change, String> {
+        let mut change = write(self)?;
+        let after = self.servers_say(apache);
+        let why = after.iter().filter_map(|a| a.as_ref().err()).cloned().collect::<Vec<_>>().join("\n");
+        if why.is_empty() {
+            return Ok(change);
+        }
         // Was it broken before? Then this change is not the reason, and it may be the one that repairs it.
         let left = change.undo();
         if !left.is_empty() {
-            return Err(format!("{why}\nthese files could not be put back as they were: {}", left.join(", ")));
+            return Err(why + &not_put_back(&left));
         }
         let new = before.map(|b| std::mem::replace(&mut self.set, b));
-        let was_fine = self.servers_accept(apache).is_ok();
-        if was_fine {
+        // Each for itself: a broken nginx file is no reason to take a wrong one for Apache.
+        if self.servers_say(apache).iter().zip(&after).any(|(was, now)| was.is_ok() && now.is_err()) {
             return Err(format!("nothing was changed, {why}"));
         }
         if let Some(new) = new {
@@ -266,7 +277,7 @@ impl Run {
             self.report.warn(line);
         }
         self.nginx_files()?;
-        self.put(files)
+        write(self)
     }
     fn write_site(&mut self, site: &Site) -> Result<Change, String> {
         let files = self.render(site, self.has_certificate(&site.v.domain))?;
@@ -432,11 +443,13 @@ impl Run {
         self.require_free(&site.v.domain, name)?;
         site.v.kind = kind.into();
 
-        if kind == "node" { self.node_stop(name)? } else { self.python_stop(name)? };
         let mut change = Change::default();
         let text = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())?;
         change.write(&file, &text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
-        self.write_site(&site)?.keep();
+        let vhost = self.write_site(&site)?;
+        // Only now: when nginx refuses the new one, the old one goes on.
+        if kind == "node" { self.node_stop(name)? } else { self.python_stop(name)? };
+        vhost.keep();
         change.keep();
         self.report.ok(format!("{kind}-app vhost: {}", self.site_file(name, site.on).display()));
         self.load_or_start()?;
@@ -520,8 +533,11 @@ impl Run {
             return Ok(());
         }
         let (from, to) = (self.site_file(name, !on), self.site_file(name, on));
-        let text = files::text(&from).ok_or_else(|| format!("{} can't be read", from.display()))?;
-        self.checked(&[(to, Some(text)), (from, None)], None)?.keep();
+        let rename = |_: &Self| {
+            let mut c = Change::default();
+            c.rename(&from, &to).map(|()| c).map_err(|e| format!("{} can't be renamed: {e}", from.display()))
+        };
+        self.checked_by(rename, false, None)?.keep();
         self.load(false)?;
         self.report.ok(format!("{} {name}", if on { "enabled" } else { "disabled" }));
         Ok(())
@@ -604,6 +620,7 @@ impl Run {
     /// A new certificate, also in place of one that is there.
     fn secure(&mut self, domain: &str) -> Done {
         let site = self.site_of(domain)?;
+        let by_hand = site.as_ref().is_some_and(|s| s.v.kind.is_empty());
         // It belongs to the site and covers all its names.
         let domain = site.as_ref().map_or(domain, |s| &s.v.domain).to_string();
         self.make_certificate(&domain, site.as_ref().map(|s| s.v.aliases.as_slice()).unwrap_or_default())?;
@@ -613,6 +630,10 @@ impl Run {
             self.write_site(&site)?.keep();
             self.load(true)?;
         }
+        if by_hand {
+            self.report.warn(format!("the nginx file of {domain} was not written by BHServe — add the certificate to it by hand"));
+            return Ok(());
+        }
         self.report.ok(format!("secured: https://{domain}"));
         Ok(())
     }
@@ -621,6 +642,10 @@ impl Run {
         let domain = site.as_ref().map_or(domain, |s| &s.v.domain).to_string();
         if !valid_host(&domain) {
             return Err(format!("invalid domain '{domain}'"));
+        }
+        // Its file would name a certificate that is gone, and nginx would refuse all sites.
+        if site.as_ref().is_some_and(|s| s.v.kind.is_empty() && s.v.secure) {
+            return Err(format!("the nginx file of {domain} was not written by BHServe — take the certificate out of it by hand first"));
         }
         let had = self.certificate(&domain).iter().any(|f| f.is_file());
         // First the site without it: nginx refuses files that name a certificate which is gone.
@@ -654,9 +679,13 @@ impl Run {
         for (other, file, _) in sites(&self.home("nginx/sites")).into_iter().filter(|(n, ..)| n != name) {
             let text = read(&file).ok_or_else(|| format!("{} can't be read", file.display()))?;
             folders.extend(folders_in(&text));
+            folders.extend(paths_in(&text));
             folders.extend(self.site(&other).map(|s| s.v.root));
             folders.extend(self.record(&other).map(|r| r.project));
             names.push(other);
+        }
+        for (_, file, _) in sites(&self.home("apache/sites")).into_iter().filter(|(n, ..)| n != name) {
+            folders.extend(paths_in(&read(&file).ok_or_else(|| format!("{} can't be read", file.display()))?));
         }
         for dir in ["node-sites", "py-sites"] {
             for (file, other) in self.apps_in(dir)?.into_iter().filter(|(_, n)| n != name) {
@@ -703,6 +732,10 @@ impl Run {
             } else if database {
                 self.drop_site_database(name, &plan.database)?;
                 self.report.ok(format!("dropped database '{}'", plan.database));
+                // At once: when a file can't be deleted the site stays, and a new database of this name is not its own.
+                if let Err(why) = self.forget(&plan.database) {
+                    self.report.warn(why);
+                }
             }
             if folder && plan.path.is_empty() {
                 self.report.info(format!("files: {}", plan.path_why));
@@ -763,10 +796,14 @@ impl Run {
         let mut all = match files::bytes(&file) {
             Err(e) if e.kind() == NotFound => Map::new(),
             Err(e) => return Err(format!("{} can't be read: {e}", file.display())),
-            // A damaged file means the defaults, as everywhere; what is in it can't be kept.
+            // A damaged file means the defaults, as everywhere. What was in it stays beside it.
             Ok(_) => match read(&file).and_then(|t| serde_json::from_str(&t).ok()).filter(right_types) {
                 Some(Value::Object(o)) => o,
-                _ => Map::new(),
+                _ => {
+                    let copy = file.with_extension("json.damaged");
+                    std::fs::copy(&file, &copy).map_err(|e| format!("{} is damaged, and a copy of it could not be made: {e}", file.display()))?;
+                    Map::new()
+                }
             },
         };
         all.insert(key.into(), value);
@@ -791,17 +828,18 @@ impl Run {
         let user = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
         let old = std::mem::replace(&mut self.set, Settings::read(&text, &user, &|n| std::env::var(n).ok()));
 
-        let mut sites = if matches!(key, "http_port" | "https_port" | "tld") { self.readdress(old)? } else { Change::default() };
+        let (mut sites, add, remove) = if matches!(key, "http_port" | "https_port" | "tld") { self.readdress(old)? } else { Default::default() };
         let mut change = Change::default();
         if let Err(e) = change.write(&file, &text) {
             // With the old settings: nginx's main file was made from the new ones.
-            sites.undo();
+            let left = sites.undo();
             self.set = settings(&self.m.home);
             let _ = self.nginx_files();
-            return Err(format!("could not write {}: {e}", file.display()));
+            return Err(format!("could not write {}: {e}{}", file.display(), not_put_back(&left)));
         }
         change.keep();
         sites.keep();
+        self.hosts(&add, &remove);
         if key == "tld" {
             self.load_apache()?;
         }
@@ -815,8 +853,9 @@ impl Run {
         Ok(())
     }
 
-    /// New ports or a new domain ending for every site, the switched-off ones too. All of them, or none.
-    fn readdress(&mut self, old: Settings) -> Result<Change, String> {
+    /// New ports or a new domain ending for every site, the switched-off ones too. All of them, or none. With the names
+    /// that are new, and those that are gone.
+    fn readdress(&mut self, old: Settings) -> Result<(Change, Vec<String>, Vec<String>), String> {
         let mut before = Vec::new();
         for site in self.all_sites()? {
             let site = self.with_root(site);
@@ -850,9 +889,12 @@ impl Run {
         let change = self.checked(&files, Some(old))?;
         let without = |all: &[String], other: &[String]| all.iter().filter(|n| !other.contains(n)).cloned().collect::<Vec<_>>();
         let (add, remove) = (without(&new_names, &old_names), without(&old_names, &new_names));
-        self.hosts(&add, &remove);
-        Ok(change)
+        Ok((change, add, remove))
     }
+}
+
+fn not_put_back(files: &[String]) -> String {
+    if files.is_empty() { String::new() } else { format!("\nthese files could not be put back as they were: {}", files.join(", ")) }
 }
 
 /// Every folder a site file names, also one the user wrote by hand.

@@ -75,7 +75,6 @@ impl Change {
     }
 
     /// Give a file another name; one that has this name already is replaced.
-    #[cfg(any(unix, test))]
     pub fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
         let (a, b) = (look(from)?, look(to)?);
         rename(from, to)?;

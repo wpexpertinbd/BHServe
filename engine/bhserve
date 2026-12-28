@@ -1001,7 +1001,7 @@ JSON
   render_nginx_node_vhost "$name" "$domain" "$feport" "$beport" "$apipaths"
   fi
   # Adding an existing site is an edit: what runs still has the old command, folder and port.
-  node_stop_proc "$name" fe; node_stop_proc "$name" be
+  bh_run node stop "$name" >/dev/null || { node_stop_proc "$name" fe; node_stop_proc "$name" be; }
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   hdr "Node site '$name' added"
   info "url    : https://$domain"
@@ -1191,7 +1191,7 @@ pysite_add(){
 JSON
   render_nginx_node_vhost "$name" "$domain" "$port" "" "" python
   fi
-  py_stop_proc "$name"   # an edit: what runs still has the old command, folder and port
+  bh_run python stop "$name" >/dev/null || py_stop_proc "$name"   # an edit: what runs still has the old command, folder and port
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   hdr "Python site '$name' added"
   info "url    : https://$domain"

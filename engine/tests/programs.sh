@@ -42,7 +42,7 @@ yes "one that does not listen is ended too" 'b nodesite_start deaf; sleep 0.3; P
 sleep 304 & OTHER=$!
 yes "another program with the old number is left alone" 'b nodesite_start shop; b nodesite_stop shop; echo $OTHER > "$H/run/node-shop-fe.pid"; echo "Mon Dec  8 21:00:00 2025" > "$H/run/node-shop-fe.pid.at"; b nodesite_stop shop; ps -p $OTHER'
 app gone "$W/none" "sleep 305" "" ""
-yes "a missing folder is told" '! b nodesite_start gone > "$T/said"; grep "dir not found" "$T/said"'
+yes "a missing folder is told" '! b nodesite_start gone > "$T/said" && grep "dir not found" "$T/said"'
 yes "a name that leads out of the folder" '! b nodesite_start ../x && ! b nodesite_start ""'
 mkdir -p "$W/py/.venv/bin"; printf '#!/bin/sh\necho "own python $PORT"; exec sleep 306\n' > "$W/py/.venv/bin/python"; chmod +x "$W/py/.venv/bin/python"
 printf '{\n"name": "api",\n"domain": "api.test",\n"dir": "%s",\n"cmd": "python app.py",\n"port": "5901",\n"venv": "yes",\n"pyver": "3.13"\n}\n' "$W/py" > "$H/py-sites/api.json"
@@ -54,11 +54,12 @@ KEY="$(b eval 'for k in php@8.5 php@8.4 php@8.3; do svc_installed "$k" && { echo
 if [ -z "$KEY" ]; then echo "SKIP  no PHP on this computer"; else
 yes "PHP starts" 'b fpm_start $KEY | grep started && [ -S "$H/run/php-$L.sock" ] && b fpm_running $KEY'
 yes "started twice it runs once" 'b fpm_start $KEY | grep "already running (pid $(cat "$H/run/php-$L.pid"))"'
-yes "new settings start it again" 'P="$(cat "$H/run/php-$L.pid")"; b render_fpm_pool $KEY | grep reloaded; [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && b fpm_running $KEY'
+yes "new settings start it again" 'P="$(cat "$H/run/php-$L.pid")"; b render_fpm_pool $KEY | grep reloaded && [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && b fpm_running $KEY'
+yes "one that runs with an old file starts again with a new one" 'P="$(cat "$H/run/php-$L.pid")"; grep -v session.save_path "$H/php/php-$L.conf" > "$T/c" && cat "$T/c" > "$H/php/php-$L.conf"; b fpm_start $KEY && grep session.save_path "$H/php/php-$L.conf" && [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && b fpm_running $KEY'
 yes "PHP stops, and its socket is free" 'P="$(cat "$H/run/php-$L.pid")"; b fpm_stop $KEY | grep stopped; ! ps -p "$P"'
 yes "stopped twice is no error" 'b fpm_stop $KEY | grep "not running"'
 yes "a value in php.ini wins at the next start" 'mkdir -p "$H/php/ini/$L"; sleep 1.1; echo "memory_limit = 333M" > "$H/php/ini/$L/php.ini"; b fpm_start $KEY; b fpm_stop $KEY; ! grep "memory_limit" "$H/php/php-$L.conf" && grep "upload_max_filesize\] = 2048M" "$H/php/php-$L.conf"'
-yes "settings PHP refuses are told, with its words" 'cp "$H/php/php-$L.conf" "$T/conf"; echo "nonsense = 1" >> "$H/php/php-$L.conf"; ! b fpm_start $KEY > "$T/said"; cp "$T/conf" "$H/php/php-$L.conf"; grep "failed to start" "$T/said" && grep -i "nonsense" "$T/said"'
+yes "settings PHP refuses are told, with its words" 'cp "$H/php/php-$L.conf" "$T/conf"; echo "nonsense = 1" >> "$H/php/php-$L.conf"; ! b fpm_start $KEY > "$T/said"; R=$?; cp "$T/conf" "$H/php/php-$L.conf"; [ $R = 0 ] && grep "failed to start" "$T/said" && grep -i "nonsense" "$T/said"'
 yes "another program with the old number is left alone" 'echo $OTHER > "$H/run/php-$L.pid"; b fpm_stop $KEY; ps -p $OTHER'
 yes "(control) and PHP starts after that" 'b fpm_start $KEY | grep started; b fpm_stop $KEY | grep stopped'
 if [ "$NEW" != no ]; then

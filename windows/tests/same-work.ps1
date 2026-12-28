@@ -7,7 +7,12 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 if (-not $Side) {
-    if (Test-Path $Work) { Remove-Item $Work -Recurse -Force }
+    # Only a folder an earlier run made is emptied.
+    if (Test-Path $Work) {
+        if (-not (Test-Path "$Work\bhserve-same-work.txt")) { throw "$Work is there already and was not made by this test - choose another -Work" }
+        Remove-Item $Work -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force $Work | Out-Null; "made by same-work.ps1" | Set-Content "$Work\bhserve-same-work.txt"
     $me = $MyInvocation.MyCommand.Path; $args1 = @($Cli, $Engine, $Bin, $Php, $Work)
     $jobs = foreach ($s in "old", "new") { Start-Job { param($me, $a, $s) & $me -Cli $a[0] -Engine $a[1] -Bin $a[2] -Php $a[3] -Work $a[4] -Side $s } -ArgumentList $me, $args1, $s }
     $jobs | Wait-Job -Timeout 900 | Out-Null
@@ -19,6 +24,7 @@ if (-not $Side) {
         foreach ($f in @($a.Files.Keys) + @($n.Files.Keys) | Sort-Object -Unique) { if ("$($a.Files[$f])" -cne "$($n.Files[$f])") { $wrong += "file $f`n--- old`n$($a.Files[$f])`n--- new`n$($n.Files[$f])" } }
         # The old code does not wait for PHP (502) or for nginx's new settings (000) after a change.
         if ($a.Step -cmatch "^(GET|TLS)" -and $a.Said -cne $n.Said -and -not ($a.Said -cmatch "^(502|000)" -and $n.Said -like "200 our*")) { $wrong += "page" }
+        if ($a.Step -clike "site plan*" -and $a.Said -cne $n.Said) { $wrong += "what would be deleted" }
         if ($wrong) { $bad++; Write-Host "DIFFERENT  $($a.Step)"; $wrong | ForEach-Object { Write-Host "    $_" } } else { Write-Host ("same       {0}  (exit {1}, {2} / {3} ms)" -f $a.Step, $a.Code, $a.Ms, $n.Ms) }
         if ($a.Said -cne $n.Said) { Write-Host "    old: $($a.Said -replace "`n", "`n         ")"; Write-Host "    new: $($n.Said -replace "`n", "`n         ")" }
     }

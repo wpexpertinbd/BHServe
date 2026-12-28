@@ -42,14 +42,14 @@ b cmd_site add shop --php "${KEY#php@}" --server nginx >/dev/null; mkdir -p "$W/
 
 # ── nginx ──
 b cmd_stop nginx >/dev/null
-yes "nginx starts, with PHP behind it" 'b cmd_start nginx | grep "nginx started"; b fpm_start $KEY; [ "$(get shop index.php)" = "php says 42" ]'
+yes "nginx starts, with PHP behind it" 'b cmd_start nginx | grep "nginx started" && b fpm_start $KEY && [ "$(get shop index.php)" = "php says 42" ]'
 yes "started twice it runs once" 'b cmd_start nginx | grep "already running (pid $(cat "$H/run/nginx.pid"))" && [ "$(masters | wc -l | tr -d " ")" = 1 ]'
 yes "new settings without a stop" 'P="$(cat "$H/run/nginx.pid")"; sed "s/server_name shop.test/server_name shop.test new.test/" "$H/nginx/sites/shop.conf" > "$T/c" && cat "$T/c" > "$H/nginx/sites/shop.conf"; b nginx_reload | grep "nginx reloaded" && sleep 0.5 && [ "$(get new index.php)" = "php says 42" ] && [ "$(cat "$H/run/nginx.pid")" = "$P" ]'
-yes "broken settings are told and the sites stay up" 'cp "$H/nginx/sites/shop.conf" "$T/good"; echo "nonsense;" >> "$H/nginx/sites/shop.conf"; ! b nginx_reload > "$T/said"; cp "$T/good" "$H/nginx/sites/shop.conf"; grep nonsense "$T/said" && grep "kept the running config" "$T/said" && [ "$(get shop index.php)" = "php says 42" ]'
+yes "broken settings are told and the sites stay up" 'cp "$H/nginx/sites/shop.conf" "$T/good"; echo "nonsense;" >> "$H/nginx/sites/shop.conf"; ! b nginx_reload > "$T/said"; R=$?; cp "$T/good" "$H/nginx/sites/shop.conf"; [ $R = 0 ] && grep nonsense "$T/said" && grep "kept the running config" "$T/said" && [ "$(get shop index.php)" = "php says 42" ]'
 yes "nginx stops, and its port is free" 'b cmd_stop nginx | grep "nginx stopped" && ! masters && free $PORT && [ ! -e "$H/run/nginx.pid" ]'
 yes "stopped twice is no error" 'b cmd_stop nginx | grep "nginx not running"'
-yes "broken settings do not start" 'echo "nonsense;" >> "$H/nginx/sites/shop.conf"; ! b cmd_start nginx > "$T/said"; cp "$T/good" "$H/nginx/sites/shop.conf"; grep nonsense "$T/said" && ! masters'
-yes "a taken port is told" 'python3 -c "import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", $PORT)); s.listen(); time.sleep(9)" & P=$!; sleep 0.7; ! b cmd_start nginx > "$T/said"; kill $P; grep "failed to start" "$T/said" && grep -i "in use" "$T/said"'
+yes "broken settings do not start" 'echo "nonsense;" >> "$H/nginx/sites/shop.conf"; ! b cmd_start nginx > "$T/said"; R=$?; cp "$T/good" "$H/nginx/sites/shop.conf"; [ $R = 0 ] && grep nonsense "$T/said" && ! masters'
+yes "a taken port is told" 'python3 -c "import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", $PORT)); s.listen(); time.sleep(9)" & P=$!; sleep 0.7; ! b cmd_start nginx > "$T/said"; R=$?; kill $P; [ $R = 0 ] && grep "failed to start" "$T/said" && grep -i "in use" "$T/said"'
 yes "one whose pid file is lost is stopped" 'b cmd_start nginx | grep started; rm "$H/run/nginx.pid"; b cmd_stop nginx | grep "nginx stopped" && ! masters'
 
 # ── Apache ──
@@ -65,7 +65,7 @@ else
   yes "Apache stops, and its port is free" 'b cmd_stop apache | grep "apache stopped" && free 8080'
   yes "stopped twice is no error" 'b cmd_stop apache | grep "not running"'
   if [ "$NEW" != no ]; then
-    yes "settings Apache refuses are told, with its words" 'mkdir -p "$H/apache/sites"; echo "Nonsense on" > "$H/apache/sites/x.conf"; ! b cmd_start apache > "$T/said"; rm "$H/apache/sites/x.conf"; grep "Nonsense" "$T/said"'
+    yes "settings Apache refuses are told, with its words" 'mkdir -p "$H/apache/sites"; echo "Nonsense on" > "$H/apache/sites/x.conf"; ! b cmd_start apache > "$T/said"; R=$?; rm "$H/apache/sites/x.conf"; [ $R = 0 ] && grep "Nonsense" "$T/said"'
   fi
   b cmd_stop nginx >/dev/null
 fi
@@ -83,7 +83,7 @@ yes "started twice it runs once" 'b tunnel_start shop | grep "already running"'
 yes "it is in the list" 'b tunnel_list | grep "shop.*two-words"'
 yes "a stopped tunnel is closed" 'P="$(cat "$H/run/tunnel-shop.pid")"; b tunnel_stop shop | grep stopped; sleep 0.2; ! ps -p "$P" && [ ! -e "$H/run/tunnel-shop.url" ] && [ ! -e "$H/run/tunnel-shop.pid" ]'
 fake 'echo "ERR no network" >&2; sleep 0.3; exit 1'
-yes "one that ends at once is told" '! b tunnel_start shop > "$T/said"; grep "exited early" "$T/said"'
+yes "one that ends at once is told" '! b tunnel_start shop > "$T/said" && grep "exited early" "$T/said"'
 yes "a site that is not there" '! b tunnel_start nosite'
 if [ "$NEW" != no ]; then
   fake 'echo "ERR Post \"https://api.trycloudflare.com/tunnel\": timeout" >&2; sleep 0.5; echo "https://a-b.trycloudflare.com" >&2; while :; do sleep 1; done'

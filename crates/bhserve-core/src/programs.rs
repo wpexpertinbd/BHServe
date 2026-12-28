@@ -275,8 +275,10 @@ impl Run<'_> {
     // ── PHP ─────────────────────────────────────────────────────────────────
 
     fn php_pid(&self, key: &str) -> Option<u32> {
-        let file = self.pid_file(&format!("php-{}", php_label(key)));
-        Processes::now().server(&file, &format!("{}/", self.home_text)).then(|| pid_in(&file)).flatten()
+        // By its own settings file: after a restart of the computer another PHP version can have the number.
+        let (label, home) = (php_label(key), self.home_text);
+        let file = self.pid_file(&format!("php-{label}"));
+        Processes::now().server(&file, &format!("{home}/php/php-{label}.conf")).then(|| pid_in(&file)).flatten()
     }
 
     fn php_start(&mut self, key: &str) -> Done {
@@ -286,10 +288,6 @@ impl Run<'_> {
             self.report.warn(format!("{key} php-fpm missing"));
             return Err(Failed);
         }
-        if let Some(pid) = self.php_pid(key) {
-            self.report.ok(format!("php-fpm {key} already running (pid {pid})"));
-            return Ok(());
-        }
         let own_ini = self.home.join(format!("php/ini/{label}/php.ini"));
         // Written again when it lacks something newer versions of BHServe put there, when Mailpit came or went, and when
         // php.ini was edited since: which of our defaults still apply?
@@ -297,6 +295,14 @@ impl Run<'_> {
             let mail = t.lines().find_map(|l| l.strip_prefix("php_admin_value[sendmail_path] = ")?.split(' ').next()).unwrap_or_default();
             ["mysqli.default_socket", "session.save_path", DEFAULTS_NOTE].iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
         });
+        if let Some(pid) = self.php_pid(key) {
+            if fresh || !may_signal(pid) {
+                self.report.ok(format!("php-fpm {key} already running (pid {pid})"));
+                return Ok(());
+            }
+            // One that runs with such an old file starts again with the new one.
+            self.php_stop(key)?;
+        }
         let ini = self.php_ini(&own_ini);
         let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let edited = ini.as_deref().is_some_and(|ini| changed(ini) > changed(&conf));
@@ -372,7 +378,8 @@ impl Run<'_> {
             return self.refuse(why);
         }
         self.report.ok(format!("php-fpm pool: {}  (socket {}/run/php-{label}.sock)", conf.display(), self.home_text));
-        if self.php_pid(key).is_some() {
+        // Linux in the administrator mode: PHP runs as root there, and root's half starts it again right after this.
+        if self.php_pid(key).is_some_and(may_signal) {
             let quiet = std::mem::take(&mut self.report);
             let again = self.php_stop(key).and_then(|()| self.php_start(key));
             let said = std::mem::replace(&mut self.report, quiet);
@@ -505,6 +512,11 @@ pub(crate) fn signal(pid: u32, which: i32) {
         // SAFETY: plain numbers.
         unsafe { libc::kill(pid, which) };
     }
+}
+/// Is it a program of this user?
+fn may_signal(pid: u32) -> bool {
+    // SAFETY: plain numbers; signal 0 only asks.
+    i32::try_from(pid).is_ok_and(|p| p > 1 && unsafe { libc::kill(p, 0) } == 0)
 }
 fn exists(pid: u32) -> bool {
     // A program that has ended but was not collected yet has a number still; `Z` is its state.

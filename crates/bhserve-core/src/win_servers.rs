@@ -114,6 +114,14 @@ impl Run {
             None if port_open(MYSQL) => {
                 return Err(format!("another program already uses port {MYSQL} (a MySQL of its own?) — stop it first"));
             }
+            // Still reading its files, or closing them: a second one on the same files must not start.
+            None if ["mariadb", "mysql"].iter().any(|e| !self.m.running(e, &SERVERS).is_empty()) => {
+                if wait_for(seconds(15), || self.mysql_engine() == Some(engine)) {
+                    self.choose(engine);
+                    return Ok(format!("{engine} already running"));
+                }
+                return Err("the database server is still starting or stopping — wait a moment, or stop it first".into());
+            }
             None => {}
         }
         let exe = self.mysql_server(engine).ok_or_else(|| format!("{engine} not installed"))?;
@@ -232,12 +240,14 @@ impl Run {
         Err(format!("PostgreSQL failed to start:\n{}", said.text()))
     }
     pub fn postgres_stop(&mut self) -> Done {
-        if let Some(ctl) = self.m.find("postgresql", "pg_ctl.exe").filter(|_| self.postgres_running()) {
+        // The program, not its port: that is closed while it starts and stops.
+        let left = || !self.m.running("postgresql", &["postgres.exe"]).is_empty();
+        if let Some(ctl) = self.m.find("postgresql", "pg_ctl.exe").filter(|_| left()) {
             let mut c = quiet(&ctl);
             c.arg("stop").arg("-D").arg(self.home("pgdata")).args(["-m", "fast", "-w", "-t", "20"]);
             ask(c, "", seconds(60));
         }
-        if self.postgres_running() { Err("PostgreSQL could not be stopped".into()) } else { Ok("PostgreSQL stopped".into()) }
+        if !wait_for(seconds(3), || !left()) { Err("PostgreSQL could not be stopped".into()) } else { Ok("PostgreSQL stopped".into()) }
     }
 
     // ── MongoDB ─────────────────────────────────────────────────────────────
@@ -252,6 +262,11 @@ impl Run {
         let exe = self.m.find("mongodb", "mongod.exe").ok_or("MongoDB is not installed")?;
         if port_open(MONGO) {
             return Err(format!("another program already uses port {MONGO} (a MongoDB of its own?) — stop it first"));
+        }
+        let runs = || !self.m.running("mongodb", &["mongod.exe"]).is_empty();
+        if runs() {
+            // A second one on the same files must not start.
+            return if wait_for(seconds(15), || self.mongo_running()) { Ok("MongoDB already running".into()) } else { Err("MongoDB is still starting or stopping — wait a moment, or stop it first".into()) };
         }
         let (data, log) = (self.home("mongodata"), self.home("logs/mongodb.log"));
         make_folder(Some(&data))?;
@@ -274,7 +289,7 @@ impl Run {
     }
     pub fn mongo_stop(&mut self) -> Done {
         if self.mongo_running() && self.mongo_admin(&["stop"], "").good {
-            wait_for(seconds(10), || !self.mongo_running()); // it closes its files
+            wait_for(seconds(10), || self.m.running("mongodb", &["mongod.exe"]).is_empty()); // it closes its files
         }
         // Whatever is left; its journal survives that.
         if !self.m.end_all("mongodb", &["mongod.exe"]) {

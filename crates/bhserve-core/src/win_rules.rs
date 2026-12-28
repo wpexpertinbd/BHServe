@@ -156,9 +156,33 @@ fn value(text: &str, key: &str) -> String {
 fn root(text: &str) -> String {
     let line = text.lines().find_map(|l| {
         let v = l.trim_start().strip_prefix("root")?.strip_prefix(char::is_whitespace)?;
-        Some(v.split_once(';')?.0).filter(|v| !v.is_empty())
+        // Between quotes a ; belongs to the name: cut there it would be another folder.
+        match v.trim_start().strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').map(|(v, _)| v),
+            None => v.split_once(';').map(|(v, _)| v.trim()),
+        }
+        .filter(|v| !v.is_empty())
     });
-    line.unwrap_or_default().trim().trim_matches('"').to_string()
+    line.unwrap_or_default().to_string()
+}
+
+/// Every full path (`C:/www/x`) a server's file names, wherever it stands: also `location /a { alias C:/www/x; }`.
+pub fn paths_in(text: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for (i, _) in text.match_indices(':') {
+        let (Some(before), Some(after)) = (text.get(..i), text.get(i + 1..)) else { continue };
+        let mut back = before.chars().rev();
+        // One letter alone, or it is `http:/`.
+        let Some(drive) = back.next().filter(char::is_ascii_alphabetic) else { continue };
+        let edge = back.next();
+        if !after.starts_with(['/', '\\']) || edge.is_some_and(char::is_alphanumeric) {
+            continue;
+        }
+        let end: &[char] = match edge { Some('"') => &['"'], Some('\'') => &['\''], _ => &[';', '\n', '\r', '"', '{', '}', '>'] };
+        let path = after.split(end).next().unwrap_or_default().trim_end();
+        all.push(format!("{drive}:{path}"));
+    }
+    all
 }
 fn document_root(apache: &str) -> String {
     let line = apache.lines().map(str::trim_start).find_map(|l| {
@@ -264,7 +288,7 @@ fn newest_version(path: &str) -> [u32; 3] {
 
 /// The port a PHP version answers on: 8.4 → 9184.
 pub fn php_port(version: &str) -> u16 {
-    let number = |(a, b): (&str, &str)| Some(9100 + a.parse::<u16>().ok()?.checked_mul(10)?.checked_add(b.parse().ok()?)?);
+    let number = |(a, b): (&str, &str)| a.parse::<u16>().ok()?.checked_mul(10)?.checked_add(b.parse().ok()?)?.checked_add(9100);
     version.split_once('.').and_then(number).unwrap_or(9100)
 }
 /// It becomes part of file names.
@@ -322,6 +346,15 @@ mod tests {
     }
 
     #[test]
+    fn folders_of_a_site_file() {
+        assert_eq!(root("  root \"C:/www/shop;old\";\n"), "C:/www/shop;old");
+        assert_eq!(root("root C:/www/a b ; # x\n"), "C:/www/a b");
+        assert_eq!(root("root \"C:/www/x\n"), "");
+        let text = "location /docs/ { alias \"C:/www/shop/docs/\"; }\nroot D:\\x y;\nproxy_pass http://127.0.0.1:80/;\n<Directory \"E:/a;b\">\nAlias /q F:/q\n'G:/r'";
+        assert_eq!(paths_in(text), ["C:/www/shop/docs/", "D:\\x y", "E:/a;b", "F:/q", "G:/r"]);
+    }
+
+    #[test]
     fn settings_or_all_defaults() {
         let s = settings("\u{feff}{\"tld\":\"dev\",\"http_port\":8080,\"default_php\":\"8.4\",\"sites_root\":\"%USERPROFILE%\\\\www 100% %NO%\",\"start_services_on_launch\":true,\"other\":1}");
         assert_eq!((s.tld.as_str(), s.http_port, s.https_port, s.default_php.as_str()), ("dev", 8080, 443, "php@8.4"));
@@ -370,6 +403,7 @@ mod tests {
     #[test]
     fn ports_and_versions() {
         assert_eq!((php_port("8.4"), php_port("7.4"), php_port("default"), php_port("99999.1")), (9184, 9174, 9100, 9100));
+        assert_eq!(php_port("8.60000"), 9100);
         assert!(is_php_key("php") && is_php_key("php@8.4"));
         for bad in ["", "php@", "php@8", "php@8.4 x", "php@../x", "8.4"] {
             assert!(!is_php_key(bad), "{bad}");

@@ -7,7 +7,7 @@ use crate::programs::{is_name, pid_in, remove_pid_file, signal, wait_for, Done, 
 use crate::site::{public_address, SiteFile};
 use crate::sites::write;
 use crate::vhost::{apache_main, APACHE_PORT};
-use crate::{change::Change, files};
+use crate::{change::Change, files, settings};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -110,7 +110,7 @@ impl Run<'_> {
 
     pub(crate) fn nginx_stop(&mut self) -> Done {
         // By its command line: one whose pid file was lost would keep the ports for ever.
-        let masters = Processes::now().all_with(&["nginx: master", &format!(" {}/nginx/nginx.conf", self.home_text)]);
+        let masters = Processes::now().all_with("nginx: master", &format!("{}/nginx/nginx.conf", self.home_text));
         if masters.is_empty() {
             let _ = std::fs::remove_file(self.pid_file("nginx"));
             self.report.info("nginx not running");
@@ -200,9 +200,12 @@ impl Run<'_> {
             return Ok(());
         }
         let domain = SiteFile::parse(&text).domain;
-        let Some((port, secure)) = port_of(&text).filter(|_| !domain.is_empty()) else {
-            return self.refuse(format!("the file of the site '{name}' does not say its address and port"));
-        };
+        if domain.is_empty() {
+            return self.refuse(format!("the file of the site '{name}' does not say its address"));
+        }
+        // A file written by hand can say it in other ways: then BHServe's own HTTP port, as before.
+        let http = || settings::get(&settings::read(self.home).unwrap_or_default(), "http_port", "80").parse().unwrap_or(80);
+        let (port, secure) = port_of(&text).unwrap_or_else(|| (http(), false));
         let origin = format!("{}://127.0.0.1:{port}", if secure { "https" } else { "http" });
         let log = self.home.join(format!("run/tunnel-{name}.log"));
         // The address of the last time is not the one of this time.
@@ -232,6 +235,9 @@ impl Run<'_> {
                 return self.refuse(format!("tunnel exited early — see {}", log.display()));
             }
             if let Some(url) = files::text(&log).as_deref().and_then(public_address) {
+                if pid_in(&pid_file) != Some(child.id()) {
+                    return self.refuse("the tunnel was stopped");
+                }
                 if let Err(e) = std::fs::write(&address, &url) {
                     self.report.warn(format!("{}: {e}", address.display()));
                 }
@@ -263,8 +269,9 @@ impl Run<'_> {
     }
 
     fn server_pid(&self, name: &str) -> Option<u32> {
-        let file = self.pid_file(name);
-        Processes::now().server(&file, &format!("{}/", self.home_text)).then(|| pid_in(&file)).flatten()
+        // By its own settings file: another program of ours can have the number of an ended one.
+        let (file, conf) = (self.pid_file(name), if name == "httpd" { "apache/httpd.conf" } else { "nginx/nginx.conf" });
+        Processes::now().server(&file, &format!("{}/{conf}", self.home_text)).then(|| pid_in(&file)).flatten()
     }
 }
 

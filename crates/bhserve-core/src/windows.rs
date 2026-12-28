@@ -31,7 +31,19 @@ struct State<'a> {
 }
 
 pub fn read(p: impl AsRef<Path>) -> Option<String> {
-    crate::files::text(p).map(|t| t.trim_start_matches('\u{feff}').to_string())
+    let b = crate::files::bytes(p.as_ref()).ok()?;
+    // Notepad and PowerShell can save as UTF-16, with a mark in front; C# reads that too.
+    let wide = |le: bool| {
+        let pairs = b.get(2..).unwrap_or_default().as_chunks::<2>().0.iter();
+        let units: Vec<u16> = pairs.map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) }).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = match b.as_slice() {
+        [0xff, 0xfe, ..] => wide(true),
+        [0xfe, 0xff, ..] => wide(false),
+        _ => String::from_utf8_lossy(&b).into_owned(),
+    };
+    Some(text.trim_start_matches('\u{feff}').to_string())
 }
 
 impl State<'_> {

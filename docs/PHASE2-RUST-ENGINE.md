@@ -171,6 +171,16 @@ Windows (sites, settings, databases, start and stop move together):
 - Tests: `windows/tests/same-work.ps1` runs 79 commands with the old and the new code and compares files, pages and exit
   codes; the real servers and databases are tested in CI, on a Windows without a BHServe of the user.
 
+For steps 5 and 6 (from the review of 2.4; all of it was like this before):
+
+- Between asking and deleting, the folder is compared by its path only, not by what it is.
+- A new domain ending that has to be set back does not look whether another command changed it meanwhile.
+- The Windows installer ends a running command instead of waiting for it.
+- Is the program behind a database's port really ours? Today: ours runs, and the port answers.
+- `nginx.conf` is written by the old engine before the lock for starting is taken (macOS and Linux).
+- A command that waits for its turn while Windows shuts down can still start a program.
+- An app that ends right after its start is reported as started (macOS and Linux).
+
 ## Known traps to carry over
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.

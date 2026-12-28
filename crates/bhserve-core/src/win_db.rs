@@ -23,7 +23,8 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let mut r = Run::new(ctx);
     // These two answer with their text alone.
     match words.as_slice() {
-        ["list"] => return Some(Output::text(format!("{}\n", r.databases()))),
+        // Exit 1: bhserve.exe asks by itself then, and says why.
+        ["list"] => return Some(match r.databases() { Ok(all) => Output::text(format!("{all}\n")), Err(_) => Output { code: 1, ..Output::text("") } }),
         ["root-status"] => {
             let said = if r.mysql_engine().is_none() { "unavailable" } else if r.set.root_password.is_empty() { "blank" } else { "set" };
             return Some(Output::text(format!("{said}\n")));
@@ -32,7 +33,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         _ => return None,
     }
     let password = std::env::var("BHSERVE_DB_PASSWORD");
-    let done = match (password, files::lock(&ctx.home, "files.lock")) {
+    // Both: the server must not become another one between two steps. Always in this order.
+    let locks = files::lock(&ctx.home, "files.lock").map_err(|e| e.to_string()).and_then(|one| r.lock().map(|()| one));
+    let done = match (password, locks) {
         (Err(std::env::VarError::NotUnicode(_)), _) => Err("the password has characters that are not valid text (UTF-8)".into()),
         (_, Err(e)) => Err(format!("another change of BHServe can't be waited for: {e}")),
         (password, Ok(_one)) => {
@@ -51,6 +54,14 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| r.report.no(l));
     }
     Some(Output { code: i32::from(done.is_err()), stdout: std::mem::take(&mut r.report).into_text().into_bytes(), stderr: Vec::new() })
+}
+
+/// Can a database of this name have a user of the same name?
+fn login(name: &str) -> Done {
+    if ["root", "mysql"].contains(&name.to_ascii_lowercase().as_str()) {
+        return Err(format!("'{name}' is also a login the database server needs, so this database can't have a user of its own — choose another name"));
+    }
+    Ok(())
 }
 
 const NO_MYSQL: &str = "database server not running — bhserve start mariadb";
@@ -106,9 +117,7 @@ impl Run {
     }
     /// The database's own user: made if needed, with this password and all rights on the database.
     fn mysql_user(&self, name: &str, password: &str) -> Done {
-        if ["root", "mysql"].contains(&name.to_ascii_lowercase().as_str()) {
-            return Err(format!("'{name}' is also a login the database server needs, so this database can't have a user of its own — choose another name"));
-        }
+        login(name)?;
         let password = text(password);
         // In a GRANT, _ stands for any character: a_b would open axb too.
         let only = name.replace('_', "\\_");
@@ -164,9 +173,10 @@ impl Run {
     // ── the commands ────────────────────────────────────────────────────────
 
     /// For the app. A server that does not answer has no databases to show.
-    fn databases(&self) -> serde_json::Value {
+    fn databases(&self) -> Result<serde_json::Value, String> {
         let mut all = Vec::new();
-        if let Ok(names) = self.mysql_names() {
+        if self.mysql_engine().is_some() {
+            let names = self.mysql_names()?;
             let users = self.mysql("SELECT DISTINCT user FROM mysql.user;").map(|s| s.out).unwrap_or_default();
             all.extend(names.iter().map(|d| json!({ "name": d, "engine": "mysql", "hasUser": users.lines().any(|u| u.trim() == d), "user": d })));
         }
@@ -179,7 +189,7 @@ impl Run {
             let rows = said.out.lines().filter_map(|l| l.split_once('\t')).filter(|_| said.good);
             all.extend(rows.map(|(d, u)| (d, u.trim() == "1")).map(|(d, u)| json!({ "name": d, "engine": "mongodb", "hasUser": u, "user": if u { d } else { "" } })));
         }
-        all.into()
+        Ok(all.into())
     }
 
     fn mongo(&self, words: &[&str], password: &str) -> Done {
@@ -196,6 +206,9 @@ impl Run {
         valid(engine, name)?;
         match engine {
             Engine::Mysql => {
+                if !password.is_empty() {
+                    login(name)?;
+                }
                 let new = self.mysql_create(name)?;
                 // Made by hand: a site that had one of this name does not own it, so it must never go with that site.
                 if new {
@@ -207,7 +220,10 @@ impl Run {
                 if password.is_empty() {
                     self.report.ok(format!("database '{name}' ready (root · 127.0.0.1:{MYSQL})"));
                 } else {
-                    self.mysql_user(name, password)?;
+                    if let Err(why) = self.mysql_user(name, password) {
+                        let gone = new && self.mysql_drop(name).is_ok(); // new and empty
+                        return Err(if gone { format!("the database was not made: {why}") } else { format!("the database '{name}' is there, but not its user: {why}") });
+                    }
                     self.report.ok(format!("database '{name}' ready (user: {name}, password as entered · 127.0.0.1:{MYSQL})"));
                 }
             }
@@ -288,7 +304,7 @@ impl Run {
     }
 
     /// A database made or dropped by hand is not one BHServe made for a site.
-    fn forget(&self, database: &str) -> Done {
+    pub fn forget(&self, database: &str) -> Done {
         let folder = self.home("sites-meta");
         let unread = |e: std::io::Error| format!("could not read which databases belong to sites ({}): {e}", folder.display());
         let all = match std::fs::read_dir(&folder).and_then(Iterator::collect::<Result<Vec<_>, _>>) {

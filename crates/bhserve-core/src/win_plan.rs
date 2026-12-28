@@ -120,6 +120,10 @@ impl Known {
         if self.root.is_empty() {
             return Err("BHServe does not know this site's folder, so no files are deleted.".into());
         }
+        // nginx would look for another folder than we do.
+        if !Path::new(&self.root).is_absolute() {
+            return Err(format!("The site's file does not name a full folder ({}), so no files are deleted.", self.root));
+        }
         let mut dir = full(Path::new(&self.root));
         // Laravel is served from <project>\public: the project is meant, if the site still points there.
         if let Some(r) = self.record.as_ref().filter(|r| !r.project.is_empty() && !r.served.is_empty()) {
@@ -191,8 +195,8 @@ mod tests {
         for f in ["www/shop/public", "www/shop2", "www/api/v1", "elsewhere/x", "home"] {
             std::fs::create_dir_all(d.join(f)).unwrap();
         }
-        let d = d.canonicalize().unwrap();
-        let at = |p: &str| text(&d.join(p));
+        let d = real(&d);
+        let at = |p: &str| text(&p.split('/').fold(d.clone(), |d, part| d.join(part)));
         let known = |root: &str, others: &[&str]| Known {
             name: "shop".into(),
             root: at(root),
@@ -215,6 +219,8 @@ mod tests {
             let p = known(root, others).plan();
             assert!(p.path.is_empty() && !p.path_why.is_empty(), "{root} {others:?}: {p:?}");
         }
+        let relative = Known { root: "www/shop".into(), ..known("www/shop", &[]) }.plan();
+        assert!(relative.path.is_empty() && !relative.path_why.is_empty());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(d.join("elsewhere/x"), d.join("www/link")).unwrap();

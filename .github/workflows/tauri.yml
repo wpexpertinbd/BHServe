@@ -293,6 +293,7 @@ jobs:
         timeout-minutes: 8
         run: |
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # where mkcert's trusted CA is
+          windows\tests\careful.ps1 -Engine app\stage-windows\bhserve-engine.exe
           windows\tests\same-work.ps1 -Cli app\stage-windows -Engine app\stage-windows\bhserve-engine.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5 -Work "$env:USERPROFILE\same work"
       - name: install and uninstall
         shell: pwsh
