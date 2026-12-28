@@ -38,8 +38,9 @@ fn guard(template: &str) -> String {
 /// Server 1 logs in as root through bhserve-signon.php; Log out goes to bhserve-logout.php, which ends that login too
 /// (phpMyAdmin's own does not). Server 2 is the normal login form. False: phpMyAdmin is not installed.
 ///
-/// The files hold root's password, and nginx shows a file in this folder as text unless it is PHP: `Change` gives the
-/// half-written ones a PHP name too.
+/// Root's password is not in them, only the place where it is saved: PHP keeps the old text of a changed file for some
+/// seconds, and phpMyAdmin went in circles with the old password. The key of the cookies is, and nginx shows a file in
+/// this folder as text unless it is PHP: `Change` gives the half-written ones a PHP name too.
 pub fn phpmyadmin(home: &Path, socket: &str, template: &str, change: &mut Change) -> Result<bool, String> {
     let dir = home.join("apps/phpmyadmin");
     if !dir.is_dir() {
@@ -48,11 +49,7 @@ pub fn phpmyadmin(home: &Path, socket: &str, template: &str, change: &mut Change
     let temp = dir.join("tmp");
     std::fs::create_dir_all(&temp).map_err(|e| format!("could not make {}: {e}", temp.display()))?;
     let password = db::password_file(home);
-    let password = match files::bytes(&password) {
-        Ok(p) => String::from_utf8(p).map_err(|_| format!("{} is damaged", password.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("could not read {}: {e}", password.display())),
-    };
+    let password = password.to_str().ok_or("BHServe's folder has a name that can't be written into phpMyAdmin's settings")?;
     let config = dir.join("config.inc.php");
     // The key of its cookies stays, or everybody who is logged in would be logged out.
     let old = files::text(&config).unwrap_or_default();
@@ -62,8 +59,8 @@ pub fn phpmyadmin(home: &Path, socket: &str, template: &str, change: &mut Change
         None => random()?,
     };
     let temp = temp.to_str().ok_or("BHServe's folder has a name that can't be written into phpMyAdmin's settings")?;
-    let (socket, temp, password, guard) = (php(socket), php(temp), php(&password), guard(template));
-    let values = [("SECRET", secret.as_str()), ("SOCKET", &socket), ("TEMP", &temp), ("PW", &password), ("GUARD", &guard)];
+    let (socket, temp, password, guard) = (php(socket), php(temp), php(password), guard(template));
+    let values = [("SECRET", secret.as_str()), ("SOCKET", &socket), ("TEMP", &temp), ("PWFILE", &password), ("GUARD", &guard)];
     // The settings last: they send the browser to the other two.
     put(change, &dir.join("bhserve-signon.php"), &fill(include_str!("phpmyadmin/bhserve-signon.php"), &values), true)?;
     put(change, &dir.join("bhserve-logout.php"), include_str!("phpmyadmin/bhserve-logout.php"), true)?;
@@ -125,7 +122,7 @@ mod tests {
     fn every_place_is_filled() {
         for t in [include_str!("phpmyadmin/config.inc.php"), include_str!("phpmyadmin/bhserve-signon.php")] {
             for name in t.split("@@").skip(1).step_by(2) {
-                assert!(["SECRET", "SOCKET", "TEMP", "PW", "GUARD"].contains(&name), "{name}");
+                assert!(["SECRET", "SOCKET", "TEMP", "PWFILE", "GUARD"].contains(&name), "{name}");
             }
         }
     }

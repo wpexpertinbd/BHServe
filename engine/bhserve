@@ -3686,16 +3686,15 @@ pma_write_config(){
   local rc=0; bh_files tool phpmyadmin "$(pma_socket)" "$(login_template)" || rc=$?
   [ "$rc" = 64 ] || return "$rc"
   mkdir -p "$dir/tmp"
-  local secret sock pw="" pwf; sock="$(pma_socket)"; pwf="$(db_root_pw_file)"
+  local secret sock pwf; sock="$(pma_socket)"; pwf="$(db_root_pw_file)"
   # `|| true`: on a FRESH install there is no config yet — sed fails, and under pipefail + set -e the
   # assignment would abort the whole install before a config is ever written.
   secret="$(sed -n "s/^\$cfg\['blowfish_secret'\] = '\([0-9a-f]\{32\}\)';$/\1/p" "$dir/config.inc.php" 2>/dev/null | head -1)" || true
   [ -n "$secret" ] || secret="$(openssl rand -hex 16)"
-  if [ -f "$pwf" ]; then pw="$(cat "$pwf")"; fi
   # Who may use the automatic login: the same check as Adminer's (missing = nobody).
   local guard; guard="$(sed -n '/^\/\/ BH-LOCAL/,/^\/\/ END BH-LOCAL/p' "$(login_template)" 2>/dev/null)" || true
   # PHP single-quoted string: escape backslash, then quote.
-  pw="${pw//\\/\\\\}"; pw="${pw//\'/\\\'}"
+  pwf="${pwf//\\/\\\\}"; pwf="${pwf//\'/\\\'}"
   # Temp file OUTSIDE the phpMyAdmin web root: nginx serves any non-.php file there as plain text,
   # so a `config.inc.php.new` beside it leaked the root password for as long as it existed
   # (verified). $BH_HOME/run is on the same filesystem, so the mv below stays atomic.
@@ -3749,7 +3748,9 @@ session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => !empty(\$
 session_name('BHServeSignon');
 @session_start();
 \$_SESSION['PMA_single_signon_user'] = 'root';
-\$_SESSION['PMA_single_signon_password'] = '$pw';
+// Read at every login, never written here: PHP keeps a changed file's old text for some seconds.
+\$bhsPassword = '$pwf';
+\$_SESSION['PMA_single_signon_password'] = is_file(\$bhsPassword) ? rtrim((string) file_get_contents(\$bhsPassword), "\r\n") : '';
 session_write_close();
 // phpMyAdmin answers "not signed in" with a 302 to this script that carries
 // Cache-Control: private, max-age=10800 — the browser keeps it for 3 h, so after a Log out it
@@ -3814,7 +3815,8 @@ pma_heal_config(){
   [ -f "$f" ] || return 0
   if ! grep -q "\['auth_type'\]      = 'signon'" "$f" || [ ! -f "$BH_HOME/apps/phpmyadmin/bhserve-signon.php" ] \
      || [ ! -f "$BH_HOME/apps/phpmyadmin/bhserve-logout.php" ] \
-     || ! grep -q "END BH-LOCAL" "$BH_HOME/apps/phpmyadmin/bhserve-signon.php"; then
+     || ! grep -q "END BH-LOCAL" "$BH_HOME/apps/phpmyadmin/bhserve-signon.php" \
+     || ! grep -q "bhsPassword" "$BH_HOME/apps/phpmyadmin/bhserve-signon.php"; then   # before 2.4 the password was in it
     pma_write_config >/dev/null 2>&1 || true
   fi
 }

@@ -6,7 +6,9 @@ session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => !empty($_
 session_name('BHServeSignon');
 @session_start();
 $_SESSION['PMA_single_signon_user'] = 'root';
-$_SESSION['PMA_single_signon_password'] = '@@PW@@';
+// Read at every login, never written here: PHP keeps a changed file's old text for some seconds.
+$bhsPassword = '@@PWFILE@@';
+$_SESSION['PMA_single_signon_password'] = is_file($bhsPassword) ? rtrim((string) file_get_contents($bhsPassword), "\r\n") : '';
 session_write_close();
 // phpMyAdmin answers "not signed in" with a 302 to this script that carries
 // Cache-Control: private, max-age=10800 — the browser keeps it for 3 h, so after a Log out it
