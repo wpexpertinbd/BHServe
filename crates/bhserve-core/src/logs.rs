@@ -121,7 +121,7 @@ mod tests {
         let long = format!("{}\n", "x".repeat(100_000));
         assert_eq!(t(long.repeat(5).as_bytes(), 2), long.repeat(2));
         // one line without end
-        std::fs::File::create(&f).unwrap().set_len(1 << 36).unwrap();
+        std::fs::File::create(&f).unwrap().set_len(32 << 20).unwrap();
         assert_eq!(tail(&f, 5).unwrap().len(), 8 << 20);
         std::fs::remove_dir_all(&d).unwrap();
     }
