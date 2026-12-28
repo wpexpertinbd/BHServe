@@ -18,6 +18,8 @@ mod half;
 #[cfg(unix)]
 mod report;
 #[cfg(unix)]
+mod servers;
+#[cfg(unix)]
 mod settings;
 mod site;
 #[cfg(unix)]

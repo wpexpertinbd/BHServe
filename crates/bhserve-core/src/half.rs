@@ -205,7 +205,7 @@ fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, change: &m
 }
 
 /// nginx's own complaint about its files; None when they are fine or nginx isn't there.
-fn nginx_complaint(home: &Path, nginx: &str) -> Option<String> {
+pub fn nginx_complaint(home: &Path, nginx: &str) -> Option<String> {
     if !Path::new(nginx).is_file() {
         return None;
     }

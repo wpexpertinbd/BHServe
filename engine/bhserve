@@ -87,6 +87,13 @@ bh_php(){ # start|stop|write key
   fi
   bh_run php "$1" "$2"
 }
+bh_web(){ # apache|tunnel|nginx, start|stop|reload, site
+  [ -x "$bh_new" ] && [ "$EUID" != 0 ] || return 64
+  # A port that needs the administrator: the old code knows how to ask.
+  if [ "$1" = nginx ] && needs_root_ports; then return 64; fi
+  local -a bh_half_more=(--apache "$(APACHE_BIN)" --cloudflared "$(cloudflared_bin)")
+  bh_run "$@"
+}
 # The same for a command that has nothing else to do: true = done. A refusal ends it.
 bh_did(){ local rc=0; bh_files "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
 # Databases: the new engine does all of it and prints the answer. 64 = the old code does it.
@@ -1383,16 +1390,19 @@ apache_start(){
   # match is exact — a legit httpd never runs with `--version` as its argv.
   pkill -f 'httpd --version' 2>/dev/null || true
   apache_heal_vhosts
+  local rc=0; bh_web apache start || rc=$?; [ "$rc" = 64 ] || return "$rc"
   render_apache_main
   if apache_running; then ok "apache already running (:$APACHE_PORT)"; return 0; fi
   "$bin" -f "$BH_HOME/apache/httpd.conf" -k start && ok "apache started (:$APACHE_PORT)" || { no "apache failed to start"; return 1; }
 }
 apache_stop(){
-  local bin; bin="$(APACHE_BIN)"
+  local bin rc=0; bin="$(APACHE_BIN)"
+  bh_web apache stop || rc=$?; [ "$rc" = 64 ] || return "$rc"
   if apache_running; then "$bin" -f "$BH_HOME/apache/httpd.conf" -k stop && ok "apache stopped" || no "apache stop failed"
   else info "apache not running"; fi
 }
-apache_reload(){ apache_running || return 0; "$(APACHE_BIN)" -f "$BH_HOME/apache/httpd.conf" -k graceful 2>/dev/null && ok "apache reloaded" || true; }
+apache_reload(){ local rc=0; bh_web apache reload || rc=$?; [ "$rc" = 64 ] || return 0
+  apache_running || return 0; "$(APACHE_BIN)" -f "$BH_HOME/apache/httpd.conf" -k graceful 2>/dev/null && ok "apache reloaded" || true; }
 
 # ── PHP-FPM pools ─────────────────────────────────────────────────────────────
 render_fpm_pool() {
@@ -2535,6 +2545,8 @@ nginx_start(){
   render_nginx_main "$(jget http_port 80)"
   migrate_vhost_binds   # migrate any old 0.0.0.0 listen lines to 127.0.0.1 (safe, in-place — no re-render)
   local bin; bin="$(NGINX_BIN)"; [ -x "$bin" ] || die "nginx not installed — bhserve install nginx"
+  local rc=0; bh_web nginx start || rc=$?
+  if [ "$rc" != 64 ]; then [ "$rc" = 0 ] || return "$rc"; ports_wait; return 0; fi
   if nginx_running; then ok "nginx already running (pid $(cat "$BH_HOME/run/nginx.pid"))"; return; fi
   local pre=""; needs_root_ports && pre="sudo" || true
   # Validate SYNTAX only: `nginx -t` also tries to bind, which fails unprivileged on
@@ -2544,6 +2556,10 @@ nginx_start(){
   local t; t="$("$bin" -t -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)" || true
   grep -q "syntax is ok" <<<"$t" || { printf '%s\n' "$t"; die "nginx config test failed"; }
   $pre "$bin" -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" && ok "nginx started${pre:+ (sudo)}" || { no "nginx failed to start"; return 1; }
+  ports_wait
+}
+# macOS: does port 80 reach the nginx that runs as the user?
+ports_wait(){
   if ports_ready && nginx_running; then
     local p i=0; p="$(jget http_port 80)"
     until ports_open "$p"; do
@@ -2566,7 +2582,8 @@ nginx_start(){
 # live in ONE place — a guard added only to the shared copy would silently not run there.
 _nginx_reload_core(){
   nginx_running || return 0
-  local bin pre=""; bin="$(NGINX_BIN)"
+  local bin pre="" rc=0; bin="$(NGINX_BIN)"
+  bh_web nginx reload || rc=$?; [ "$rc" = 64 ] || return "$rc"
   # No terminal (GUI) = no one to type a password: `sudo -n` fails at once instead of erroring
   # "a terminal is required"; in a terminal plain sudo may still prompt as before.
   if needs_root_ports; then if [ -t 0 ]; then pre="sudo"; else pre="sudo -n"; fi; fi
@@ -2622,7 +2639,8 @@ nginx_stop(){
   local lu
   if ports_ready && lu="$(bh_login_user)"; then bh_as_user "$lu" stop nginx; return; fi
   if [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ]; then _nginx_kill; return; fi
-  local bin pre=""; bin="$(NGINX_BIN)"; needs_root_ports && pre="sudo"
+  local bin pre="" rc=0; bh_web nginx stop || rc=$?; [ "$rc" = 64 ] || return "$rc"
+  bin="$(NGINX_BIN)"; needs_root_ports && pre="sudo"
   if nginx_running; then
     $pre "$bin" -s stop -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>/dev/null \
       || $pre kill "$(cat "$BH_HOME/run/nginx.pid")" 2>/dev/null || true
@@ -3960,6 +3978,7 @@ tunnel_start(){
   # First share auto-installs cloudflared (no separate step needed), matching the GUI's one-click flow.
   cloudflared_installed || cloudflared_install || die "cloudflared install failed"
   cloudflared_installed || die "cloudflared not installed"
+  local rc=0; bh_web tunnel start "$name" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   local conf="$BH_HOME/nginx/sites/$name.conf"
   [ -f "$conf" ] || die "no site '$name'"
   nginx_running || die "nginx not running — start it first"
@@ -3986,10 +4005,11 @@ tunnel_start(){
 }
 
 tunnel_stop(){
-  local name="$1"; valid_site_name "$name"
-  local p; p="$(cat "$(tunnel_pidf "$name")" 2>/dev/null)"
+  local name="$1" rc=0; valid_site_name "$name"
+  bh_web tunnel stop "$name" || rc=$?; [ "$rc" = 64 ] || return "$rc"
+  local p; p="$(cat "$(tunnel_pidf "$name")" 2>/dev/null)" || true
   if tunnel_running "$name"; then kill "$p" 2>/dev/null || true; ok "tunnel stopped ($name)"; else warn "no tunnel running for $name"; fi
-  rm -f "$(tunnel_pidf "$name")" "$(tunnel_urlf "$name")"
+  rm -f "$(tunnel_pidf "$name")" "$(tunnel_pidf "$name").at" "$(tunnel_urlf "$name")"
 }
 
 tunnel_list(){

@@ -118,6 +118,11 @@ impl Processes {
         self.of_file(pid_file).is_some_and(|(_, p)| p.command.contains(text))
     }
 
+    /// Every process whose command line has all of these.
+    pub fn all_with(&self, texts: &[&str]) -> Vec<u32> {
+        self.0.iter().filter(|(_, p)| texts.iter().all(|t| p.command.contains(t))).map(|(pid, _)| *pid).collect()
+    }
+
     /// The same for an app of the user, whose command line can be anything: its start time was written down.
     pub fn app(&self, pid_file: &Path) -> bool {
         let Some((pid, p)) = self.of_file(pid_file) else { return false };

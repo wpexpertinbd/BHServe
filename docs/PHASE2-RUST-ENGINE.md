@@ -137,6 +137,25 @@ Order: reading and writing site files, then `config`, then adding and changing, 
   gives an empty list; a server that crashes in the moment it changes root's password (set it again).
 - On Linux the old code still does it when an administrator asks and only the administrator can log in to the database.
 
+## Step 4 (version 2.4): where the cut is
+
+macOS and Linux:
+
+- `bhserve-engine _run` starts and stops what runs as the user: PHP (with its pool file), Node and Python apps, Apache (with
+  `httpd.conf`), nginx when it needs no administrator for its ports, and tunnels. The old engine asks it, one after the
+  other, and carries out its `next` lines.
+- One start or stop at a time (`run/programs.lock`): two at once started a program twice and forgot the first one.
+- A program is only stopped when it is surely ours: its command line names our folder, or it began at the time that was
+  written down when we started it. "Stopped" is said when it is gone and its port is free.
+- A start that fails tells the program's own words. A reload with broken settings keeps the running ones.
+- Stays in the old engine until step 6: what needs the administrator (DNS, nginx as root on a Linux without the password-less
+  mode), Homebrew's and systemd's services (databases, caches, Mailpit), and the order of Start All and Stop All, which
+  goes through all of these.
+- phpMyAdmin's login page reads root's saved password at every login. With the password in the page, PHP kept the old page
+  for some seconds after a change and phpMyAdmin went in circles.
+- Tests: `programs.sh` and `servers.sh` use the real PHP, nginx and Apache in a scratch folder. Where port 8080 is taken,
+  Apache is skipped; on Linux `unshare -n` gives the test a network of its own.
+
 ## Known traps to carry over
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.

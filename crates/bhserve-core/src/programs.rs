@@ -1,4 +1,5 @@
-//! Starting and stopping what runs as the user on macOS and Linux: PHP, Node and Python apps. The old engine calls it
+//! Starting and stopping what runs as the user on macOS and Linux: PHP, Node and Python apps, and the servers of
+//! [`crate::servers`]. The old engine calls it
 //! with what it knows about this computer, and carries out the `next` lines (see [`crate::report`]):
 //!   bhserve-engine _run --prefix P --user U --group G -- node start shop
 //!
@@ -11,34 +12,39 @@ use crate::report::Report;
 use crate::sites::write;
 use crate::unix::{app_settings, php_label};
 use crate::{files, half, settings, Ctx, Output};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// What the old engine knows about this computer.
-struct Computer {
-    prefix: String,
-    user: String,
-    group: String,
+pub(crate) struct Computer {
+    pub prefix: String,
+    pub user: String,
+    pub group: String,
+    pub nginx: String,
+    pub apache: String,
+    pub cloudflared: String,
     /// For PHP: its server program, Mailpit's (empty: not installed), and the socket of MariaDB or MySQL.
     fpm: String,
     mailpit: String,
     socket: String,
 }
 
-struct Run<'a> {
-    home: &'a Path,
+pub(crate) struct Run<'a> {
+    pub home: &'a Path,
     /// As written in our servers' command lines.
-    home_text: &'a str,
-    computer: Computer,
-    report: Report,
+    pub home_text: &'a str,
+    pub computer: Computer,
+    pub report: Report,
+    /// One start or stop at a time: two at once would start it twice, and the first one would be forgotten.
+    pub lock: Option<File>,
 }
 
 /// Said to the user already.
-struct Failed;
-type Done = Result<(), Failed>;
+pub(crate) struct Failed;
+pub(crate) type Done = Result<(), Failed>;
 
 /// None: not a command that has moved, the old engine does all of it.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
@@ -49,20 +55,30 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let computer = Computer {
         prefix: option("--prefix")?, user: option("--user")?, group: option("--group")?,
         fpm: more("--fpm"), mailpit: more("--mailpit"), socket: more("--socket"),
+        nginx: more("--nginx"), apache: more("--apache"), cloudflared: more("--cloudflared"),
     };
     let words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
-    let mut r = Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer, report: Report::default() };
-    let known = matches!(words.as_slice(), ["node" | "python", "start" | "stop", _] | ["php", "start" | "stop" | "write", _]);
+    let mut r = Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer, report: Report::default(), lock: None };
+    let known = matches!(words.as_slice(), ["node" | "python", "start" | "stop", _] | ["php", "start" | "stop" | "write", _]
+        | ["apache", "start" | "stop" | "reload" | "write"] | ["nginx", "start" | "stop" | "reload"] | ["tunnel", "start" | "stop", _]);
     if !known {
         return None;
     }
     let done = match half::lock_file(ctx, "programs.lock") {
-        // Two starts at once would start it twice, and the second one would be forgotten.
         Err(e) => {
             r.report.no(format!("another start or stop can't be waited for: {e}"));
             Err(Failed)
         }
-        Ok(_one) => match words.as_slice() {
+        Ok(one) => { r.lock = Some(one); match words.as_slice() {
+            ["apache", "start"] => r.apache_start(),
+            ["apache", "stop"] => r.apache_stop(),
+            ["apache", "reload"] => r.apache_reload(),
+            ["apache", _] => r.apache_write(),
+            ["nginx", "start"] => r.nginx_start(),
+            ["nginx", "stop"] => r.nginx_stop(),
+            ["nginx", _] => r.nginx_reload(),
+            ["tunnel", "start", name] => r.tunnel_start(name),
+            ["tunnel", _, name] => r.tunnel_stop(name),
             ["node", "start", name] => r.node_start(name),
             ["node", _, name] => r.node_stop(name),
             ["python", "start", name] => r.python_start(name),
@@ -74,13 +90,13 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
             },
             [_, _, key] => r.refuse(format!("unknown PHP version: {key}")),
             _ => Err(Failed),
-        },
+        } }
     };
     Some(Output { code: i32::from(done.is_err()), stdout: r.report.into_text().into_bytes(), stderr: Vec::new() })
 }
 
 /// One folder deep and nothing else: the name becomes part of file names.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
@@ -98,11 +114,11 @@ struct App {
 }
 
 impl Run<'_> {
-    fn refuse(&mut self, why: impl AsRef<str>) -> Done {
+    pub(crate) fn refuse(&mut self, why: impl AsRef<str>) -> Done {
         self.report.no(why);
         Err(Failed)
     }
-    fn pid_file(&self, name: &str) -> PathBuf {
+    pub(crate) fn pid_file(&self, name: &str) -> PathBuf {
         self.home.join("run").join(format!("{name}.pid"))
     }
 
@@ -205,8 +221,12 @@ impl Run<'_> {
             return Ok(());
         }
         let log = format!("logs/{}.log", app.file);
-        match self.launch(app, &pid_file, &self.home.join(&log)) {
-            Ok(pid) => {
+        let mut c = Command::new("bash");
+        c.arg("-c").arg(&app.command).current_dir(&app.folder);
+        c.env("PATH", &app.path).env("PORT", &app.port).envs(app.more.iter().map(|(k, v)| (k, v)));
+        match self.launch(c, &pid_file, &self.home.join(&log)) {
+            Ok(child) => {
+                let pid = child.id();
                 self.report.ok(format!("{} started (pid {pid}, port {})  → {log}", app.title, app.port));
                 Ok(())
             }
@@ -214,14 +234,12 @@ impl Run<'_> {
         }
     }
 
-    fn launch(&self, app: &App, pid_file: &Path, log: &Path) -> Result<u32, String> {
+    /// Start a program that stays, and write down which one it is.
+    pub(crate) fn launch(&self, mut c: Command, pid_file: &Path, log: &Path) -> Result<Child, String> {
         let log = OpenOptions::new().create(true).append(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = log.try_clone().map_err(|e| e.to_string())?;
         // Its own group: closing the terminal, or Ctrl+C in it, does not end the app.
-        let mut c = Command::new("bash");
-        c.arg("-c").arg(&app.command).current_dir(&app.folder).process_group(0);
-        c.env("PATH", &app.path).env("PORT", &app.port).envs(app.more.iter().map(|(k, v)| (k, v)));
-        let mut child = c.stdin(Stdio::null()).stdout(log).stderr(errors).spawn().map_err(|e| e.to_string())?;
+        let mut child = c.process_group(0).stdin(Stdio::null()).stdout(log).stderr(errors).spawn().map_err(|e| e.to_string())?;
         let pid = child.id();
         // One that can't be found again could never be stopped: then it does not stay.
         let mark = mark_file(pid_file);
@@ -232,7 +250,7 @@ impl Run<'_> {
             let _ = std::fs::remove_file(pid_file);
             return Err(format!("{}: {e}", pid_file.display()));
         }
-        Ok(pid)
+        Ok(child)
     }
 
     /// End the app of a pid file with everything it started, and wait until it is gone: its port is free then.
@@ -251,8 +269,7 @@ impl Run<'_> {
                 }
             }
         }
-        let _ = std::fs::remove_file(&pid_file);
-        let _ = std::fs::remove_file(mark_file(&pid_file));
+        remove_pid_file(&pid_file);
     }
 
     // ── PHP ─────────────────────────────────────────────────────────────────
@@ -315,7 +332,7 @@ impl Run<'_> {
 
     /// Start a program that goes to the background by itself. What it says goes to a file, not to a pipe: the server
     /// that stays behind can hold a pipe open for ever.
-    fn start_server(&self, mut c: Command, name: &str) -> (String, bool) {
+    pub(crate) fn start_server(&self, mut c: Command, name: &str) -> (String, bool) {
         let said = self.home.join("run").join(format!("{name}.said"));
         let _ = std::fs::remove_file(&said);
         let result = (|| -> std::io::Result<bool> {
@@ -474,16 +491,16 @@ php_admin_value[mysql.default_socket] = {socket}
 
 // ── processes ───────────────────────────────────────────────────────────────
 
-fn mark_file(pid_file: &Path) -> PathBuf {
+pub(crate) fn mark_file(pid_file: &Path) -> PathBuf {
     let mut m = pid_file.as_os_str().to_owned();
     m.push(".at");
     m.into()
 }
 /// Never 0, 1 or a negative number: a signal to those reaches far more than one program.
-fn pid_in(file: &Path) -> Option<u32> {
+pub(crate) fn pid_in(file: &Path) -> Option<u32> {
     files::text(file)?.trim().parse().ok().filter(|p| *p > 1 && i32::try_from(*p).is_ok())
 }
-fn signal(pid: u32, which: i32) {
+pub(crate) fn signal(pid: u32, which: i32) {
     if let Some(pid) = i32::try_from(pid).ok().filter(|p| *p > 1) {
         // SAFETY: plain numbers.
         unsafe { libc::kill(pid, which) };
@@ -494,7 +511,12 @@ fn exists(pid: u32) -> bool {
     let state = output_of("ps", &["-o", "stat=", "-p", &pid.to_string()]);
     !state.trim().is_empty() && !state.trim().starts_with('Z')
 }
-fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
+/// Forget a program that has ended.
+pub(crate) fn remove_pid_file(pid_file: &Path) {
+    let _ = std::fs::remove_file(pid_file);
+    let _ = std::fs::remove_file(mark_file(pid_file));
+}
+pub(crate) fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
     let until = Instant::now() + limit;
     loop {
         if done() {
