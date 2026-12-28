@@ -19,5 +19,7 @@ nginx_running(){ return 1; }; nginx_start(){ :; }; nginx_restart(){ echo restart
 maybe_reload_nginx(){ :; }; NGINX_BIN(){ echo "$BHSERVE_HOME/fake-nginx"; }; brew(){ :; }; cmd_cert(){ :; }
 node_secure(){ mkdir -p "$BH_HOME/certs"; echo cert > "$BH_HOME/certs/$1.pem"; echo key > "$BH_HOME/certs/$1-key.pem"; }
 site_install_wordpress(){ echo "wordpress in $1 with $2"; }   # the real one downloads it
+# Nothing in a test may become root or install something, also where sudo needs no password (GitHub).
+sudo(){ echo "sudo in a test: $*" >&2; return 1; }; SUDO=sudo; _apt(){ return 1; }; _apt_update_once(){ return 1; }; ols_install(){ return 1; }
 if [ "$(uname)" = Linux ]; then hosts_sync_all(){ :; }; _bh_other_user(){ return 1; }; fi
 "${T_ARGS[@]}"
