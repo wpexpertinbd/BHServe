@@ -29,6 +29,8 @@ mod sites;
 #[cfg(unix)]
 mod processes;
 #[cfg(unix)]
+mod programs;
+#[cfg(unix)]
 mod tools;
 #[cfg(unix)]
 mod unix;
@@ -123,6 +125,14 @@ pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
 pub fn databases(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
     return if unix::is_root() { None } else { db::run(ctx, args) };
+    #[cfg(windows)]
+    return { let _ = (ctx, args); None };
+}
+
+/// Starting and stopping: only the old engine asks for it (see `programs.rs`), and never as root.
+pub fn programs(ctx: &Ctx, args: &[String]) -> Option<Output> {
+    #[cfg(unix)]
+    return if unix::is_root() { None } else { programs::run(ctx, args) };
     #[cfg(windows)]
     return { let _ = (ctx, args); None };
 }

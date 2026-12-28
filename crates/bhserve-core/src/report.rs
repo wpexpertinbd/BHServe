@@ -17,6 +17,13 @@ impl Report {
     pub fn warn(&mut self, text: impl AsRef<str>) {
         self.line("warn", text.as_ref());
     }
+    pub fn info(&mut self, text: impl AsRef<str>) {
+        self.line("info", text.as_ref());
+    }
+    /// What another one said, after this.
+    pub fn add(&mut self, other: Report) {
+        self.0.push_str(&other.0);
+    }
     pub fn no(&mut self, text: impl AsRef<str>) {
         self.line("no", text.as_ref());
     }

@@ -166,6 +166,26 @@ fn ticks(pid: u32) -> Option<String> {
     stat.rsplit_once(") ")?.1.split(' ').nth(19).map(str::to_string)
 }
 
+/// When a process started, exactly as the old engine writes it down (`proc_birth`). Empty: it is not there.
+pub fn birth_text(pid: u32) -> String {
+    ticks(pid).map_or_else(|| output_of("ps", &["-o", "lstart=", "-p", &pid.to_string()]), |t| t + "\n")
+}
+/// A process and everything it started, and what that started.
+pub fn children(pid: u32) -> Vec<u32> {
+    let list = output_of("ps", &["ax", "-o", "pid=", "-o", "ppid="]);
+    let pairs: Vec<(u32, u32)> = list.lines().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?))
+    }).collect();
+    let mut all = vec![pid];
+    let mut at = 0;
+    while let Some(parent) = all.get(at).copied() {
+        all.extend(pairs.iter().filter(|(c, p)| *p == parent && c != p).map(|(c, _)| *c).filter(|c| !all.contains(c)).collect::<Vec<_>>());
+        at += 1;
+    }
+    all
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

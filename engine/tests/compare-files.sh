@@ -40,7 +40,7 @@ same() {
       grep -rlF "$T/start/" "$HOME" | while IFS= read -r f; do LC_ALL=C sed "s#$T/start/#$D/#g" "$f" > "$D/f" && cat "$D/f" > "$f"; done
       eval "$change"
       run "$w" "$@" > "$D/said.$w"; echo "$?" > "$D/code.$w"
-      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock" "${H:?}/run/removing" "${H:?}/sql.log" "${H:?}/calls.log"   # the old engine's copy to go back to, the new one's lock
+      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock" "${H:?}/run/programs.lock" "${H:?}/run/removing" "${H:?}/sql.log" "${H:?}/calls.log"   # the old engine's copy to go back to, the new one's locks
       ( cd "$HOME" && find . | LC_ALL=C sort | while IFS= read -r f; do ls -ld "$f" | cut -c1-10; echo "$f"; if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then cat "$f"; fi; done ) > "$D/files.$w"
       mv "$HOME" "$D/home.$w"
     done

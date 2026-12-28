@@ -48,10 +48,11 @@ info(){ printf "  ${c_dim}%s${c_reset}\n" "$*"; }
 # It writes the files (settings, sites) as one change and answers with messages and with what the servers have to do
 # next; docs/PHASE2-RUST-ENGINE.md, step 2. Returns 0 = done, 1 = refused and nothing changed (it was said why),
 # 64 = not its command, or it does not run on this computer: then the old code does all of it.
-bh_files(){
-  local out rc=0 line w
+bh_files(){ bh_half bh_files_ask "$@"; }
+bh_half(){ # how it is asked, words
+  local out rc=0 line w how="$1"; shift
   [ -x "$bh_new" ] || return 64
-  out="$(bh_files_ask --prefix "$BREW_PREFIX" --nginx "$(NGINX_BIN)" --user "$USER_NAME" --group "$GROUP_NAME" --by "$$" -- "$@")" || rc=$?
+  out="$("$how" --prefix "$BREW_PREFIX" --nginx "$(NGINX_BIN)" --user "$USER_NAME" --group "$GROUP_NAME" --by "$$" "${bh_half_more[@]}" -- "$@")" || rc=$?
   case "$rc" in
     0|1) ;;
     2) rc=1 ;;   # refused, and not everything could be put back: it says which files
@@ -61,6 +62,7 @@ bh_files(){
   while IFS= read -r line; do case "$line" in
     "ok "*) ok "${line#ok }" ;;
     "warn "*) warn "${line#warn }" ;;
+    "info "*) info "${line#info }" ;;
     "no "*) no "${line#no }" ;;
     "plan_kind "*) plan_kind="${line#plan_kind }" ;;
     "plan_path "*) plan_path="${line#plan_path }" ;;
@@ -73,6 +75,17 @@ bh_files(){
       bh_next "${w%% *}" "${w#* }" </dev/null || { no "the change is saved, but this did not work: $w"; rc=1; } ;;
   esac; done <<<"$out"
   return "$rc"
+}
+bh_half_more=(--by "$$")   # never empty: bash 3.2 takes an empty list for an unset one
+# Starting and stopping what runs as the user (never as root: 64 then, the old code does it).
+bh_run_ask(){ [ "$EUID" != 0 ] || return 64; BHSERVE_HOME="$BH_HOME" "$bh_new" _run "$@" </dev/null; }
+bh_run(){ bh_half bh_run_ask "$@"; }
+bh_php(){ # start|stop|write key
+  local -a bh_half_more=(--by "$$"); [ -x "$bh_new" ] && [ "$EUID" != 0 ] || return 64
+  if [ "$1" != stop ]; then
+    bh_half_more=(--fpm "$(php_fpm_bin "$2")" --socket "$(db_socket)" --mailpit "$(if svc_installed mailpit; then echo "$BREW_PREFIX/$(svc_probe mailpit)"; fi)")
+  fi
+  bh_run php "$1" "$2"
 }
 # The same for a command that has nothing else to do: true = done. A refusal ends it.
 bh_did(){ local rc=0; bh_files "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
@@ -105,6 +118,7 @@ bh_next(){
     reload) case "${2:-}" in apache) apache_reload ;; nginx) maybe_reload_nginx ;; esac ;;
     start) if [ "${2:-}" = apache ]; then apache_start >/dev/null 2>&1 || true; fi ;;
     php) render_fpm_pool "$2" || true; fpm_start "$2" >/dev/null 2>&1 || true ;;
+    web) { if nginx_running; then nginx_reload; else nginx_start; fi; } >/dev/null 2>&1 || true ;;
     names) site_names_changed "$2" || true ;;
     tld) tld_changed "$2" || true ;;
     ols-site) ols_site_file "$2" ;;
@@ -993,6 +1007,7 @@ nodesite_start(){
   local name="$1" j="$BH_HOME/node-sites/$1.json"
   [ -f "$j" ] || die "no node site: ${1:-<name>}"
   hdr "Starting node site $name"
+  local rc=0; bh_run node start "$name" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   node_start_proc "$name" be "$(njson "$j" be_dir)" "$(njson "$j" be_cmd)" "$(njson "$j" be_port)"
   node_start_proc "$name" fe "$(njson "$j" fe_dir)" "$(njson "$j" fe_cmd)" "$(njson "$j" fe_port)"
   nginx_running && nginx_reload >/dev/null 2>&1 || nginx_start >/dev/null 2>&1 || true
@@ -1000,7 +1015,8 @@ nodesite_start(){
 }
 
 nodesite_stop(){
-  local name="$1"; [ -n "$name" ] || die "usage: bhserve nodesite stop <name>"
+  local name="$1" rc=0; [ -n "$name" ] || die "usage: bhserve nodesite stop <name>"
+  bh_run node stop "$name" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   node_stop_proc "$name" fe; node_stop_proc "$name" be
   ok "node site $name stopped"
 }
@@ -1182,12 +1198,15 @@ pysite_start(){
   local name="$1" j="$BH_HOME/py-sites/$1.json"
   [ -f "$j" ] || die "no python site: ${1:-<name>}"
   hdr "Starting python site $name"
+  local rc=0; bh_run python start "$name" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   py_start_proc "$name" "$(njson "$j" dir)" "$(njson "$j" cmd)" "$(njson "$j" port)" "$(njson "$j" venv)" "$(njson "$j" pyver)"
   nginx_running && nginx_reload >/dev/null 2>&1 || nginx_start >/dev/null 2>&1 || true
   ok "python site $name → https://$(njson "$j" domain)"
 }
 
-pysite_stop(){ local name="$1"; [ -n "$name" ] || die "usage: bhserve pysite stop <name>"; py_stop_proc "$name"; ok "python site $name stopped"; }
+pysite_stop(){ local name="$1" rc=0; [ -n "$name" ] || die "usage: bhserve pysite stop <name>"
+  bh_run python stop "$name" || rc=$?; [ "$rc" = 64 ] || return "$rc"
+  py_stop_proc "$name"; ok "python site $name stopped"; }
 
 pysite_status(){
   local name="$1" j="$BH_HOME/py-sites/$1.json"
@@ -1377,7 +1396,8 @@ apache_reload(){ apache_running || return 0; "$(APACHE_BIN)" -f "$BH_HOME/apache
 
 # ── PHP-FPM pools ─────────────────────────────────────────────────────────────
 render_fpm_pool() {
-  local key="$1" label sock conf binp dbsock
+  local key="$1" label sock conf binp dbsock rc=0
+  bh_php write "$key" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   label="$(php_label "$key")"
   sock="$(php_sock "$key")"
   conf="$BH_HOME/php/php-$label.conf"
@@ -1471,7 +1491,8 @@ realpath_cache_size|4096k|4096k
 DEFAULTS
 }
 fpm_start(){
-  local key="$1" label conf binp pid
+  local key="$1" label conf binp pid rc=0
+  bh_php start "$key" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   label="$(php_label "$key")"; conf="$BH_HOME/php/php-$label.conf"; binp="$(php_fpm_bin "$key")"
   # Heal a pool conf written before the DB-socket pin (mysqli.default_socket) or the
   # session/tmp pin (session.save_path) — re-render it once so old pools gain the fixes
@@ -1498,7 +1519,8 @@ fpm_start(){
   PHP_INI_SCAN_DIR="$cd_dir:" "$binp" ${ini:+-c "$ini"} -y "$conf" -p "$BH_HOME" && ok "php-fpm $key started" || { no "php-fpm $key failed to start"; return 1; }
 }
 fpm_stop(){
-  local key="$1" label pid p i=0
+  local key="$1" label pid p i=0 rc=0
+  bh_php stop "$key" || rc=$?; [ "$rc" = 64 ] || return "$rc"
   label="$(php_label "$key")"; pid="$BH_HOME/run/php-$label.pid"
   if ! server_alive "$pid"; then info "php-fpm $key not running"; return 0; fi
   p="$(cat "$pid")"; kill "$p" || return 1
