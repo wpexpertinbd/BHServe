@@ -21,6 +21,7 @@ export CARGO_TARGET_DIR="$ROOT/target.noindex/release-dist"
 echo "▶ BHServe $VERSION for Linux ($ARCH)"
 npm ci --silent </dev/null
 npx tauri build --no-bundle </dev/null
+(cd "$ROOT" && cargo build --release -p bhserve-core </dev/null)
 BIN="$CARGO_TARGET_DIR/release/BHServe"
 [ -x "$BIN" ] || { echo "✗ binary not found: $BIN" >&2; exit 1; }
 
@@ -29,7 +30,8 @@ PKG="$STAGE/bhserve"
 mkdir -p "$PKG/DEBIAN" "$PKG/usr/lib/bhserve/engine" "$PKG/usr/bin" "$PKG/usr/share/applications"
 
 install -m 0755 "$BIN" "$PKG/usr/lib/bhserve/BHServe"
-strip "$PKG/usr/lib/bhserve/BHServe" || true
+install -m 0755 "$CARGO_TARGET_DIR/release/bhserve-engine" "$PKG/usr/lib/bhserve/engine/bhserve-engine"
+strip "$PKG/usr/lib/bhserve/BHServe" "$PKG/usr/lib/bhserve/engine/bhserve-engine" || true
 for f in bhserve platform-linux.sh adminer-login.php mongo-admin.php; do tr -d '\r' < "$ROOT/engine/$f" > "$PKG/usr/lib/bhserve/engine/$f"; done
 chmod 0755 "$PKG/usr/lib/bhserve/engine/bhserve"
 for n in nginx apache2; do install -m 0755 "$ROOT/engine/as-user.sh" "$PKG/usr/lib/bhserve/engine/$n-as-user"; done

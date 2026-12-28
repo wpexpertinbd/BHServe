@@ -11,6 +11,7 @@ on:
     paths: &inputs
       - "app/**"
       - "engine/**"
+      - "crates/**"
       - "linux/build.sh"        # the .deb takes its postinst from here
       - "linux/packaging/**"
       - "linux/tests/**"
@@ -52,11 +53,14 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci && npm test && npm run build
         working-directory: app
-      - run: cargo test -p bhserve
+      - run: cargo test -p bhserve -p bhserve-core
+      - run: cargo clippy -p bhserve-core --all-targets -- -D warnings
       - name: engine parses
         run: bash -n engine/bhserve && bash -n engine/platform-linux.sh && php -l engine/adminer-login.php && php -l engine/mongo-admin.php
       - name: engine logic (sites, settings, removal)
         run: engine/tests/engine.sh
+      - name: the old and the new engine answer the same
+        run: cargo build -p bhserve-core && engine/tests/compare.sh --here
 
   linux:
     name: Linux .deb (${{ matrix.arch }})
@@ -84,7 +88,7 @@ jobs:
         run: |
           deb=$(ls app/dist-linux/*.deb)
           dpkg-deb -c "$deb" > /tmp/files; dpkg-deb -e "$deb" /tmp/control
-          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,platform-linux.sh,adminer-login.php,mongo-admin.php,nginx-as-user,apache2-as-user} \
+          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,bhserve-engine,platform-linux.sh,adminer-login.php,mongo-admin.php,nginx-as-user,apache2-as-user} \
                    share/applications/com.biswashost.bhserve.desktop share/polkit-1/actions/com.biswashost.bhserve.policy; do
             grep -qE " \./usr/${f//./\\.}\$" /tmp/files || { echo "missing: /usr/$f"; exit 1; }
           done
@@ -124,7 +128,8 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 8.0.x }
-      - run: cargo test -p bhserve
+      - run: cargo test -p bhserve -p bhserve-core
+      - run: cargo clippy -p bhserve-core --all-targets -- -D warnings; cargo build -p bhserve-core
       - name: engine logic (sites, settings, removal, updates)
         run: dotnet run --project windows/tests/BHServe.Core.Tests -c Release
       - name: Inno Setup
@@ -151,8 +156,10 @@ jobs:
         timeout-minutes: 12
         run: |
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # a real user folder: initdb needs the user's own rights
-          $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path
+          $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path; $new = (Resolve-Path "target.noindex\debug\bhserve-engine.exe").Path
           & $cli init; if ($LASTEXITCODE -ne 0) { throw "init" }
+          function Same($what) { windows\tests\compare.ps1 -Old $cli -New $new -What $what }
+          Same "fresh folder"
           Stop-Service W3SVC, MySQL* -Force -ErrorAction SilentlyContinue
           foreach ($k in "nginx", "mariadb", "mkcert", "php@8.5", "apache", "redis", "memcached", "mailpit", "postgresql", "mongodb") { & $cli install $k; if ($LASTEXITCODE -ne 0) { throw "install $k" } }
           foreach ($k in "nginx", "mariadb", "php@8.5", "apache", "redis", "memcached", "mailpit", "postgresql", "mongodb") {
@@ -163,9 +170,25 @@ jobs:
             $p.WaitForExit(); "$($o.Result) $($e.Result)"; if ($p.ExitCode -ne 0) { throw "start $k failed" }
           }
           foreach ($port in 80, 3306, 8080, 6379, 11211, 8025, 5432, 27017) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port" } }
+          Same "everything runs"
           # Remove with files and database: only what was shown, and only what BHServe made.
           & $cli db create mine; if ($LASTEXITCODE -ne 0) { throw "db create" }
           foreach ($n in "e2e", "mine") { & $cli site add $n --type php --server nginx --https off; if ($LASTEXITCODE -ne 0) { throw "site add $n" } }
+          & $cli site subdomain add e2e api; & $cli secure e2e.test; & $cli site add ap --type php --server apache --https off; & $cli site disable mine
+          $d = "$env:LOCALAPPDATA\BHServe"; $r = "$d\run"; New-Item -ItemType Directory -Force "$d\node-sites", "$d\py-sites" | Out-Null
+          '{"Name":"nx","Frontend":{"Dir":"C:/a b","Cmd":"npm run dev","Port":80},"Backend":{"Dir":"C:/b","Cmd":"x \"y\"","Port":81},"ApiPath":"/api|storage"}' | Set-Content "$d\node-sites\nx.json"
+          '{"Name":"px","Dir":"C:/p","Port":80}' | Set-Content "$d\py-sites\px.json"
+          foreach ($n in "nx node", "px python", "odd proxy") { $n, $k = $n -split " "; "# BHServe site: $n  ($n.test)  php=- server=$k`nserver { server_name $n.test www.$n.test;`n}" | Set-Content "$d\nginx\sites\$n.conf.disabled" }
+          $app = Start-Process ping "-n 90 127.0.0.1" -PassThru -WindowStyle Hidden
+          foreach ($f in "nodesite-nx-frontend", "nodesite-nx-backend", "pysite-px") { "{""pid"":$($app.Id),""port"":80}" | Set-Content "$r\$f.json" }
+          "$($app.Id)" | Set-Content "$r\tunnel-e2e.pid"; "https://a.trycloudflare.com" | Set-Content "$r\tunnel-e2e.url"
+          Same "sites of every kind"
+          $s = (& $new api | ConvertFrom-Json).sites; $by = @{}; $s | ForEach-Object { $by[$_.name] = $_ }
+          if (-not $by.nx.feRunning -or $by.nx.beRunning -or -not $by.px.pyRunning -or -not $by.e2e.tunnel -or $by.ap.server -ne "apache" -or $by.mine.enabled) { throw "(control) $($s | ConvertTo-Json)" }
+          (Get-Item "$r\pysite-px.json").LastWriteTime = (Get-Date).AddMinutes(-5); Same "a number that belongs to another program"
+          if (((& $new api | ConvertFrom-Json).sites | Where-Object name -eq px).pyRunning) { throw "(control) an old number counts as running" }
+          Remove-Item "$d\nginx\sites\*.disabled" -Include nx.*, px.*, odd.*; Remove-Item "$d\node-sites\nx.json", "$d\py-sites\px.json", "$r\nodesite-nx-*", "$r\pysite-px*", "$r\tunnel-e2e*"
+          & $cli site rm ap; & $cli site enable mine; if ($LASTEXITCODE -ne 0) { throw "site enable" }
           $plan = & $cli site plan e2e --json | ConvertFrom-Json
           if (-not $plan.files.delete -or -not $plan.database.delete -or $plan.database.name -ne "e2e") { throw "plan: $($plan | ConvertTo-Json)" }
           if ((& $cli site plan mine --json | ConvertFrom-Json).database.delete) { throw "a database from before the site would go" }
@@ -181,6 +204,9 @@ jobs:
           Copy-Item $src $other -Recurse; (Get-Content "$other\conf\nginx.conf") -replace "listen +80;", "listen 127.0.0.1:8099;" | Set-Content -Encoding ascii "$other\conf\nginx.conf"
           $foreign = Start-Process "$other\nginx.exe" -WorkingDirectory $other -PassThru -WindowStyle Hidden; Start-Sleep 2
           if (-not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "the other nginx did not start (test)" }
+          & $cli stop nginx; Same "only somebody else's nginx runs"
+          if (((& $new api | ConvertFrom-Json).services | Where-Object key -eq nginx).running) { throw "(control) somebody else's nginx counts as ours" }
+          & $cli start nginx; if ($LASTEXITCODE -ne 0) { throw "start nginx" }
           foreach ($k in "nginx", "mailpit", "php@8.5") { & $cli update $k; if ($LASTEXITCODE -ne 0) { throw "update $k" } }
           Start-Sleep 2   # the update itself brings back what ran
           foreach ($port in 80, 8025) { if (-not (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)) { throw "nothing on port $port after the update" } }
@@ -237,7 +263,7 @@ jobs:
           }
           if (-not (Select-String $h -Pattern "myadminer" -Quiet)) { throw "another site's address was removed" }
           & $cli db drop shopm --engine mongodb; if ($LASTEXITCODE -ne 0) { throw "mongodb drop" }
-          & $cli stop all
+          & $cli stop all; Same "everything stopped"
           if (Get-Process mongod -ErrorAction SilentlyContinue) { throw "mongodb still runs after stop all" }
           if (Get-NetTCPConnection -State Listen -LocalPort 80 -ErrorAction SilentlyContinue) { throw "our nginx still runs after stop all" }
           if ($foreign.HasExited -or -not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "stop all ended somebody else's nginx" }
@@ -283,6 +309,8 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
       - name: engine logic (sites, settings, removal) with the Mac's own bash
         run: engine/tests/engine.sh
+      - name: the old and the new engine answer the same
+        run: cargo build -p bhserve-core && engine/tests/compare.sh
       - run: npm ci && npx tauri build --bundles app
         working-directory: app
 

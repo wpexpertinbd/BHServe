@@ -1,5 +1,5 @@
-//! Drives the EXISTING BHServe engine CLI (Phase 1 of the Rust/Tauri move):
-//! macOS + Linux = the bash engine `engine/bhserve`, Windows = `bhserve.exe` (C# CLI).
+//! Drives the BHServe engine. What has moved to Rust (crates/bhserve-core: the status and the logs) is answered right
+//! here; everything else goes to the old engine: macOS + Linux = bash `engine/bhserve`, Windows = `bhserve.exe` (C#).
 //! The GUI only ever asks for `api` (JSON snapshot) or runs one engine verb.
 //!
 //! Security model: the webview loads only bundled code under a strict CSP, but every Tauri command
@@ -39,6 +39,8 @@ pub struct RunResult {
 
 pub struct Engine {
     pub path: PathBuf,
+    /// Another engine was asked for (BHSERVE_ENGINE): then it answers everything.
+    pub foreign: bool,
 }
 
 impl Engine {
@@ -47,7 +49,7 @@ impl Engine {
     pub fn locate(resource_dir: Option<PathBuf>) -> Engine {
         if let Ok(e) = std::env::var("BHSERVE_ENGINE") {
             if !e.is_empty() && Path::new(&e).exists() {
-                return Engine { path: PathBuf::from(e) };
+                return Engine { path: PathBuf::from(e), foreign: true };
             }
         }
         let exe_name = if cfg!(windows) { "bhserve.exe" } else { "bhserve" };
@@ -69,10 +71,10 @@ impl Engine {
         cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine").join(exe_name));
         for c in &cands {
             if c.is_file() {
-                return Engine { path: c.clone() };
+                return Engine { path: c.clone(), foreign: false };
             }
         }
-        Engine { path: cands.pop().unwrap_or_else(|| exe_name.into()) }
+        Engine { path: cands.pop().unwrap_or_else(|| exe_name.into()), foreign: false }
     }
 
     fn base_cmd(&self, elevate: bool) -> Result<Command, String> {
@@ -135,6 +137,12 @@ impl Engine {
         }
         if args.iter().any(|a| a.contains('\0')) {
             return Err("invalid argument".into());
+        }
+        if !self.foreign && !want_admin {
+            if let Some(o) = bhserve_core::Ctx::detect().and_then(|ctx| bhserve_core::read(&ctx, args)) {
+                let text = |b: &[u8]| strip_ansi(&String::from_utf8_lossy(b));
+                return Ok(RunResult { ok: o.code == 0, code: o.code, stdout: text(&o.stdout), stderr: text(&o.stderr) });
+            }
         }
         let elevate = if cfg!(target_os = "linux") {
             // The page cannot ask for root on Linux: the GTK app never forces it, and a forced
@@ -391,7 +399,7 @@ mod tests {
 
     #[test]
     fn unknown_verb_and_env_refused() {
-        let e = Engine { path: "/nonexistent".into() };
+        let e = Engine { path: "/nonexistent".into(), foreign: true };
         assert!(e.run(&v(&["rm", "-rf"]), &[], false).is_err());
         assert!(e.run(&v(&["api"]), &[("PATH".into(), "/tmp".into())], false).is_err());
     }

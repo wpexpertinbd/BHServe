@@ -1,0 +1,281 @@
+//! How the Windows engine reads its files. No Windows calls here, so these rules are tested on every system.
+
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+// ── settings ────────────────────────────────────────────────────────────────
+
+/// `config\bhserve.json`. A missing or damaged file means the defaults, all of them, as C# reads it.
+pub struct Settings {
+    pub tld: String,
+    pub http_port: i32,
+    pub https_port: i32,
+    pub default_php: String,
+    pub default_web: String,
+    pub sites_root: String,
+    pub start_on_launch: bool,
+}
+
+impl Settings {
+    pub fn read(text: &str, user_folder: &Path, variable: &dyn Fn(&str) -> Option<String>) -> Settings {
+        let v = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok().filter(right_types).unwrap_or_else(|| json!({}));
+        let text = |k: &str, default: &str| v.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
+        let port = |k: &str, default| v.get(k).and_then(Value::as_i64).and_then(|p| p.try_into().ok()).unwrap_or(default);
+        Settings {
+            tld: text("tld", "test"),
+            http_port: port("http_port", 80),
+            https_port: port("https_port", 443),
+            default_php: php_key(&text("default_php", "8.5")),
+            default_web: text("default_web", "nginx"),
+            sites_root: match v.get("sites_root").and_then(Value::as_str) {
+                Some(s) => expand(s, variable),
+                None => user_folder.join("BHServe").join("www").to_string_lossy().into_owned(),
+            },
+            start_on_launch: v.get("start_services_on_launch").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
+}
+
+fn right_types(v: &Value) -> bool {
+    let all = |keys: &[&str], ok: fn(&Value) -> bool| keys.iter().all(|k| v.get(k).is_none_or(ok));
+    let int = |v: &Value| v.as_i64().is_some_and(|n| i32::try_from(n).is_ok());
+    v.is_object()
+        && all(&["tld", "default_php", "default_web", "sites_root", "root_password"], Value::is_string)
+        && all(&["autostart", "minimize_to_tray", "auto_update", "start_services_on_launch"], Value::is_boolean)
+        && all(&["http_port", "https_port", "dashboard_page_size", "sites_page_size", "databases_page_size", "apps_page_size"], int)
+}
+
+/// "8.5", "php@8.5" and " 8.5 " are the same version.
+pub fn php_key(v: &str) -> String {
+    match v.trim() {
+        "" | "default" => "php@8.5".into(),
+        "php" => "php".into(),
+        v if v.starts_with("php@") => v.into(),
+        v => format!("php@{v}"),
+    }
+}
+
+/// %NAME% becomes its value; an unknown name stays as it is.
+fn expand(s: &str, variable: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push_str(before);
+        match after.split_once('%').and_then(|(name, tail)| Some((variable(name).filter(|_| !name.is_empty())?, tail))) {
+            Some((value, tail)) => {
+                out.push_str(&value);
+                rest = tail;
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out + rest
+}
+
+// ── sites ───────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Vhost {
+    /// nginx, apache, node, python, proxy, or "" for a file BHServe did not write.
+    pub kind: String,
+    pub domain: String,
+    pub aliases: Vec<String>,
+    pub root: String,
+    pub php: String,
+    pub secure: bool,
+}
+
+/// Where Apache listens behind nginx.
+const APACHE_PORT: &str = "8080";
+
+impl Vhost {
+    /// `apache` = Apache's own file of this site, "" without one.
+    pub fn parse(text: &str, apache: &str) -> Vhost {
+        let names = after_word(text, "server_name").and_then(|v| v.split_once(';')).map(|(v, _)| v).unwrap_or_default();
+        let mut hosts = names.split_whitespace().filter(|h| *h != "_").map(str::to_string);
+        let head = text.lines().map(str::trim_start).find(|l| l.starts_with("# BHServe site:")).unwrap_or_default();
+        let mut kind: String = head
+            .match_indices("server=")
+            .find(|(i, _)| !head.get(..*i).unwrap_or_default().ends_with(word))
+            .map(|(i, m)| head.get(i + m.len()..).unwrap_or_default().chars().take_while(|c| word(*c)).collect())
+            .unwrap_or_default();
+        let mut root = root(text);
+        let mut php = value(text, "php=");
+        let port: String = text
+            .split_once("proxy_pass http://127.0.0.1:")
+            .map(|(_, v)| v.chars().take_while(char::is_ascii_digit).collect())
+            .unwrap_or_default();
+        if !head.is_empty() && kind.is_empty() {
+            kind = if root.is_empty() { "proxy" } else { "nginx" }.into();
+        }
+        // Up to 2.0.2 a new port or HTTPS on/off rewrote an Apache site as a plain proxy to Apache and lost its folder
+        // and PHP. Apache's own file still has both.
+        if kind == "proxy" && port == APACHE_PORT && !apache.is_empty() {
+            kind = "apache".into();
+            root = document_root(apache);
+            php = value(apache, "php=");
+        }
+        if php.is_empty() {
+            php = "php".into();
+        }
+        let domain = hosts.next().unwrap_or_default();
+        Vhost { kind, domain, aliases: hosts.collect(), root, php, secure: text.contains("ssl_certificate ") }
+    }
+}
+
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+/// What follows a word and at least one space.
+fn after_word<'a>(text: &'a str, w: &str) -> Option<&'a str> {
+    text.match_indices(w).find_map(|(i, _)| text.get(i + w.len()..)?.strip_prefix(char::is_whitespace)).map(str::trim_start)
+}
+/// The value after the first `key`, up to a space.
+fn value(text: &str, key: &str) -> String {
+    text.match_indices(key)
+        .filter_map(|(i, _)| text.get(i + key.len()..)?.split(char::is_whitespace).next())
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+fn root(text: &str) -> String {
+    let line = text.lines().find_map(|l| {
+        let v = l.trim_start().strip_prefix("root")?.strip_prefix(char::is_whitespace)?;
+        Some(v.split_once(';')?.0).filter(|v| !v.is_empty())
+    });
+    line.unwrap_or_default().trim().trim_matches('"').to_string()
+}
+fn document_root(apache: &str) -> String {
+    let line = apache.lines().map(str::trim_start).find_map(|l| {
+        let (key, v) = l.split_once(char::is_whitespace)?;
+        let v = v.trim_start().strip_prefix('"')?.split_once('"')?.0;
+        (key.eq_ignore_ascii_case("DocumentRoot") && !v.is_empty()).then_some(v)
+    });
+    line.unwrap_or_default().to_string()
+}
+
+/// The site names with their files, a switched-on one before a switched-off one of the same name.
+pub fn sites(dir: &Path) -> Vec<(String, PathBuf, bool)> {
+    let files = std::fs::read_dir(dir).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
+    let mut v: Vec<(String, PathBuf, bool)> = Vec::new();
+    for (ending, on) in [(".conf", true), (".conf.disabled", false)] {
+        for f in files.iter().filter(|f| f.path().is_file()) {
+            if let Some(name) = f.file_name().to_string_lossy().strip_suffix(ending) {
+                if !v.iter().any(|(n, ..)| n == name) {
+                    v.push((name.to_string(), f.path(), on));
+                }
+            }
+        }
+    }
+    v.sort_by_key(|(n, ..)| n.to_lowercase());
+    v
+}
+
+/// "/api| storage/" → "api|storage". Names that can't be a path are left out.
+pub fn api_paths(list: &str) -> String {
+    let mut v: Vec<&str> = Vec::new();
+    for p in list.split('|').map(|p| p.trim().trim_matches('/')) {
+        let plain = p.split('/').all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)));
+        if plain && !p.contains("..") && !v.contains(&p) {
+            v.push(p);
+        }
+    }
+    v.join("|")
+}
+
+// ── programs ────────────────────────────────────────────────────────────────
+
+/// Is there a program of this name somewhere below the folder? (`bin\nginx\nginx-1.31.2\nginx.exe`)
+pub fn has_program(dir: &Path, name: &str) -> bool {
+    let mut level = vec![dir.to_path_buf()];
+    // By levels: the programs are near the top, the many small files far below. A link in a circle ends too.
+    for _ in 0..12 {
+        let mut next = Vec::new();
+        for f in level.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+            let link = f.file_type().is_ok_and(|t| t.is_symlink());
+            if (link && f.path().is_dir()) || f.file_type().is_ok_and(|t| t.is_dir()) {
+                next.push(f.path());
+            } else if f.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+                return true;
+            }
+        }
+        level = next;
+    }
+    false
+}
+
+/// Is the program inside the folder? (C:\bin2\x is not inside C:\bin.)
+pub fn is_under(path: &str, dir: &str) -> bool {
+    let plain = |p: &str| p.trim_start_matches(r"\\?\").replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let dir = plain(dir);
+    !dir.is_empty() && plain(path).strip_prefix(&dir).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Was this the process a run file was written for? The file is written right after the start: a process that began at
+/// another time only got the same number. Both in seconds.
+pub fn started_with(process: f64, file: f64) -> bool {
+    process > file - 30.0 && process < file + 0.1
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn settings(t: &str) -> Settings {
+        Settings::read(t, Path::new("/u"), &|n| (n == "USERPROFILE").then(|| "C:\\Users\\a b".into()))
+    }
+
+    #[test]
+    fn settings_or_all_defaults() {
+        let s = settings("\u{feff}{\"tld\":\"dev\",\"http_port\":8080,\"default_php\":\"8.4\",\"sites_root\":\"%USERPROFILE%\\\\www 100% %NO%\",\"start_services_on_launch\":true,\"other\":1}");
+        assert_eq!((s.tld.as_str(), s.http_port, s.https_port, s.default_php.as_str()), ("dev", 8080, 443, "php@8.4"));
+        assert_eq!(s.sites_root, "C:\\Users\\a b\\www 100% %NO%");
+        assert!(s.start_on_launch && s.default_web == "nginx");
+        for bad in ["", "{", "[]", "{\"tld\":\"dev\",\"http_port\":\"80\"}", "{\"tld\":\"dev\",\"https_port\":4.5}", "{\"tld\":null}"] {
+            let s = settings(bad);
+            assert_eq!((s.tld.as_str(), s.http_port), ("test", 80), "{bad}");
+        }
+        assert_eq!(php_key(" php@8.1"), "php@8.1");
+    }
+
+    #[test]
+    fn sites_of_every_kind() {
+        let v = Vhost::parse("# BHServe site: a  (a.test)  php=php@8.4 server=nginx\nserver_name a.test  b.a.test _;\n  root \"C:/My Sites/a\";\nssl_certificate \"x\";", "");
+        assert_eq!(v, Vhost { kind: "nginx".into(), domain: "a.test".into(), aliases: vec!["b.a.test".into()], root: "C:/My Sites/a".into(), php: "php@8.4".into(), secure: true });
+        let lost = "# BHServe site: a  (a.test)  php=- server=proxy -> 127.0.0.1:8080\nserver_name a.test;\nproxy_pass http://127.0.0.1:8080;";
+        assert_eq!(Vhost::parse(lost, "").kind, "proxy");
+        let v = Vhost::parse(lost, "# BHServe php=php@8.1\n  documentroot \"C:/x y\"\n");
+        assert_eq!((v.kind.as_str(), v.root.as_str(), v.php.as_str()), ("apache", "C:/x y", "php@8.1"));
+        assert_eq!(Vhost::parse("server { server_name x.test; }", ""), Vhost { domain: "x.test".into(), php: "php".into(), ..Default::default() });
+        assert_eq!(Vhost::parse("# BHServe site: old\nroot C:/a;", "").kind, "nginx");
+        assert_eq!(Vhost::parse("", "").domain, "");
+    }
+
+    #[test]
+    fn ours_or_not() {
+        assert!(is_under(r"C:\Users\A\AppData\bin\nginx\nginx.exe", "c:/users/a/appdata/bin/nginx/"));
+        assert!(is_under(r"C:\b\php\8.4\php-cgi.exe", r"\\?\C:\b\php\8.4"));
+        assert!(!is_under(r"C:\bin2\x.exe", r"C:\bin") && !is_under("x", "") && !is_under(r"C:\bin", r"C:\bin"));
+        assert!(started_with(100.0, 100.2) && started_with(71.0, 100.0));
+        assert!(!started_with(69.0, 100.0) && !started_with(100.2, 100.0));
+        assert_eq!(api_paths("/api| storage/ |a/b|../x|a b|api|"), "api|storage|a/b");
+    }
+
+    #[test]
+    fn files_are_found() {
+        let d = std::env::temp_dir().join(format!("bhserve-win-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("nginx/nginx-1.31/conf")).unwrap();
+        std::fs::write(d.join("nginx/nginx-1.31/Nginx.exe"), "").unwrap();
+        assert!(has_program(&d.join("nginx"), "nginx.exe") && !has_program(&d.join("nginx"), "httpd.exe") && !has_program(&d.join("no"), "x"));
+        for f in ["b.conf", "A.conf.disabled", "b.conf.disabled", "c.txt"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let s: Vec<_> = sites(&d).into_iter().map(|(n, _, on)| (n, on)).collect();
+        assert_eq!(s, [("A".to_string(), false), ("b".to_string(), true)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

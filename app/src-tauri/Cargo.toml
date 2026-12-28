@@ -25,6 +25,7 @@ objc2 = "0.6"   # both: the versions Tauri already uses
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
 
 [dependencies]
+bhserve-core = { path = "../../crates/bhserve-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"

@@ -3,6 +3,17 @@
 # Engine CLI. Manages PHP / Nginx / Apache / DBs / *.test / HTTPS over Homebrew.
 set -euo pipefail
 
+# The status and the logs are read by the new engine (crates/bhserve-core), which lies next to this file. Not as root:
+# administrator work stays here for now. 0 and 1 are its answers; with anything else (64 = "not mine", or a program that
+# does not run on this computer) it has printed nothing and the code below does the work.
+case "${1:-}" in api|status|doctor|logs)
+  bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"; bh_new="$(dirname "$bh_new")/bhserve-engine"
+  if [ -x "$bh_new" ] && [ "$(id -u)" != 0 ]; then
+    bh_code=0; "$bh_new" "$@" || bh_code=$?
+    case "$bh_code" in 0|1) exit "$bh_code" ;; esac
+  fi ;;
+esac
+
 # When launched from a .app bundle (Finder), PATH is minimal and lacks Homebrew.
 # Prepend the usual brew locations so `brew`, clients, etc. resolve either way.
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"

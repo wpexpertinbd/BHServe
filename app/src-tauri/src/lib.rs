@@ -28,7 +28,9 @@ async fn engine_api() -> Result<serde_json::Value, String> {
         .await
         .map_err(|e| e.to_string())??;
     if !r.ok {
-        return Err(if r.stderr.trim().is_empty() { format!("engine exited {}", r.code) } else { r.stderr });
+        // bash prints its errors to stdout
+        let why = [r.stderr.trim(), r.stdout.trim()].into_iter().find(|t| !t.is_empty()).map(|t| t.trim_start_matches("✗ ").to_string());
+        return Err(why.unwrap_or_else(|| format!("engine exited {}", r.code)));
     }
     // The engine may print a warning line before the JSON; parse from the first '{'.
     let s = r.stdout.find('{').map(|i| &r.stdout[i..]).unwrap_or("");

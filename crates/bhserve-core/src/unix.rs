@@ -1,0 +1,672 @@
+//! The status on macOS and Linux: `api`, `status` and `doctor`.
+
+use crate::processes::{output_of, succeeds, Processes};
+use crate::site::{tool_version, uses_bare_php, SiteFile};
+use crate::{versions, Ctx, Output, NOT_INITIALIZED};
+use serde_json::{json, Map, Value};
+use std::ffi::CString;
+use std::fmt::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+const MAC: bool = cfg!(target_os = "macos");
+const SUDOERS: &str = "/etc/sudoers.d/bhserve";
+const PORT_RULES: &str = "/etc/pf.anchors/com.biswashost.bhserve";
+const PORT_DAEMON: &str = "/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist";
+const LINUX_PORTS: &str = "/etc/sysctl.d/60-bhserve.conf";
+
+pub fn is_root() -> bool {
+    // SAFETY: it takes nothing and can't fail.
+    unsafe { libc::geteuid() == 0 }
+}
+fn executable(p: &Path) -> bool {
+    let Ok(c) = CString::new(p.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `c` is a valid, ended string for the whole call.
+    p.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+}
+fn read(p: impl AsRef<Path>) -> Option<String> {
+    std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+/// The files of a folder with this ending, in the order of their names (no hidden ones), with the name before it.
+fn files(dir: &Path, ending: &str) -> Vec<(String, PathBuf)> {
+    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|f| (f.file_name().to_string_lossy().into_owned(), f.path())).collect())
+        .unwrap_or_default();
+    v.retain(|(n, p)| !n.starts_with('.') && n.ends_with(ending) && p.exists());
+    v.sort();
+    v.into_iter().map(|(n, p)| (n.strip_suffix(ending).unwrap_or(&n).to_string(), p)).collect()
+}
+
+// ── services ────────────────────────────────────────────────────────────────
+
+struct Service {
+    key: String,
+    /// The package that brings it.
+    formula: String,
+    /// The program that tells whether it is installed, and its version.
+    bin: PathBuf,
+    role: &'static str,
+}
+
+/// key, package, program below the prefix, role
+type Row = (&'static str, &'static str, &'static str, &'static str);
+const MAC_SERVICES: &[Row] = &[
+    ("php", "php", "bin/php", "php"),
+    ("php@8.6", "php", "opt/php/bin/php", "php"),
+    ("php@8.5", "php@8.5", "opt/php@8.5/bin/php", "php"),
+    ("php@8.4", "php@8.4", "opt/php@8.4/bin/php", "php"),
+    ("php@8.3", "php@8.3", "opt/php@8.3/bin/php", "php"),
+    ("php@8.2", "php@8.2", "opt/php@8.2/bin/php", "php"),
+    ("php@8.1", "php@8.1", "opt/php@8.1/bin/php", "php"),
+    ("php@8.0", "shivammathur/php/php@8.0", "opt/php@8.0/bin/php", "php"),
+    ("php@7.4", "shivammathur/php/php@7.4", "opt/php@7.4/bin/php", "php"),
+    ("nginx", "nginx", "bin/nginx", "web"),
+    ("httpd", "httpd", "bin/httpd", "web"),
+    ("mariadb", "mariadb", "opt/mariadb/bin/mariadb", "db"),
+    ("mysql", "mysql", "opt/mysql/bin/mysql", "db"),
+    ("postgresql@17", "postgresql@17", "opt/postgresql@17/bin/postgres", "db"),
+    ("mongodb", "mongodb-community", "opt/mongodb-community/bin/mongod", "db"),
+    ("redis", "redis", "bin/redis-server", "cache"),
+    ("memcached", "memcached", "bin/memcached", "cache"),
+    ("dnsmasq", "dnsmasq", "sbin/dnsmasq", "dns"),
+    ("mkcert", "mkcert", "bin/mkcert", "tls"),
+    ("mailpit", "mailpit", "bin/mailpit", "mail"),
+    ("fnm", "fnm", "bin/fnm", "node"),
+    ("python", "python@3.13", "opt/python@3.13/bin/python3.13", "python"),
+];
+/// @PG@ is the PostgreSQL version of this computer.
+const LINUX_SERVICES: &[Row] = &[
+    ("php@8.6", "php8.6-fpm", "usr/sbin/php-fpm8.6", "php"),
+    ("php@8.5", "php8.5-fpm", "usr/sbin/php-fpm8.5", "php"),
+    ("php@8.4", "php8.4-fpm", "usr/sbin/php-fpm8.4", "php"),
+    ("php@8.3", "php8.3-fpm", "usr/sbin/php-fpm8.3", "php"),
+    ("php@8.2", "php8.2-fpm", "usr/sbin/php-fpm8.2", "php"),
+    ("php@8.1", "php8.1-fpm", "usr/sbin/php-fpm8.1", "php"),
+    ("php@8.0", "php8.0-fpm", "usr/sbin/php-fpm8.0", "php"),
+    ("php@7.4", "php7.4-fpm", "usr/sbin/php-fpm7.4", "php"),
+    ("nginx", "nginx", "usr/sbin/nginx", "web"),
+    ("httpd", "apache2", "usr/sbin/apache2", "web"),
+    ("openlitespeed", "openlitespeed", "usr/local/lsws/bin/lswsctrl", "web"),
+    ("mariadb", "mariadb-server", "usr/sbin/mariadbd", "db"),
+    ("mysql", "mysql-server", "usr/sbin/mysqld", "db"),
+    ("postgresql@@PG@", "postgresql-@PG@", "usr/lib/postgresql/@PG@/bin/postgres", "db"),
+    ("mongodb", "mongodb-org-server", "usr/bin/mongod", "db"),
+    ("redis", "redis-server", "usr/bin/redis-server", "cache"),
+    ("memcached", "memcached", "usr/bin/memcached", "cache"),
+    ("dnsmasq", "dnsmasq", "usr/sbin/dnsmasq", "dns"),
+    ("mkcert", "mkcert", "usr/bin/mkcert", "tls"),
+    ("mailpit", "mailpit", "usr/local/bin/mailpit", "mail"),
+    ("fnm", "fnm", "usr/local/bin/fnm", "node"),
+    ("python", "python3-venv", "usr/bin/python3", "python"),
+];
+
+/// The computer's own packages: Homebrew's folder on macOS, `/` on Linux.
+struct Packages {
+    prefix: PathBuf,
+    /// Homebrew is there (Linux needs none: always).
+    found: bool,
+    /// Linux: the packages dpkg calls installed, of the few whose program does not tell.
+    dpkg: Vec<String>,
+}
+
+impl Packages {
+    fn detect() -> Packages {
+        if !MAC {
+            let list = output_of("dpkg-query", &["-W", "-f=${Package} ${Status}\n", "mariadb-server", "mysql-server*", "python3-venv"]);
+            let dpkg = list.lines().filter(|l| l.contains("ok installed")).filter_map(|l| l.split(' ').next()).map(str::to_string);
+            return Packages { prefix: "/".into(), found: true, dpkg: dpkg.collect() };
+        }
+        // An app opened from the Finder has no Homebrew in its PATH.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let usual = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"].map(PathBuf::from);
+        let brew = usual.into_iter().chain(std::env::split_paths(&path)).find(|d| executable(&d.join("brew")));
+        let prefix = brew.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        Packages { found: prefix.is_some(), prefix: prefix.unwrap_or_else(|| "/opt/homebrew".into()), dpkg: Vec::new() }
+    }
+
+    fn services(&self) -> Vec<Service> {
+        let pg = if MAC { String::new() } else { postgres_version() };
+        let rows = if MAC { MAC_SERVICES } else { LINUX_SERVICES };
+        rows.iter()
+            .map(|(key, formula, bin, role)| Service {
+                key: key.replace("@PG@", &pg),
+                formula: formula.replace("@PG@", &pg),
+                bin: self.prefix.join(bin.replace("@PG@", &pg)),
+                role,
+            })
+            .collect()
+    }
+
+    fn installed(&self, s: &Service) -> bool {
+        let has = |p: fn(&str) -> bool| self.dpkg.iter().any(|d| p(d));
+        match s.key.as_str() {
+            // MariaDB brings a `mysqld` too, and Python itself is always there.
+            "mariadb" if !MAC => has(|d| d == "mariadb-server"),
+            "mysql" if !MAC => has(|d| d.starts_with("mysql-server")),
+            "python" if !MAC => has(|d| d == "python3-venv"),
+            _ => executable(&s.bin),
+        }
+    }
+}
+
+/// The installed one, else the one this Ubuntu or Debian ships.
+fn postgres_version() -> String {
+    let installed = std::fs::read_dir("/usr/lib/postgresql").ok().and_then(|d| {
+        d.flatten()
+            .filter(|v| executable(&v.path().join("bin/postgres")))
+            .filter_map(|v| v.file_name().to_string_lossy().parse::<u32>().ok())
+            .max()
+    });
+    if let Some(v) = installed {
+        return v.to_string();
+    }
+    let os = read("/etc/os-release").unwrap_or_default();
+    let field = |k: &str| os.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim_matches(['"', '\'']).to_string();
+    match format!("{}{}", field("ID="), field("VERSION_ID=")).as_str() {
+        "ubuntu22.04" => "14".into(),
+        "ubuntu24.04" => "16".into(),
+        "ubuntu26.04" => "18".into(),
+        "debian12" => "15".into(),
+        "debian13" => "17".into(),
+        _ => {
+            let shipped = output_of("apt-cache", &["depends", "postgresql"]);
+            let v = shipped.lines().find_map(|l| l.split_once("Depends: postgresql-")?.1.parse::<u32>().ok());
+            v.unwrap_or(16).to_string()
+        }
+    }
+}
+
+/// The databases, caches and mail catcher that run, by package. macOS: what `brew services list` calls "started", asked
+/// from launchd directly (Homebrew needs 0.7 s for it). Linux: systemd.
+fn background(services: &[(Service, bool)]) -> Vec<String> {
+    let ours = || services.iter().filter(|(s, installed)| matches!(s.role, "db" | "cache" | "mail") && (*installed || MAC)).map(|(s, _)| s);
+    if MAC {
+        let list = output_of("launchctl", &["list"]);
+        let running: Vec<&str> = launchd_running(&list).collect();
+        return ours().filter(|s| running.contains(&s.formula.as_str())).map(|s| s.formula.clone()).collect();
+    }
+    let unit = |s: &Service| match s.key.as_str() {
+        "mongodb" => "mongod".to_string(),
+        "redis" => "redis-server".into(),
+        k if k.starts_with("postgresql@") => "postgresql".into(),
+        k => k.into(),
+    };
+    let units: Vec<String> = ours().map(unit).collect();
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec!["is-active"];
+    args.extend(units.iter().map(String::as_str));
+    let states = output_of("systemctl", &args);
+    ours().zip(states.lines()).filter(|(_, state)| systemd_active(state)).map(|(s, _)| s.formula.clone()).collect()
+}
+fn systemd_active(state: &str) -> bool {
+    matches!(state.trim(), "active" | "reloading" | "refreshing")
+}
+/// "722  0  sh.brew.redis" (before Homebrew 5: homebrew.mxcl.redis). No number: loaded, but not running.
+fn launchd_running(list: &str) -> impl Iterator<Item = &str> {
+    list.lines().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        w.next()?.parse::<u32>().ok().filter(|pid| *pid > 0)?;
+        let label = w.nth(1)?;
+        label.strip_prefix("sh.brew.").or_else(|| label.strip_prefix("homebrew.mxcl."))
+    })
+}
+
+// ── everything that is asked once per snapshot ──────────────────────────────
+
+struct State<'a> {
+    home: &'a Path,
+    /// As written in our servers' command lines.
+    home_text: String,
+    config: Value,
+    packages: Packages,
+    services: Vec<(Service, bool)>,
+    processes: Processes,
+}
+
+impl State<'_> {
+    fn new(ctx: &Ctx, config: Value) -> State<'_> {
+        let packages = Packages::detect();
+        let services = packages.services().into_iter().map(|s| { let i = packages.installed(&s); (s, i) }).collect();
+        State { home: &ctx.home, home_text: format!("{}/", ctx.home.to_string_lossy()), config, packages, services, processes: Processes::now() }
+    }
+
+    fn setting(&self, key: &str, default: &str) -> String {
+        match self.config.get(key) {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => default.to_string(),
+        }
+    }
+    fn is_installed(&self, key: &str) -> bool {
+        self.services.iter().any(|(s, i)| s.key == key && *i)
+    }
+    fn ours(&self, pid_file: &str) -> bool {
+        self.processes.server(&self.home.join("run").join(pid_file), &self.home_text)
+    }
+
+    fn php_running(&self, key: &str) -> bool {
+        self.ours(&format!("php-{}.pid", php_label(key)))
+    }
+
+    /// The default PHP as a key: "8.5" and "php@8.5" are both allowed in the settings.
+    fn default_php(&self) -> String {
+        let v = self.setting("default_php", "8.5");
+        if v == "php" {
+            return v;
+        }
+        let v = v.strip_prefix("php@").unwrap_or(&v);
+        // Linux: the default may not exist for this release. Then it is the newest installed one.
+        if !MAC && !executable(Path::new(&format!("/usr/sbin/php-fpm{v}"))) {
+            if let Some(v) = newest_php(Path::new("/usr/sbin")) {
+                return format!("php@{v}");
+            }
+        }
+        format!("php@{v}")
+    }
+
+    fn enabled(&self, key: &str, chosen: Option<&str>, default_php: &str) -> bool {
+        match chosen {
+            Some(list) => list.lines().any(|l| l == key),
+            // Linux finds *.test through /etc/hosts and keeps dnsmasq off.
+            None => matches!(key, "nginx" | "mariadb") || (MAC && key == "dnsmasq") || key == default_php,
+        }
+    }
+
+    /// Homebrew's unnumbered `php` is one of the numbered versions once more. It is hidden unless something uses it.
+    fn hide_bare_php(&self) -> bool {
+        let Some((bare, true)) = self.services.iter().find(|(s, _)| s.key == "php") else { return false };
+        let mentions = |dir: &str, test: fn(&str) -> bool| {
+            files(&self.home.join(dir), ".conf").iter().any(|(_, f)| read(f).is_some_and(|t| test(&t)))
+        };
+        if self.setting("default_php", "8.5") == "php"
+            || mentions("nginx/sites", uses_bare_php)
+            || mentions("apache/sites", |t| t.contains("php-default.sock"))
+        {
+            return false;
+        }
+        let Ok(real) = bare.bin.canonicalize() else { return false };
+        self.services.iter().any(|(s, i)| *i && s.key.starts_with("php@") && s.bin.canonicalize().is_ok_and(|p| p == real))
+    }
+
+    fn services_json(&self) -> Vec<Value> {
+        let hidden = self.hide_bare_php();
+        let shown: Vec<&(Service, bool)> = self.services.iter().filter(|(s, _)| !(hidden && s.key == "php")).collect();
+        let installed: Vec<PathBuf> = shown.iter().filter(|(_, i)| *i).map(|(s, _)| s.bin.clone()).collect();
+        let mut versions = versions::of(&installed).into_iter();
+        let background = background(&self.services);
+        let chosen = read(self.home.join("config/enabled"));
+        let default_php = self.default_php();
+        let rows = shown.into_iter().map(|(s, installed)| {
+            let running = match s.role {
+                "php" => self.php_running(&s.key),
+                "web" => match s.key.as_str() {
+                    "nginx" => self.ours("nginx.pid"),
+                    "httpd" => self.ours("httpd.pid"),
+                    _ => openlitespeed_running(&self.processes),
+                },
+                // Linux: only a helper there, so it counts as ready once it is installed.
+                "dns" => (!MAC && *installed) || succeeds("pgrep", &["-x", "dnsmasq"]),
+                // Not servers: ready once installed.
+                "tls" | "node" | "python" => *installed,
+                _ => background.contains(&s.formula),
+            };
+            let version = if *installed { versions.next().unwrap_or_default() } else { String::new() };
+            json!({ "key": s.key, "formula": s.formula, "role": s.role, "installed": installed, "running": running,
+                    "enabled": self.enabled(&s.key, chosen.as_deref(), &default_php), "version": version })
+        });
+        rows.collect()
+    }
+
+    fn sites_json(&self) -> Vec<Value> {
+        let dir = self.home.join("nginx/sites");
+        let on = files(&dir, ".conf").into_iter().map(|f| (f, true));
+        let off = files(&dir, ".conf.disabled").into_iter().map(|f| (f, false));
+        on.chain(off).map(|((name, file), enabled)| self.site_json(&name, &read(file).unwrap_or_default(), enabled)).collect()
+    }
+
+    fn site_json(&self, name: &str, text: &str, enabled: bool) -> Value {
+        let s = SiteFile::parse(text);
+        let run = self.home.join("run");
+        let shared = self.processes.server(&run.join(format!("tunnel-{name}.pid")), "cloudflared");
+        let tunnel = if shared { read(run.join(format!("tunnel-{name}.url"))).unwrap_or_default() } else { String::new() };
+        let mut o = Map::new();
+        let mut put = |k: &str, v: Value| drop(o.insert(k.to_string(), v));
+        match s.server.as_str() {
+            "node" => match read(self.home.join(format!("node-sites/{name}.json"))).map(settings) {
+                None => put("node", false.into()),
+                Some(get) => {
+                    let part = |p: &str| self.processes.app(&run.join(format!("node-{name}-{p}.pid")));
+                    put("node", true.into());
+                    put("feRunning", part("fe").into());
+                    put("beRunning", (!get("be_dir").is_empty() && part("be")).into());
+                    for (k, from) in [("fePort", "fe_port"), ("bePort", "be_port"), ("feDir", "fe_dir"), ("beDir", "be_dir"),
+                                      ("feCmd", "fe_cmd"), ("beCmd", "be_cmd"), ("apiPaths", "api_paths")] {
+                        put(k, get(from).into());
+                    }
+                }
+            },
+            "python" => match read(self.home.join(format!("py-sites/{name}.json"))).map(settings) {
+                None => put("python", false.into()),
+                Some(get) => {
+                    put("python", true.into());
+                    put("pyRunning", self.processes.app(&run.join(format!("py-{name}.pid"))).into());
+                    for (k, from) in [("pyPort", "port"), ("pyDir", "dir"), ("pyCmd", "cmd"), ("pyVenv", "venv"), ("pyVer", "pyver")] {
+                        put(k, get(from).into());
+                    }
+                }
+            },
+            _ => {}
+        }
+        let tool = matches!(name, "phpmyadmin" | "adminer" | "mailpit");
+        if tool {
+            put("version", tool_version(name, &s.root).into());
+        }
+        for (k, v) in [
+            ("name", Value::from(name)), ("domain", s.domain.into()), ("aliases", s.aliases.into()), ("php", s.php.into()),
+            ("root", s.root.into()), ("secure", s.secure.into()), ("enabled", enabled.into()), ("server", s.server.into()),
+            ("tunnel", tunnel.trim_end_matches('\n').into()), ("tool", tool.into()),
+        ] {
+            put(k, v);
+        }
+        Value::Object(o)
+    }
+
+    // ── macOS: ports 80 and 443 ─────────────────────────────────────────────
+    /// The system sends the two ports to nginx, which then runs as the user.
+    fn ports_ready(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Some(rules) = read(PORT_RULES).filter(|_| MAC && Path::new(PORT_DAEMON).is_file()) else { return false };
+        let uid = std::fs::metadata(self.home).map(|m| m.uid().to_string()).unwrap_or_default();
+        rules.trim_end_matches('\n') == port_rules(&self.setting("http_port", "80"), &self.setting("https_port", "443"), &uid).trim_end_matches('\n')
+    }
+}
+
+fn port_rules(http: &str, https: &str, uid: &str) -> String {
+    let low: Vec<u32> = [http, https].iter().filter_map(|p| p.parse().ok()).filter(|p| (1..1024).contains(p)).collect();
+    let mut t = String::from("# BHServe: these ports of this computer go to nginx, which runs as you instead of root.\n# Remove with: sudo bhserve helper uninstall\n");
+    for p in &low {
+        let _ = writeln!(t, "rdr on lo0 inet proto tcp from any to 127.0.0.1 port {p} -> 127.0.0.1 port {}", 20000 + p);
+    }
+    for p in &low {
+        let _ = writeln!(t, "block return in quick on lo0 inet proto tcp from any to 127.0.0.1 port {} user != {uid}", 20000 + p);
+    }
+    t
+}
+
+/// Linux: nginx runs as this user, who may use port 80.
+fn linux_without_password() -> bool {
+    // SAFETY: it takes nothing and can't fail.
+    let me = format!("# bhserve-user-uid={}", unsafe { libc::getuid() });
+    let lowest = read("/proc/sys/net/ipv4/ip_unprivileged_port_start").and_then(|p| p.trim().parse().ok()).unwrap_or(1024);
+    lowest <= 80 && read(LINUX_PORTS).is_some_and(|t| t.lines().any(|l| l == me))
+}
+
+fn openlitespeed_running(p: &Processes) -> bool {
+    let answers = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 8088).into(), std::time::Duration::from_millis(500)).is_ok();
+    answers
+        || ["/var/run/openlitespeed.pid", "/tmp/lshttpd/lshttpd.pid"].iter().any(|f| p.server(Path::new(f), ""))
+        || succeeds("pgrep", &["-x", "litespeed"])
+}
+
+fn newest_php(dir: &Path) -> Option<String> {
+    let number = |v: &str| Some((v.split_once('.')?.0.parse::<u32>().ok()?, v.split_once('.')?.1.parse::<u32>().ok()?));
+    let all = std::fs::read_dir(dir).ok()?.flatten();
+    let versions = all.filter_map(|f| f.file_name().to_string_lossy().strip_prefix("php-fpm").and_then(number));
+    versions.max().map(|(major, minor)| format!("{major}.{minor}"))
+}
+fn php_label(key: &str) -> &str {
+    if key == "php" { "default" } else { key.strip_prefix("php@").unwrap_or(key) }
+}
+
+/// The settings of a Node or Python app: one `"key": "value"` per line, written by the bash engine.
+fn settings(text: String) -> impl Fn(&str) -> String {
+    move |key| {
+        let start = format!("\"{key}\": \"");
+        let value = text.lines().find_map(|l| Some(l.strip_prefix(&start)?.rsplit_once('"')?.0)).unwrap_or_default();
+        let mut out = String::new();
+        let mut chars = value.chars().peekable();
+        while let Some(c) = chars.next() {
+            match chars.peek() {
+                Some('"' | '\\') if c == '\\' => out.extend(chars.next()),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+}
+
+/// Up to 2.0.2 a port could be saved as 080, which is not a number in JSON.
+fn config(home: &Path) -> Result<Value, String> {
+    let file = home.join("config/bhserve.json");
+    let text = std::fs::read(&file).map_err(|e| format!("{} can't be read: {e}", file.display()))?;
+    let text = String::from_utf8_lossy(&text);
+    let fixed: Vec<String> = text.lines().map(without_zeros).collect();
+    serde_json::from_str(&fixed.join("\n")).map_err(|e| format!("{} is damaged: {e}", file.display()))
+}
+fn without_zeros(line: &str) -> String {
+    match line.split_once("_port\": ") {
+        Some((a, b)) if b.trim_start_matches('0').starts_with(|c: char| c.is_ascii_digit()) => format!("{a}_port\": {}", b.trim_start_matches('0')),
+        _ => line.to_string(),
+    }
+}
+
+// ── the commands ────────────────────────────────────────────────────────────
+
+pub fn api(ctx: &Ctx) -> Result<Value, String> {
+    if !ctx.initialized() {
+        return Err(NOT_INITIALIZED.into());
+    }
+    let s = State::new(ctx, config(&ctx.home)?);
+    let etc = s.packages.prefix.join("etc/my.cnf.d");
+    let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let fast = ["bhserve-fast.cnf", "dev-speed.cnf"].iter().any(|f| etc.join(f).is_file());
+    let ready = s.ports_ready();
+    let sudoers = MAC && Path::new(SUDOERS).is_file();
+    let (cloudflared, login) = if MAC {
+        (s.packages.prefix.join("bin/cloudflared"), user.join("Library/LaunchAgents/com.biswashost.bhserve.login.plist").is_file())
+    } else {
+        (ctx.home.join("bin/cloudflared"), succeeds("systemctl", &["is-enabled", "bhserve.service"]))
+    };
+    Ok(json!({
+        "services": s.services_json(),
+        "sites": s.sites_json(),
+        "helper": if MAC { ready || sudoers } else { linux_without_password() },
+        "brew": s.packages.found,
+        "cloudflared": executable(&cloudflared),
+        "loginitem": login,
+        "dbfast": fast,
+        "dbfastSupported": MAC && s.is_installed("mariadb"),
+        // The old password-less rule is still in use: nginx runs as root until the one-time step.
+        "rootNginx": sudoers && !ready,
+        "config": s.config,
+    }))
+}
+
+/// Text for the terminal, in the old engine's look.
+struct Page(String);
+impl Page {
+    fn put(&mut self, s: &str) {
+        self.0.push_str(s);
+        self.0.push('\n');
+    }
+    fn title(&mut self, s: &str) {
+        self.put(&format!("\n\x1b[1m{s}\x1b[0m"));
+    }
+    fn ok(&mut self, s: &str) {
+        self.put(&format!("  \x1b[32m✓\x1b[0m {s}"));
+    }
+    fn no(&mut self, s: &str) {
+        self.put(&format!("  \x1b[31m✗\x1b[0m {s}"));
+    }
+    fn warn(&mut self, s: &str) {
+        self.put(&format!("  \x1b[33m!\x1b[0m {s}"));
+    }
+    fn info(&mut self, s: &str) {
+        self.put(&format!("  \x1b[2m{s}\x1b[0m"));
+    }
+}
+
+pub fn status(ctx: &Ctx) -> Output {
+    let mut p = Page(String::new());
+    p.title("BHServe status");
+    let Some(text) = read(ctx.home.join("config/bhserve.json")) else {
+        p.put("  not initialized (run: bhserve init)");
+        return Output::text(p.0);
+    };
+    p.0.push_str(&text);
+    let processes = Processes::now();
+    let run = ctx.home.join("run");
+    let ours = format!("{}/", ctx.home.to_string_lossy());
+    let line = |p: &mut Page, name: &str, file: &str| {
+        let file = run.join(file);
+        if processes.server(&file, &ours) {
+            p.ok(&format!("{name} (pid {})", read(&file).unwrap_or_default().trim()));
+        } else {
+            p.info(&format!("{name} stopped"));
+        }
+    };
+    p.title("Running");
+    line(&mut p, "nginx", "nginx.pid");
+    for (pool, _) in files(&ctx.home.join("php"), ".conf") {
+        if let Some(label) = pool.strip_prefix("php-") {
+            let key = if label == "default" { "php".to_string() } else { format!("php@{label}") };
+            line(&mut p, &format!("php-fpm {key}"), &format!("php-{label}.pid"));
+        }
+    }
+    p.title("BHServe sites");
+    let sites = files(&ctx.home.join("nginx/sites"), ".conf");
+    for (name, file) in &sites {
+        let s = SiteFile::parse(&read(file).unwrap_or_default());
+        let scheme = if s.secure { "https" } else { "http" };
+        p.ok(&format!("{name:<18} \x1b[2m{}  [{}]  {scheme}\x1b[0m", s.domain, s.php));
+    }
+    if sites.is_empty() {
+        p.info("no sites yet — bhserve site add <name>");
+    }
+    Output::text(p.0)
+}
+
+pub fn doctor(ctx: &Ctx) -> Output {
+    let mut p = Page(String::new());
+    let packages = Packages::detect();
+    let services: Vec<(Service, bool)> = packages.services().into_iter().map(|s| { let i = packages.installed(&s); (s, i) }).collect();
+    let bins: Vec<PathBuf> = services.iter().filter(|(_, i)| *i).map(|(s, _)| s.bin.clone()).collect();
+    let mut versions = versions::of(&bins).into_iter();
+    if MAC {
+        doctor_mac(ctx, &mut p, &packages, &services, &mut versions);
+    } else {
+        doctor_linux(&mut p, &services, &mut versions);
+    }
+    Output::text(p.0)
+}
+
+fn doctor_mac(ctx: &Ctx, p: &mut Page, packages: &Packages, services: &[(Service, bool)], versions: &mut dyn Iterator<Item = String>) {
+    let first = |s: String| s.lines().next().unwrap_or_default().to_string();
+    p.title("BHServe doctor — environment");
+    if packages.found {
+        let brew = packages.prefix.join("bin/brew");
+        let v = std::process::Command::new(brew).arg("--version").stdin(std::process::Stdio::null()).output();
+        let v = v.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        p.ok(&format!("Homebrew: {}  (prefix {})", first(v), packages.prefix.display()));
+    } else {
+        p.no("Homebrew NOT found — install from https://brew.sh");
+    }
+    match first(output_of("xcode-select", &["-p"])).as_str() {
+        "" => p.warn("Xcode/CLT not found (only needed to build the GUI app)"),
+        dir => p.ok(&format!("Xcode CLT: {dir}")),
+    }
+    if ctx.home.is_dir() {
+        p.ok(&format!("config root: {}", ctx.home.display()));
+    } else {
+        p.warn("not initialized — run: bhserve init");
+    }
+    p.title("Engines (installed via Homebrew)");
+    for (s, installed) in services {
+        if *installed {
+            p.ok(&format!("{:<14} \x1b[2m{}\x1b[0m", s.key, versions.next().unwrap_or_default()));
+        } else {
+            p.no(&format!("{:<14} \x1b[2mnot installed (bhserve install {})\x1b[0m", s.key, s.key));
+        }
+    }
+    p.title("Ports & coexistence");
+    for port in [80, 443] {
+        if succeeds("lsof", &["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"]) {
+            p.warn(&format!("port {port} is in use (likely ServBay/another server) — free it before BHServe binds it"));
+        } else {
+            p.ok(&format!("port {port} is free"));
+        }
+    }
+    if succeeds("pgrep", &["-lf", "-i", "servbay"]) {
+        p.warn("ServBay is running — stop it before starting BHServe web/DNS (you chose: own 80/443/.test)");
+    } else {
+        p.ok("ServBay not running");
+    }
+    p.put("\n\x1b[2mNext: bhserve init · install <svc> · site add <name> · secure <name>.test · dns · start\x1b[0m");
+}
+
+fn doctor_linux(p: &mut Page, services: &[(Service, bool)], versions: &mut dyn Iterator<Item = String>) {
+    p.title("BHServe doctor  (Linux / apt)");
+    match output_of("apt-get", &["--version"]).lines().next() {
+        Some(v) => p.ok(&format!("apt: {v}")),
+        None => p.no("apt-get not found"),
+    }
+    if succeeds("systemctl", &["is-system-running"]) {
+        p.ok("systemd is running");
+    } else {
+        p.warn("systemd not the init system (some features need it)");
+    }
+    p.title("Installed services");
+    for (s, _) in services.iter().filter(|(_, i)| *i) {
+        p.ok(&format!("{}  ({})", s.key, versions.next().unwrap_or_default()));
+    }
+    p.title("Port / daemon conflicts");
+    for port in [80, 443, 3306, 53] {
+        if !output_of("ss", &["-ltnH", &format!("( sport = :{port} )")]).is_empty() {
+            p.info(&format!("something is listening on :{port}"));
+        }
+    }
+    if succeeds("systemctl", &["is-enabled", "--quiet", "nginx"]) {
+        p.warn("the distro 'nginx' unit is enabled — BHServe runs its own; run: sudo systemctl disable --now nginx");
+    }
+    if succeeds("systemctl", &["is-enabled", "--quiet", "apache2"]) {
+        p.warn("the distro 'apache2' unit is enabled — disable it: sudo systemctl disable --now apache2");
+    }
+    if succeeds("systemctl", &["is-active", "--quiet", "systemd-resolved"]) {
+        p.info("systemd-resolved owns 127.0.0.53:53 — BHServe uses /etc/hosts for *.test by default (wildcard dnsmasq is opt-in)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_running_homebrew_services_count() {
+        let list = "PID\tStatus\tLabel\n722\t0\tsh.brew.redis\n-\t2\thomebrew.mxcl.dnsmasq\n9\t0\thomebrew.mxcl.mariadb\n5\t0\tcom.apple.x\n";
+        assert_eq!(launchd_running(list).collect::<Vec<_>>(), ["redis", "mariadb"]);
+        assert!(systemd_active("active") && !systemd_active("activating") && !systemd_active("inactive"));
+    }
+
+    #[test]
+    fn app_settings_keep_quotes_and_backslashes() {
+        let get = settings("{\n\"fe_dir\": \"/a b\",\n\"fe_cmd\": \"say \\\"hi\\\" C:\\\\x\",\n\"be_dir\": \"\"\n}".into());
+        assert_eq!((get("fe_dir"), get("fe_cmd"), get("be_dir"), get("none")), ("/a b".into(), "say \"hi\" C:\\x".into(), String::new(), String::new()));
+    }
+
+    #[test]
+    fn an_old_port_with_zeros_is_a_number() {
+        assert_eq!(without_zeros("  \"http_port\": 08080,"), "  \"http_port\": 8080,");
+        assert_eq!(without_zeros("  \"http_port\": 0,"), "  \"http_port\": 0,");
+        assert_eq!(without_zeros("  \"tld\": \"00\""), "  \"tld\": \"00\"");
+    }
+
+    #[test]
+    fn rules_only_for_low_ports() {
+        let r = port_rules("80", "8443", "501");
+        assert!(r.contains("port 80 -> 127.0.0.1 port 20080\n") && r.contains("port 20080 user != 501\n"));
+        assert!(!r.contains("8443"));
+        assert_eq!(port_rules("8080", "8443", "501").lines().count(), 2);
+    }
+}

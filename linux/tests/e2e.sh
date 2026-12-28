@@ -11,6 +11,19 @@ not(){ ! "$@"; }
 # What pkexec gives the engine: root, a clean environment and PKEXEC_UID.
 adm(){ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$UIDN" "$E" "$@" </dev/null; }
 usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E" "$@" </dev/null; }
+# The new engine answers the status, the old one alone must say the same.
+OLD="$(mktemp -d)"; cp /usr/lib/bhserve/engine/{bhserve,platform-linux.sh,*-as-user} "$OLD/"; chmod -R a+rX "$OLD"
+agree(){ local c
+  runuser -u "$U" -- /usr/lib/bhserve/engine/bhserve-engine logs --list >/dev/null || { echo "the new engine does not run"; return 1; }
+  for c in status doctor "logs --list"; do diff <(E="$OLD/bhserve" usr $c 2>&1) <(usr $c 2>&1) || return 1; done
+  python3 - <(E="$OLD/bhserve" usr api) <(usr api) <<'PY'
+import json, sys
+a, b = (json.load(open(f)) for f in sys.argv[1:3])
+def rows(d): return {(k, r.get("key") or r["name"], f): v for k in ("services", "sites") for r in d[k] for f, v in r.items()} | {k: v for k, v in d.items() if k not in ("services", "sites")}
+a, b = rows(a), rows(b); d = [f"{k}: old {a.get(k)!r}, new {b.get(k)!r}" for k in sorted(set(a) | set(b), key=str) if a.get(k) != b.get(k)]
+print("\n".join(d)); sys.exit(bool(d))
+PY
+}
 owner(){ ps -o user= -p "$(cat "$1" 2>/dev/null || echo 0)" | grep -qx "$U"; }
 web(){ ( exec 3<>/dev/tcp/127.0.0.1/80 ) 2>/dev/null; }
 https(){ local out; out="$(curl -fsSL -b "" --max-time 10 --cacert "$H/.local/share/mkcert/rootCA.pem" "https://$1")" && grep -qi "$2" <<<"$out"; }
@@ -36,6 +49,7 @@ t "user cannot run nginx as root" not runuser -u "$U" -- sudo -n /usr/sbin/nginx
 t "user cannot stop other services" not runuser -u "$U" -- sudo -n /usr/bin/systemctl stop ssh
 t "api says password-less + boot" bash -c "$(declare -f usr); U=$U H=$H E=$E; usr api | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"helper\"] and d[\"loginitem\"] and d[\"config\"][\"autostart\"]'"
 
+t "old and new engine say the same after setup" agree
 t "add a PHP site" adm site add demo --type php --server nginx
 t "https works at once" https demo.test "website is live"
 t "add an apache site" adm site add ap --type php --server apache
@@ -89,6 +103,7 @@ PG="$(adm api | grep -o 'postgresql@[0-9]*' | head -1)"
 t "PostgreSQL installs ($PG)" adm install "$PG"
 t "PostgreSQL starts, no password" usr start "$PG"
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/postgresql/.s.PGSQL.5432 ] && break; sleep 0.5; done
+t "old and new engine say the same with PostgreSQL" agree
 t "Adminer logs in to PostgreSQL by itself" "$L" https://adminer.test pgsql "$U"
 t "the user can create a PostgreSQL database" usr db create e2epg --engine pg
 t "another address gets no automatic login" "$L" https://127.0.0.1 server root evil.example
@@ -180,6 +195,7 @@ rm -f "$B/nginx/sites/adminer.conf"
 t "remove password-less control" adm helper uninstall
 t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
 t "admin start works again without it" adm start all
+t "old and new engine say the same in the old mode" agree
 t "site served in the old mode too" https demo.test "website is live"
 t "a new site in the old mode" adm site add oldm --type php --server nginx
 t "https on it" https oldm.test "website is live"

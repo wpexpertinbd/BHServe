@@ -29,10 +29,16 @@ EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Contents/Info
 [ -x "$SRC/Contents/Resources/engine/bhserve" ] || chmod +x "$SRC/Contents/Resources/engine/bhserve"
 cmp -s "$SRC/Contents/Resources/engine/bhserve" "$ROOT/engine/bhserve" || { echo "✗ bundled engine differs from engine/bhserve" >&2; exit 1; }
 
+# The new engine lies next to the old one, which hands it the commands that have moved (crates/bhserve-core).
+(cd "$ROOT" && cargo build --release -p bhserve-core </dev/null)
+NEW="$APP/Contents/Resources/engine/bhserve-engine"
+
 mkdir -p "$DIST"; : > "$DIST/.metadata_never_index"
 rm -rf "$APP"
 /usr/bin/ditto "$SRC" "$APP"
-/usr/bin/strip -S -x "$APP/Contents/MacOS/BHServe"
+/bin/cp "$CARGO_TARGET_DIR/release/bhserve-engine" "$NEW"
+/usr/bin/strip -S -x "$APP/Contents/MacOS/BHServe" "$NEW"
+[ "$(/usr/bin/lipo -archs "$NEW")" = "$(/usr/bin/lipo -archs "$APP/Contents/MacOS/BHServe")" ] || { echo "✗ app and engine are for different CPUs" >&2; exit 1; }
 
 # Release gate: nothing in the bundle may carry this Mac's home folder, user name or checkout path.
 LEAKS=$(/usr/bin/grep -rlaF -e "$HOME" -e "/Users/$(/usr/bin/id -un)/" -e "$ROOT" "$APP" || true)
@@ -43,6 +49,8 @@ if [ -n "$LEAKS" ]; then
 fi
 
 # Sign LAST — any edit after signing invalidates it ("damaged" on Apple Silicon).
+codesign --force --sign - "$NEW"
 codesign --force --deep --sign - "$APP"
-codesign --verify --deep "$APP"
+codesign --verify --deep "$APP"; codesign --verify "$NEW"
+"$NEW" logs --list >/dev/null || [ $? = 1 ] || { echo "✗ the new engine does not start" >&2; exit 1; }
 echo "✓ $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"
