@@ -92,6 +92,7 @@ internal static class Contract
             ["tunnel"] = SafeTunnelUrl(st.Name),
             ["tool"] = ToolSites.Contains(st.Name),
         };
+        if (ToolSites.Contains(st.Name)) o["version"] = Downloader.ToolVersion(st.Name, st.Root);
         if (NodeSite.Load(st.Name) is { } n)
         {
             o["php"] = "-"; o["root"] = ""; o["server"] = "node";

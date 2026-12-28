@@ -232,6 +232,14 @@ try
     });
 
     Test("process: $PORT in a run command", () => Eq(Proc.WithPort("x --port $PORT -b 0.0.0.0:${PORT} $PORTS %PORT%", 5001), "x --port 5001 -b 0.0.0.0:5001 $PORTS %PORT%"));
+    Test("versions of the web tools", () =>
+    {
+        var d = Dir("tool versions");
+        File.WriteAllText(Path.Combine(d, "package.json"), "{\n  \"name\": \"phpmyadmin\",\n  \"version\": \"5.2.3\",\n  \"x\": { \"version\": \"9.9\" }\n}\n");
+        File.WriteAllText(Path.Combine(d, "adminer.php"), "<?php\n/** Adminer\n* @version 6.3.3\n*/namespace\nAdminer;\n");
+        Eq(Downloader.ToolVersion("phpmyadmin", d), "5.2.3"); Eq(Downloader.ToolVersion("adminer", d), "6.3.3");
+        Eq(Downloader.ToolVersion("mailpit", d), ""); Eq(Downloader.ToolVersion("adminer", Path.Combine(d, "none")), ""); Eq(Downloader.ToolVersion("adminer", ""), "");
+    });
     Test("update: phpMyAdmin keeps its settings and never replaces other files", () =>
     {
         string dl = Dir("pma download"), root = Path.Combine(www, "phpmyadmin"); Dir("pma download", "sub");

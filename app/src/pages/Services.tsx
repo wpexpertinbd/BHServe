@@ -72,7 +72,7 @@ function ToolRow({ tool }: { tool: (typeof WEB_TOOLS)[number] }) {
       <div className="row-main">
         <div>{tool.title}</div>
         <div className="muted small">
-          {site ? `${up ? "Ready" : "Stopped"} · ${site.domain}` : needs ? `Not installed · install ${needs} first` : `Not installed · ${tool.sub}`}
+          {site ? [up ? "Ready" : "Stopped", site.version, site.domain].filter(Boolean).join(" · ") : needs ? `Not installed · install ${needs} first` : `Not installed · ${tool.sub}`}
         </div>
       </div>
       {!site ? (

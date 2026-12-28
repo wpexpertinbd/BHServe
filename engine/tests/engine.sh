@@ -50,6 +50,15 @@ b cmd_config set http_port 8088 >/dev/null
 b enable_svc nginx; for k in $(cat "$(b ENABLED_FILE)"); do b disable_svc "$k"; done
 yes "the last auto-start entry can be switched off" '[ ! -s "$(b ENABLED_FILE)" ]'
 
+# ── versions of the web tools ──
+A="$T/tools"; mkdir -p "$A"
+printf '{\n  "name": "phpmyadmin",\n  "version": "5.2.3",\n  "x": { "version": "9.9" }\n}\n' > "$A/package.json"
+printf '<?php\n/** Adminer - Compact database management\n* @version 6.3.3\n*/namespace\nAdminer;const\nVERSION="6.3.3";\xff\xfe\n' > "$A/adminer.php"
+yes "phpMyAdmin's version is read" '[ "$(b tool_version phpmyadmin "$A")" = 5.2.3 ]'
+yes "Adminer's version is read" '[ "$(b tool_version adminer "$A")" = 6.3.3 ]'
+yes "a missing file gives no version and no failure" 'o="$(b tool_version adminer "$T/none")" && [ -z "$o" ]'
+yes "other sites have none" '[ -z "$(b tool_version mailpit "$A")" ]'
+
 # ── sites of every kind keep what they are ──
 P="--php 8.4"
 b cmd_site add shop $P --type php --server nginx >/dev/null

@@ -736,6 +736,25 @@ public static class Downloader
     public static async Task InstallAdminer(string dest)
         => await CurlTo("https://www.adminer.org/latest.php", dest);
 
+    /// <summary>The version of phpMyAdmin or Adminer, from the tool's own files. Empty when it can't be read. The api asks
+    /// every few seconds, so only the start of each file is looked at.</summary>
+    public static string ToolVersion(string name, string root)
+    {
+        var (file, pattern) = name switch
+        {
+            "phpmyadmin" => ("package.json", "\"version\": *\"([0-9][0-9.]*)\""),
+            "adminer" => ("adminer.php", "@version *([0-9][0-9.]*)"),
+            _ => ("", ""),
+        };
+        if (file == "") return "";
+        try
+        {
+            var head = string.Join("\n", File.ReadLines(Path.Combine(root, file)).Take(name == "adminer" ? 10 : 20));
+            return System.Text.RegularExpressions.Regex.Match(head, pattern).Groups[1].Value;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return ""; }
+    }
+
     /// <summary>Adminer's MongoDB driver is a file of its own and must be of the same version as adminer.php:
     /// a wrong one would break the page, so on any doubt there is none.</summary>
     public static async Task InstallAdminerMongo(string root)

@@ -31,6 +31,8 @@ export interface Site {
   server?: string;
   tunnel?: string;
   tool?: boolean;
+  /** phpMyAdmin and Adminer only; empty when unknown. */
+  version?: string;
   node?: boolean;
   feRunning?: boolean;
   beRunning?: boolean;
