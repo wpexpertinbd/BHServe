@@ -137,6 +137,14 @@ impl Sites<'_> {
         Ok(found)
     }
 
+    /// A site that is added, or added again: only the other names of an earlier one stay.
+    pub fn fresh(&self, name: &str, kind: &str, root: &str, php: &str, app: Option<(PathBuf, String)>) -> Result<Found, String> {
+        let path = file(self.home, name);
+        let names = if path.is_file() { self.load(name)?.site.names } else { Vec::new() };
+        let site = Site { name: name.into(), names, root: root.into(), php: php.into(), socket: String::new(), secure: false };
+        Ok(Found { path, text: String::new(), kind: kind.into(), site, port: None, app })
+    }
+
     pub fn apache_file(&self, name: &str) -> PathBuf {
         self.home.join("apache/sites").join(format!("{name}.conf"))
     }

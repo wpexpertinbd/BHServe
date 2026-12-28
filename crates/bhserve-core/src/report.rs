@@ -1,5 +1,5 @@
 //! What the file half of a command answers to the old engine: messages for the user, and what the servers have to do next.
-//! One per line, in the order they belong: `ok text`, `warn text`, `info text`, `no text`, `next words`.
+//! One per line, in the order they belong: `ok text`, `warn text`, `info text`, `no text`, `next words`, and `plan_… text`.
 //! The words after `next` are fixed ones and checked names (docs/PHASE2-RUST-ENGINE.md, step 2).
 
 #[derive(Default)]
@@ -19,6 +19,10 @@ impl Report {
     }
     pub fn no(&mut self, text: impl AsRef<str>) {
         self.line("no", text.as_ref());
+    }
+    /// One part of the answer to "what would be deleted?".
+    pub fn plan(&mut self, part: &str, text: &str) {
+        self.line(&format!("plan_{part}"), text);
     }
     pub fn next(&mut self, words: impl AsRef<str>) {
         self.line("next", words.as_ref());

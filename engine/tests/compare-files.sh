@@ -41,14 +41,14 @@ same() {
       eval "$change"
       run "$w" "$@" > "$D/said.$w"; echo "$?" > "$D/code.$w"
       rm -rf "${H:?}/tmp/before-change"   # the old engine's copy to go back to
-      ( cd "$HOME" && find . \( -type f -o -type l \) | LC_ALL=C sort | while IFS= read -r f; do ls -l "$f" | cut -c1-10; echo "$f"; cat "$f"; done ) > "$D/files.$w"
+      ( cd "$HOME" && find . | LC_ALL=C sort | while IFS= read -r f; do ls -ld "$f" | cut -c1-10; echo "$f"; if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then cat "$f"; fi; done ) > "$D/files.$w"
       mv "$HOME" "$D/home.$w"
     done
     if [ "$(cat "$D/code.old")" != 0 ]; then for w in old new; do tail -1 "$D/said.$w" > "$D/f"; cat "$D/f" > "$D/said.$w"; done; fi
     for w in old new; do LC_ALL=C sort "$D/said.$w" > "$D/f"; cat "$D/f" > "$D/said.$w"; done
-    if cmp -s "$D/code.old" "$D/code.new" && cmp -s "$D/said.old" "$D/said.new" && diff -r "$D/home.old" "$D/home.new" >/dev/null && cmp -s "$D/files.old" "$D/files.new"; then echo "ok    $what"
+    if cmp -s "$D/code.old" "$D/code.new" && cmp -s "$D/said.old" "$D/said.new" && cmp -s "$D/files.old" "$D/files.new"; then echo "ok    $what"
     else echo "FAIL  $what (exit: old $(cat "$D/code.old"), new $(cat "$D/code.new"))"; diff "$D/said.old" "$D/said.new" | head -10; diff "$D/files.old" "$D/files.new" | head -20; fi ) > "$T/result$K" 2>&1 &
-  JOBS+=($!); if [ $((K % 8)) = 0 ]; then wait "${JOBS[@]}"; JOBS=(); fi
+  JOBS+=($!); if [ ${#JOBS[@]} -ge 10 ]; then wait "${JOBS[0]}"; JOBS=("${JOBS[@]:1}"); fi
 }
 nginx_says() { printf '#!/bin/bash\n%s\n' "$1" > "$H/fake-nginx"; chmod +x "$H/fake-nginx"; }
 
@@ -92,6 +92,57 @@ same "a lost folder is found again" 'sed "/^    root /d" "$S/shop.conf" > "$H/x"
 same "a lost folder that is nowhere" 'sed "/^    root /d" "$S/space.conf" > "$H/x" && mv "$H/x" "$S/space.conf"' cmd_site server space apache
 same "a subdomain in a file changed by hand" 'echo "# mine" >> "$S/shop.conf"' cmd_site subdomain add shop www
 same "a site on and off at once" 'cp "$S/shop.conf" "$S/shop.conf.disabled"; echo "# off" >> "$S/shop.conf.disabled"' cmd_site disable shop
+mkdir -p "$T/start/home/BHServe/www/off.one"   # was never made with a page of its own
+for a in "add new" "add new.one --php 8.3" "add new --server apache" "add new --type laravel" "add new --type php" "add new --type wordpress --php php" "add new --https off" \
+         "add shop --https off" "add shop --server apache" "add ap --php 8.5" "add ap --server nginx" "add off.one" "add lara" "add app --https off" "add mailpit" \
+         "add New" "add new --type x" "add new --server ols" "add new --https maybe" "add new --root www" "add new --root /a;b" "add new --nothing"; do
+  same "site $a" : cmd_site $a
+done
+same "a folder with spaces" : eval 'cmd_site add new --root "$HOME/My New/ünï"'
+same "a site that is there both on and off" 'cp "$S/shop.conf" "$S/shop.conf.disabled"' cmd_site add shop
+same "records of an earlier site" 'echo new > "$H/sites-meta/new.db"; echo /x > "$H/sites-meta/new.root"; : > "$H/certs/new.test.pem"; : > "$H/certs/new.test-key.pem"' cmd_site add new --https off
+same "with a certificate left behind" ': > "$H/certs/new.test.pem"; : > "$H/certs/new.test-key.pem"' cmd_site add new
+W=/srv/w
+same "a Node site" : cmd_nodesite add n1 --fe-dir "$W/a b" --fe-port 3100 --fe-cmd 'say "hi" \\x ünï'
+same "a Node site with a backend" : cmd_nodesite add n1 --fe-dir $W --fe-port 3100 --be-dir $W/be --be-port 4100 --be-cmd "php x" --api-paths "v1.0|(a|b)" --node 22
+same "a Node site is changed, its subdomain stays" : cmd_nodesite add app --fe-dir $W --fe-port 3111
+same "a switched-off Node site is changed" 'mv "$S/app.conf" "$S/app.conf.disabled"' cmd_nodesite add app --fe-dir $W --fe-port 3111
+same "a PHP site becomes a Node site" : cmd_nodesite add shop --fe-dir $W --fe-port 3111
+same "a Node port that is none" : cmd_nodesite add n1 --fe-dir $W --fe-port '30;x'
+same "a Node backend port that is none" : cmd_nodesite add n1 --fe-dir $W --fe-port 3000 --be-port 70000
+same "a Node name with a dot" : cmd_nodesite add n.1 --fe-dir $W --fe-port 3000
+same "a Python site" : eval 'cmd_pysite add p1 --dir "$HOME/p 1" --port 5100 --venv no --cmd "python \"a b.py\"" --python 12'
+same "a Python site is changed" : eval 'cmd_pysite add py --dir "$HOME/p" --port 5101 --venv no'
+same "a Python port that is none" : eval 'cmd_pysite add p1 --dir "$HOME/p" --port 0 --venv no'
+for s in shop ap off.one lara app front py mailpit space none; do
+  same "remove $s" : cmd_site rm "$s"
+  same "what would be deleted with $s" : cmd_site plan "$s" --json
+  same "remove $s with everything" : cmd_site rm "$s" --purge
+done
+same "remove a Node site its own way" : cmd_nodesite rm app
+same "remove a Python site its own way" : cmd_pysite rm py
+D1='cmd_site add db1 --type php >/dev/null; mkdir -p "$HOME/o"'
+plan_after() { same "plan: $1" : eval "$D1; $2; cmd_site plan ${3:-db1} --json"; same "remove: $1" : eval "$D1; $2; cmd_site rm ${3:-db1} --purge; ls \"\$BHSERVE_HOME/db\""; }
+plan_after "with its database" :
+plan_after "the database server is off" ': > "$BHSERVE_HOME/dbdown"'
+plan_after "another site with the same database name" 'cmd_site add db-1 >/dev/null; cmd_site add db.1 --type php >/dev/null' db-1
+plan_after "another site in the same folder" 'cmd_site add o --root "$HOME/BHServe/www/db1" >/dev/null'
+plan_after "another site inside" 'cmd_site add o --root "$HOME/BHServe/www/db1/in" >/dev/null'
+plan_after "another site around it" 'cmd_site add o --root "$HOME/o" >/dev/null; cmd_site root db1 "$HOME/o/in" >/dev/null'
+plan_after "a site for the whole sites folder" 'cmd_site add o --root "$HOME/BHServe/www" >/dev/null'
+plan_after "the whole sites folder itself" 'cmd_site add o --root "$HOME/BHServe/www" >/dev/null' o
+plan_after "the home folder" 'cmd_site add o --root "$HOME" >/dev/null' o
+plan_after "a folder with BHServe in it" 'cmd_site add o --root "$HOME/.bhserve" >/dev/null' o
+plan_after "a link to a folder" 'ln -s "$HOME/o" "$HOME/l"; cmd_site add x --root "$HOME/l" >/dev/null; cmd_site add y --root "$HOME/o" >/dev/null' x
+plan_after "a link out of the home folder" 'ln -s /usr/share "$HOME/l"; printf "# BHServe site: x  (x.test)  php=php server=nginx\n    root \"%s\";\n" "$HOME/l" > "$BHSERVE_HOME/nginx/sites/x.conf"' x
+plan_after "a Node app in it" 'cmd_nodesite add n --fe-dir "$HOME/BHServe/www/db1" --fe-port 3100 >/dev/null'
+plan_after "another WordPress uses the database" 'cmd_site add o >/dev/null; echo "define( \"DB_NAME\", \"db1\" );" > "$HOME/BHServe/www/o/wp-config.php"'
+plan_after "another Laravel uses it" 'cmd_site add o --type laravel >/dev/null; echo "DB_DATABASE=db1" > "$HOME/BHServe/www/o/.env"'
+plan_after "a similar name in another site" 'cmd_site add o >/dev/null; echo "DB_DATABASE=db12" > "$HOME/BHServe/www/o/.env"'
+plan_after "a Laravel project" 'cmd_site add l --type laravel >/dev/null' l
+plan_after "a Laravel project moved elsewhere" 'cmd_site add l --type laravel >/dev/null; cmd_site root l "$HOME/o" >/dev/null' l
+plan_after "a folder that is gone" 'rm -r "$HOME/BHServe/www/db1"'
+same "something changed since the question" : cmd_site rm shop --purge --expect-path /other --expect-db ""
 for s in shop ap off.one lara app front py mailpit; do
   same "$s without its certificate" 'rm "$H/certs/"*' vhost_rerender "$s" "$s.test"
   same "$s with a certificate" ': > "$H/certs/$s.test.pem"; : > "$H/certs/$s.test-key.pem"' vhost_rerender "$s" "$s.test"

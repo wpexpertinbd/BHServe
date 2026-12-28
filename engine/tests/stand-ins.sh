@@ -17,5 +17,7 @@ svc_installed(){ case "$1" in php@*|httpd|nginx|mailpit) return 0 ;; *) return 1
 render_fpm_pool(){ :; }; fpm_start(){ :; }; apache_start(){ :; }; apache_running(){ return 1; }; apache_reload(){ :; }
 nginx_running(){ return 1; }; nginx_start(){ :; }; nginx_restart(){ echo restarted >> "$BHSERVE_HOME/restarts"; }; nginx_reload(){ :; }
 maybe_reload_nginx(){ :; }; NGINX_BIN(){ echo "$BHSERVE_HOME/fake-nginx"; }; brew(){ :; }; cmd_cert(){ :; }
+node_secure(){ mkdir -p "$BH_HOME/certs"; echo cert > "$BH_HOME/certs/$1.pem"; echo key > "$BH_HOME/certs/$1-key.pem"; }
+site_install_wordpress(){ echo "wordpress in $1 with $2"; }   # the real one downloads it
 if [ "$(uname)" = Linux ]; then hosts_sync_all(){ :; }; _bh_other_user(){ return 1; }; fi
 "${T_ARGS[@]}"

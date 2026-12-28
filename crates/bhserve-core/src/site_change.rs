@@ -1,9 +1,10 @@
-//! `site enable|disable|php|root|server|subdomain`: the file half.
+//! `site add|enable|disable|php|root|server|subdomain|plan|rm`: the file half.
 
 use crate::change::Change;
 use crate::report::Report;
 use crate::settings::is_php_key;
-use crate::sites::{names, Sites};
+use crate::sites::{names, write, Sites};
+use serde_json::json;
 use std::path::Path;
 
 pub fn valid_name(name: &str) -> Result<(), String> {
@@ -33,6 +34,7 @@ fn valid_host(host: &str) -> bool {
 pub struct Changing<'a> {
     pub sites: &'a Sites<'a>,
     pub tld: String,
+    pub user_home: String,
     pub change: &'a mut Change,
     pub report: &'a mut Report,
 }
@@ -40,13 +42,18 @@ pub struct Changing<'a> {
 impl Changing<'_> {
     pub fn run(&mut self, words: &[&str]) -> Option<Result<(), String>> {
         let (command, name) = match words {
-            ["subdomain", _, name, ..] | [_, name, ..] => (words.first()?, *name),
+            ["subdomain" | "add-app", _, name, ..] | [_, name, ..] => (words.first()?, *name),
             _ => return None,
         };
         if let Err(e) = valid_name(name) {
             return Some(Err(e));
         }
         Some(match (*command, words) {
+            ("add", [_, _, server, php, https, project, root]) => self.add(name, server, php, https, project, root),
+            ("add-app", [_, kind, _, values @ ..]) => self.add_app(name, kind, values)?,
+            ("plan", [_, _]) => self.plan(name),
+            ("delete-folder", [_, _, confirmed]) => self.sites.delete_folder(name, &self.user_home, confirmed, self.report),
+            ("forget", [_, _]) => self.sites.forget(name, self.change),
             ("enable", [_, _]) => self.switch(name, true),
             ("disable", [_, _]) => self.switch(name, false),
             ("php", [_, _, key]) => self.php(name, key),
@@ -57,6 +64,77 @@ impl Changing<'_> {
             ("subdomain", [_, "rm", _, host]) => self.remove_host(name, host),
             _ => return None,
         })
+    }
+
+    /// The folder is there already: outside the user's home only the old engine, as root, can make it.
+    fn add(&mut self, name: &str, server: &str, php: &str, https: &str, project: &str, root: &str) -> Result<(), String> {
+        if !matches!(server, "nginx" | "apache") {
+            return Err("--server must be nginx or apache".into());
+        }
+        if !is_php_key(php) {
+            return Err(format!("unknown PHP version '{php}'"));
+        }
+        valid_root(root)?;
+        valid_root(project)?;
+        let failed = |e: std::io::Error| format!("could not add {name}: {e}");
+        let nginx = self.sites.home.join("nginx/sites");
+        let (live, off) = (nginx.join(format!("{name}.conf")), nginx.join(format!("{name}.conf.disabled")));
+        let record = |kind: &str| self.sites.home.join("sites-meta").join(format!("{name}.{kind}"));
+        // Adding a site again switches it on. What is recorded about an earlier site of this name is not about this one.
+        if live.is_file() {
+            self.change.remove(&off).map_err(failed)?;
+        } else if off.is_file() {
+            self.change.rename(&off, &live).map_err(failed)?;
+        } else {
+            self.change.remove(&record("db")).map_err(failed)?;
+        }
+        let domain = format!("{name}.{}", self.tld);
+        // Without HTTPS also means without a certificate an earlier site of this name left behind.
+        if https == "off" {
+            for end in ["", "-key"] {
+                self.change.remove(&self.sites.home.join("certs").join(format!("{domain}{end}.pem"))).map_err(failed)?;
+            }
+        }
+        let site = self.sites.fresh(name, server, root, php, None)?;
+        self.sites.store(site, &domain, self.change, self.report)?;
+        // The project, when only a part of it is served (Laravel): removing the site means all of it.
+        if project == root { self.change.remove(&record("root")).map_err(failed) } else { write(self.change, &record("root"), &format!("{project}\n")) }
+    }
+
+    fn add_app(&mut self, name: &str, kind: &str, values: &[&str]) -> Option<Result<(), String>> {
+        let (dir, keys): (&str, &[&str]) = match kind {
+            "node" => ("node-sites", &["fe_dir", "fe_cmd", "fe_port", "be_dir", "be_cmd", "be_port", "node", "api_paths"]),
+            "python" => ("py-sites", &["dir", "cmd", "port", "venv", "pyver"]),
+            _ => return None,
+        };
+        if values.len() != keys.len() {
+            return None;
+        }
+        if name.contains('.') {
+            return Some(Err("invalid name (lowercase letters, digits, hyphens)".into()));
+        }
+        if values.iter().any(|v| v.contains(char::is_control)) {
+            return Some(Err("folders and commands must be on one line".into()));
+        }
+        // One per line, everything as text: the old engine reads it line by line.
+        let domain = format!("{name}.{}", self.tld);
+        let all = [("name", name), ("domain", &domain)].into_iter().chain(keys.iter().copied().zip(values.iter().copied()));
+        let lines: Vec<String> = all.map(|(k, v)| format!("\"{k}\": {}", json!(v))).collect();
+        let text = format!("{{\n{}\n}}\n", lines.join(",\n"));
+        let file = self.sites.home.join(dir).join(format!("{name}.json"));
+        Some(write(self.change, &file, &text).and_then(|()| {
+            let site = self.sites.fresh(name, kind, "", "-", Some((file, text)))?;
+            self.sites.store(site, &domain, self.change, self.report)
+        }))
+    }
+
+    fn plan(&mut self, name: &str) -> Result<(), String> {
+        let plan = self.sites.plan(name, &self.user_home)?;
+        self.report.plan("kind", if plan.project { "project" } else { "root" });
+        for (part, text) in [("path", &plan.path), ("path_why", &plan.path_why), ("db", &plan.database), ("db_why", &plan.database_why)] {
+            self.report.plan(part, text);
+        }
+        Ok(())
     }
 
     /// A site that is switched off keeps its file under a name nginx does not read.

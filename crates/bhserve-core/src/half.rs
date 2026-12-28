@@ -77,7 +77,7 @@ fn site(ctx: &Ctx, computer: &Computer, words: &[&str], report: &mut Report) -> 
     };
     let mut change = Change::default();
     let sites = computer.sites(ctx, &all, &place);
-    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), change: &mut change, report }.run(words)?;
+    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), user_home: user_home(), change: &mut change, report }.run(words)?;
     if done.is_ok() {
         change.keep();
     }

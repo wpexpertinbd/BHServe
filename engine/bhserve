@@ -61,6 +61,11 @@ bh_files(){
     "ok "*) ok "${line#ok }" ;;
     "warn "*) warn "${line#warn }" ;;
     "no "*) no "${line#no }" ;;
+    "plan_kind "*) plan_kind="${line#plan_kind }" ;;
+    "plan_path "*) plan_path="${line#plan_path }" ;;
+    "plan_path_why "*) plan_path_why="${line#plan_path_why }" ;;
+    "plan_db "*) plan_db="${line#plan_db }" ;;
+    "plan_db_why "*) plan_db_why="${line#plan_db_why }" ;;
     "next "*) bh_next ${line#next } </dev/null ;;   # brew and others would read the lines that are left
   esac; done <<<"$out"
   return "$rc"
@@ -809,6 +814,7 @@ NGINX
 # The value comes back as it was given: \" and \\ (from json_esc) are undone.
 njson(){ sed -n "s/^\"$2\": \"\(.*\)\".*/\1/p" "$1" | head -1 | sed 's/\\\(["\\]\)/\1/g'; }
 # These files are read line by line.
+valid_port(){ [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ] || die "a port must be a number from 1 to 65535: '$1'"; }
 one_line(){ local v; for v in "$@"; do case "$v" in *[[:cntrl:]]*) die "folders and commands must be on one line" ;; esac; done; }
 
 node_proc_running(){ app_alive "$BH_HOME/run/node-$1-$2.pid"; }
@@ -919,9 +925,12 @@ nodesite_add(){
   [ "$feport" != "$beport" ] || die "frontend and backend need different ports"
   local tld; tld="$(jget tld test)"; local domain="$name.$tld"
   one_line "$fedir" "$fecmd" "$feport" "$bedir" "$becmd" "$beport" "$node" "$apipaths"
+  valid_port "$feport"; [ -z "$beport" ] || valid_port "$beport"
   mkdir -p "$BH_HOME/node-sites"
   # Adding an existing site is an edit: what runs still has the old command, folder and port.
   node_stop_proc "$name" fe; node_stop_proc "$name" be
+  node_secure "$domain"
+  if ! bh_did site add-app node "$name" "$fedir" "$fecmd" "$feport" "$bedir" "$becmd" "$beport" "$node" "$apipaths"; then
   cat > "$BH_HOME/node-sites/$name.json" <<JSON
 {
 "name": "$name",
@@ -936,8 +945,8 @@ nodesite_add(){
 "api_paths": "$(json_esc "$apipaths")"
 }
 JSON
-  node_secure "$domain"
   render_nginx_node_vhost "$name" "$domain" "$feport" "$beport" "$apipaths"
+  fi
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   hdr "Node site '$name' added"
   info "url    : https://$domain"
@@ -986,6 +995,7 @@ nodesite_list(){
 nodesite_rm(){
   local name="$1"; [ -n "$name" ] || die "usage: bhserve nodesite rm <name>"
   nodesite_stop "$name" >/dev/null 2>&1 || true
+  bh_did site forget "$name" ||
   rm -f "$BH_HOME/node-sites/$name.json" "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled"
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   ok "removed node site $name (project files on disk kept)"
@@ -1095,9 +1105,12 @@ pysite_add(){
   pyver="${pyver#python@}"; pyver="${pyver#3.}"; pyver="3.${pyver}"   # accept 3.13 / python@3.13 / 13
   local tld; tld="$(jget tld test)"; local domain="$name.$tld"
   one_line "$dir" "$cmd" "$port" "$pyver"
+  valid_port "$port"
   mkdir -p "$BH_HOME/py-sites" "$dir"
   py_stop_proc "$name"   # an edit: what runs still has the old command, folder and port
   [ "$venv" = yes ] && py_make_venv "$dir" "$pyver" || true
+  node_secure "$domain"
+  if ! bh_did site add-app python "$name" "$dir" "$cmd" "$port" "$venv" "$pyver"; then
   cat > "$BH_HOME/py-sites/$name.json" <<JSON
 {
 "name": "$name",
@@ -1109,8 +1122,8 @@ pysite_add(){
 "pyver": "$pyver"
 }
 JSON
-  node_secure "$domain"
   render_nginx_node_vhost "$name" "$domain" "$port" "" "" python
+  fi
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   hdr "Python site '$name' added"
   info "url    : https://$domain"
@@ -1152,6 +1165,7 @@ pysite_list(){
 pysite_rm(){
   local name="$1"; [ -n "$name" ] || die "usage: bhserve pysite rm <name>"
   pysite_stop "$name" >/dev/null 2>&1 || true
+  bh_did site forget "$name" ||
   rm -f "$BH_HOME/py-sites/$name.json" "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled"
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   ok "removed python site $name (project files on disk kept)"
@@ -1647,6 +1661,8 @@ site_set_root() {
   local conf; conf="$(vhost_file "$1")"
   [ -f "$conf" ] || die "no site '$name'"
   case "$newroot" in /*) ;; *) die "root must be an absolute path" ;; esac
+  # Linux, outside the user's home: only root can make the folder, and the new engine is not root.
+  if [ "$EUID" = 0 ]; then valid_site_root "$newroot"; case "$newroot" in /*) mkdir -p "$newroot" ;; esac; fi
   if bh_did site root "$name" "$newroot"; then return 0; fi
   valid_site_root "$newroot"
   local domain phpkey server
@@ -1733,17 +1749,19 @@ PHP
   case "$server" in nginx|apache) ;; *) die "--server must be nginx or apache" ;; esac
   svc_installed httpd || [ "$server" != apache ] || die "apache backend needs httpd — bhserve install httpd"
 
+  render_fpm_pool "$phpkey" || true
+  fpm_start "$phpkey" >/dev/null 2>&1 || true   # ensure the site's PHP pool is up (no 502)
+  if ! bh_did site add "$name" "$server" "$phpkey" "${https:-on}" "$root" "$vhost_root"; then
   vhost_file_on "$name"
   # What is recorded under this name is about an earlier site if no such site exists now.
   [ -f "$BH_HOME/nginx/sites/$name.conf" ] || rm -f "$(site_meta_db_file "$name")"
-  render_fpm_pool "$phpkey" || true
-  fpm_start "$phpkey" >/dev/null 2>&1 || true   # ensure the site's PHP pool is up (no 502)
   # Without HTTPS also means without a certificate an earlier site of this name left behind.
   if [ "$https" = off ]; then rm -f "$BH_HOME/certs/$domain.pem" "$BH_HOME/certs/$domain-key.pem"; fi
   render_site_vhost "$name" "$domain" "$vhost_root" "$phpkey" "$server"
   # Remember the project root when it isn't the document root (Laravel), so `site rm --purge`
   # removes the application and not just its public/ folder.
   if [ "$vhost_root" != "$root" ]; then site_meta_root_write "$name" "$root"; else rm -f "$(site_meta_root_file "$name")"; fi
+  fi
   # apache_start no-ops when httpd is already up, so the FIRST apache site worked but every
   # LATER one was never loaded (requests fell through to the first vhost). Reload when running.
   if [ "$server" = apache ]; then
@@ -1879,6 +1897,7 @@ dir_uses_db(){
 site_plan_make(){
   local name="$1" conf root meta real home d f n sites others
   plan_path="" plan_kind=root plan_path_why="" plan_db="" plan_db_why=""
+  if bh_did site plan "$name"; then return 0; fi
   conf="$(site_conf_path "$name")" || die "no site '$name'"
   root="$(vhost_root_read "$conf")"; meta="$(site_meta_root_read "$name")"
   # Laravel is served from <project>/public: the project is meant, if the site still points there.
@@ -1953,13 +1972,16 @@ site_rm() {
       rm -f "$(site_meta_db_file "$name")"; ok "dropped database '$plan_db'"
     else info "database: $plan_db_why"; fi
     if [ -n "$plan_path" ]; then
+      # The new engine makes the plan once more: it may have changed while the database was deleted.
+      bh_did site delete-folder "$name" "$plan_path" || {
       rm -rf "${plan_path:?}" || die "could not delete all of $plan_path${plan_db:+ (its database '$plan_db' is already deleted)} — the site is still there, so you can try again"
-      ok "deleted files: $plan_path"
+      ok "deleted files: $plan_path"; }
     else info "files: $plan_path_why"; fi
   fi
   # A Node or Python app also has settings and a running program.
   if [ -f "$BH_HOME/node-sites/$name.json" ]; then nodesite_rm "$name"; return; fi
   if [ -f "$BH_HOME/py-sites/$name.json" ]; then pysite_rm "$name"; return; fi
+  bh_did site forget "$name" ||
   rm -f "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled" \
         "$BH_HOME/apache/sites/$name.conf" "$(site_meta_root_file "$name")" "$(site_meta_db_file "$name")"
   ok "removed vhost for $name"
@@ -4128,7 +4150,7 @@ if [ "$(uname)" = "Linux" ]; then
   # next to the REAL engine file (e.g. /usr/lib/bhserve/engine/).
   _bh_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
   _bh_engine_dir="$(cd "$(dirname "$_bh_self")" && pwd)"
-  [ -f "$_bh_engine_dir/platform-linux.sh" ] && . "$_bh_engine_dir/platform-linux.sh"
+  if [ -f "$_bh_engine_dir/platform-linux.sh" ]; then . "$_bh_engine_dir/platform-linux.sh"; fi
 fi
 
 case "${1:-doctor}" in

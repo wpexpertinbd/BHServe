@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 and 1 are out (version 2.1, 2026-12-29); step 2 (version 2.2) in progress: `config set` has moved.**
+Status: **approved 2026-12-28. Steps 0 and 1 are out (version 2.1, 2026-12-29); step 2 (version 2.2) in progress: done for macOS and Linux, Windows is next.**
 
 ## Why
 
@@ -97,6 +97,11 @@ The files move now; the servers follow in steps 3, 4 and 6.
 - Deleting has two halves: the plan is made and compared with what the user confirmed, the old engine drops the database,
   then the plan is made again and the folder deleted. If anything changed in between, nothing more is deleted.
 - Windows gets `bhserve-engine.exe` for this; `bhserve.exe` asks it in the same way.
+
+- Making a new site's folder and its first page stays in the old engine for now: on Linux only root may do that outside the
+  user's home, and the new engine never runs as root.
+- `engine/tests/compare-files.sh` runs every such command with both engines from the same start and compares the whole
+  folder, what was said and how it ended. Wanted differences are listed there, each with its own check.
 
 Order: reading and writing site files, then `config`, then adding and changing, then the plan and deleting.
 
