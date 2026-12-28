@@ -42,3 +42,4 @@ foreach ($l in $logs + "nothing.log", "..\config\bhserve.json") {
 }
 if ($bad) { $bad | ForEach-Object { Write-Host "  $_" }; throw "the engines differ: $What" }
 Write-Host "same answer: $What - $($o.Json.services.Count) services, $($o.Json.sites.Count) sites, $($logs.Count) logs (old $($o.Ms) ms, new $($n.Ms) ms)"
+$global:LASTEXITCODE = 0   # the refused log name above ends with 1, and a CI step fails with the last code it sees
