@@ -1212,8 +1212,9 @@ mysql_run(){
   local c; c="$(MYSQL_CLI)"; [ -x "$c" ] || return 127
   if "$c" -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" "$@"
   elif $SUDO "$c" -N -e "SELECT 1;" >/dev/null 2>&1; then $SUDO "$c" "$@"
+  elif mysql_saved_opens "$c"; then mysql_run_saved "$c" "$@"
   elif "$c" -u root -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" -u root "$@"
-  else mysql_run_saved "$c" "$@"; fi
+  else return 1; fi
 }
 
 # Make root@localhost a BLANK-password native account — same posture as the Mac (root has
@@ -1234,8 +1235,11 @@ _db_open_root(){
 db_ready_rootblank(){
   svc_installed mariadb || svc_installed mysql || return 1
   brew_svc_running mariadb || brew_svc start mariadb >/dev/null 2>&1 || brew_svc start mysql >/dev/null 2>&1 || true
-  local i
-  for i in $(seq 1 15); do mysql_run -e "SELECT 1" >/dev/null 2>&1 && { bh_db root-ready || true; return 0; }; sleep 1; done
+  local i rc=0
+  for i in $(seq 1 15); do
+    if mysql_run -e "SELECT 1" >/dev/null 2>&1; then bh_db root-ready || rc=$?; [ "$rc" != 1 ]; return; fi
+    sleep 1
+  done
   return 1
 }
 

@@ -132,6 +132,11 @@ Order: reading and writing site files, then `config`, then adding and changing, 
 - Windows moves with step 4, as its sites do: its database commands belong to the same C# code (root password in the
   settings, what was made for a site) and are already careful in the same way.
 
+- Reviewed by Codex (2026-12-29, twice). Left on purpose: a site removed and added again between adding it and making its
+  new, empty database; a password in the user's own `~/.my.cnf` wins over the saved one; a server that does not answer
+  gives an empty list; a server that crashes in the moment it changes root's password (set it again).
+- On Linux the old code still does it when an administrator asks and only the administrator can log in to the database.
+
 ## Known traps to carry over
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.

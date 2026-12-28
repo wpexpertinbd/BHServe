@@ -348,7 +348,7 @@ impl Db<'_> {
                 let new = m.create(name).map_err(|said| Refused { why: failed, said })?;
                 let mut a = a.ok(format!("created mysql db '{name}'"));
                 // Made by hand: a site that had one of this name does not own it, so it must never go with that site.
-                if let Some(Err(why)) = new.then(|| self.forget(name)) {
+                if let Some(Err(why)) = new.then(|| self.forget(&m, name)) {
                     let gone = m.run(&format!("DROP DATABASE `{name}`;")).good; // new and empty
                     return Err(format!("{why}. The database '{name}' was {}", if gone { "not made" } else { "made, but could go with a site later" }).into());
                 }
@@ -412,7 +412,7 @@ impl Db<'_> {
             Engine::Mysql => {
                 let m = Mysql::open(self.ctx, &self.computer).map_err(|r| Refused { why: failed.clone(), said: r.said })?;
                 check(m.run(&format!("DROP DATABASE IF EXISTS `{name}`;")), &failed)?;
-                let forgotten = self.forget(name);
+                let forgotten = self.forget(&m, name);
                 let a = if self.needed_login(engine, name) {
                     a.ok(format!("dropped mysql db '{name}' (the login '{name}' stays: BHServe needs it)"))
                 } else {
@@ -442,8 +442,11 @@ impl Db<'_> {
         if Path::new(program).is_file() { Ok(()) } else { Err("postgresql not installed".into()) }
     }
 
-    /// A new database of this name is not one BHServe made for a site. (Some servers take Shop and shop for the same.)
-    fn forget(&self, database: &str) -> Result<(), String> {
+    /// A new database of this name is not one BHServe made for a site.
+    fn forget(&self, m: &Mysql, database: &str) -> Result<(), String> {
+        // For most servers on a Mac Shop and shop are the same database, on Linux they are two.
+        let two = m.run("SELECT @@lower_case_table_names;").out.trim() == "0";
+        let same = |l: &str| if two { l == database } else { l.eq_ignore_ascii_case(database) };
         let folder = self.ctx.home.join("sites-meta");
         let unread = |e: std::io::Error| format!("could not read which databases belong to sites ({}): {e}", folder.display());
         let files = match std::fs::read_dir(&folder) {
@@ -456,7 +459,7 @@ impl Db<'_> {
                 continue;
             }
             let text = crate::files::bytes(&f).map_err(unread)?;
-            if String::from_utf8_lossy(&text).lines().next().is_some_and(|l| l.eq_ignore_ascii_case(database)) {
+            if String::from_utf8_lossy(&text).lines().next().is_some_and(same) {
                 std::fs::remove_file(&f).map_err(|e| format!("could not delete {}: {e}", f.display()))?;
             }
         }
@@ -611,6 +614,11 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
             if words.first() == Some(&"drop") || db.password.is_empty() { Ok(()) } else { db.may_get_password(e, name) }
         }));
         if let Err(r) = checked {
+            return Some(refused(r));
+        }
+    }
+    if let ["site-new" | "site-drop", _, name] = words.as_slice() {
+        if let Err(r) = valid(Engine::Mysql, name) {
             return Some(refused(r));
         }
     }

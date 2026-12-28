@@ -1867,7 +1867,7 @@ site_provision(){
     ok "database '$db' ready  (user: root · password: none · host: localhost)"
   elif mysql_run -e "USE \`$db\`;" 2>/dev/null; then
     ok "using the existing database '$db'  (user: root · password: none · host: localhost)"
-  else warn "could not create database '$db'"; fi
+  else warn "could not create database '$db'"; return 0; fi
   [ "$type" = wordpress ] && site_install_wordpress "$root" "$db"
   # Always return success: for a non-WordPress site the test above is FALSE (returns 1), which under
   # `set -e` would ABORT site_add before maybe_reload_nginx — so the vhost is written + DB created but
@@ -3000,14 +3000,15 @@ valid_site_name(){ [[ "$1" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "invalid site name
 mysql_run(){
   local c; c="$(MYSQL_CLI)"; [ -x "$c" ] || return 127
   if "$c" -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" "$@"
+  elif mysql_saved_opens "$c"; then mysql_run_saved "$c" "$@"
   elif "$c" -u root -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" -u root "$@"
-  else mysql_run_saved "$c" "$@"; fi
+  else return 1; fi
 }
 # root with the password saved by `db root-passwd`
-mysql_run_saved(){
-  local c="$1" f; shift; f="$(db_root_pw_file)"; [ -s "$f" ] || return 1
-  ( MYSQL_PWD="$(cat "$f")"; export MYSQL_PWD; "$c" -u root -N -e "SELECT 1;" >/dev/null 2>&1 && "$c" -u root "$@" )
-}
+mysql_run_saved(){ local c="$1"; shift; ( MYSQL_PWD="$(cat "$(db_root_pw_file)")"; export MYSQL_PWD; "$c" -u root "$@" ); }
+mysql_saved_opens(){ [ -s "$(db_root_pw_file)" ] && mysql_run_saved "$1" -N -e "SELECT 1;" >/dev/null 2>&1; }
+# A new database of this name is not one BHServe made for a site.
+db_forget(){ local m; for m in "$BH_HOME"/sites-meta/*.db; do if [ -f "$m" ] && [ "$(head -1 "$m")" = "$1" ]; then rm -f "$m" || return 1; fi; done; }
 
 # list user databases for an engine, one per line
 db_names_mysql(){
@@ -3073,13 +3074,17 @@ db_root_passwd(){
   case "$DB_PASSWORD" in *$'\n'*|*$'\r'*) die "the root password must not contain a line break" ;; esac
   if bh_db_did root-passwd "$(db_socket)" "$(login_template)"; then return 0; fi
   local epw; epw="$(mysql_esc "$DB_PASSWORD")"
-  mysql_run -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$epw'; FLUSH PRIVILEGES;" \
-    && ok "root password $([ -n "$DB_PASSWORD" ] && echo set || echo "cleared (blank)")" \
-    || die "failed (server running? do you have privilege?)"
-  # Keep phpMyAdmin's auto-login working with the new password (owner-only file).
+  # The copy for phpMyAdmin is ready before the password changes, so that the two can't go apart.
   local pwf; pwf="$(db_root_pw_file)"
   if [ -n "$DB_PASSWORD" ]; then
-    mkdir -p "$(dirname "$pwf")"; ( umask 077; printf '%s' "$DB_PASSWORD" > "$pwf" )
+    { mkdir -p "$(dirname "$pwf")" && rm -f "$pwf.new" && ( umask 077; set -C; printf '%s' "$DB_PASSWORD" > "$pwf.new" ); } || die "the password was not changed: $pwf can't be written"
+  fi
+  mysql_run -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$epw';" \
+    && ok "root password $([ -n "$DB_PASSWORD" ] && echo set || echo "cleared (blank)")" \
+    || { rm -f "$pwf.new"; die "failed (server running? do you have privilege?)"; }
+  # Keep phpMyAdmin's auto-login working with the new password (owner-only file).
+  if [ -n "$DB_PASSWORD" ]; then
+    mv -f "$pwf.new" "$pwf"
     bh_give_to_login_user "$pwf"
   else
     rm -f "$pwf"
@@ -3133,6 +3138,7 @@ db_create(){
   if bh_db_did create "$name" "$engine"; then return 0; fi
   case "$engine" in
     mysql|mariadb)
+      mysql_run -e "USE \`$name\`;" >/dev/null 2>&1 || db_forget "$name" || die "create failed (a record of an earlier site can't be deleted)"
       mysql_run -e "CREATE DATABASE IF NOT EXISTS \`$name\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
         || die "create failed (is the server running?)"
       ok "created mysql db '$name'"
@@ -3185,8 +3191,7 @@ db_drop(){
       case "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" in root|mysql|"$(printf '%s' "$USER_NAME" | tr '[:upper:]' '[:lower:]')") user="" ;; esac
       mysql_run -e "DROP DATABASE IF EXISTS \`$name\`; $user" \
         && ok "dropped mysql db '$name' (and its user, if any)" || die "drop failed (is the server running?)"
-      # A new database of this name won't be one BHServe made for a site.
-      local m; for m in "$BH_HOME"/sites-meta/*.db; do if [ -f "$m" ] && [ "$(head -1 "$m")" = "$name" ]; then rm -f "$m"; fi; done ;;
+      db_forget "$name" || warn "a record of an earlier site can't be deleted" ;;
     pg|postgres) local c; c="$(PG_BIN dropdb)"; [ -x "$c" ] || die "postgresql not installed"
       "$c" -U "$USER_NAME" "$name" && ok "dropped postgres db '$name'" || die "drop failed (is the server running?)" ;;
     mongodb|mongo) mongo_ready; mongo_name "$name"

@@ -64,6 +64,7 @@ for s in re.findall("(?:" + quoted + r"|`[^`]*`|[^;'`])+", sql, re.S):
         else: put('dbusers/' + who[1], pw)
     elif s.startswith('SHOW DATABASES'): print('\n'.join(['information_schema', 'mysql'] + sorted(d for d in os.listdir(at('db')) if '-' not in d)))
     elif s.startswith('SHOW VARIABLES'): print('socket\t/tmp/fake.sock')
+    elif 'lower_case' in s: print(get('dbtwo') or 2)
     elif s.startswith('SELECT user'): print('\n'.join(sorted(u for u in os.listdir(at('dbusers')) if '-' not in u)))
     elif 'authentication_string' in s:
         pw = get('dbroot') or ''
