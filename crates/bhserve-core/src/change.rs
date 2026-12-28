@@ -4,6 +4,7 @@
 use crate::files;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{ErrorKind, Result, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,18 @@ use std::path::{Path, PathBuf};
 enum Before {
     Nothing,
     File(Vec<u8>, Permissions),
-    /// The link itself, not what it points to.
+    /// The link itself, not what it points to. (On Windows only an administrator can make one: there its text counts.)
+    #[cfg(unix)]
     Link(PathBuf),
+}
+
+#[cfg(unix)]
+fn same_rights(a: &Permissions, b: &Permissions) -> bool {
+    a.mode() & 0o7777 == b.mode() & 0o7777
+}
+#[cfg(windows)]
+fn same_rights(a: &Permissions, b: &Permissions) -> bool {
+    a.readonly() == b.readonly()
 }
 
 /// Undone when it is dropped, unless [`Change::keep`] was called. So an early return never leaves half a change.
@@ -29,6 +40,8 @@ impl Change {
     }
 
     /// The same for a file with a password: nobody but the user can read it, whatever it was before.
+    /// (On Windows the whole BHServe folder is the user's own.)
+    #[cfg(unix)]
     pub fn write_private(&mut self, path: &Path, text: &str) -> Result<()> {
         self.write_with(path, text, Some(Permissions::from_mode(0o600)))
     }
@@ -37,7 +50,7 @@ impl Change {
         let path = real(path)?;
         let before = look(&path)?;
         let rights = match &before {
-            Before::File(old, now) if old == text.as_bytes() && rights.as_ref().is_none_or(|r| r.mode() == now.mode() & 0o7777) => return Ok(()),
+            Before::File(old, now) if old == text.as_bytes() && rights.as_ref().is_none_or(|r| same_rights(r, now)) => return Ok(()),
             Before::File(_, now) => rights.or(Some(now.clone())),
             _ => rights,
         };
@@ -62,9 +75,10 @@ impl Change {
     }
 
     /// Give a file another name; one that has this name already is replaced.
+    #[cfg(any(unix, test))]
     pub fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
         let (a, b) = (look(from)?, look(to)?);
-        fs::rename(from, to)?;
+        rename(from, to)?;
         self.remember(from, a);
         self.remember(to, b);
         Ok(())
@@ -87,6 +101,7 @@ impl Change {
         let put_back = |(path, before): (PathBuf, Before)| {
             let done = match before {
                 Before::File(text, rights) => put(&path, &text, Some(rights)),
+                #[cfg(unix)]
                 Before::Link(to) => move_there(&path, |new| symlink(&to, new)),
                 Before::Nothing => fs::remove_file(&path).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) }),
             };
@@ -117,6 +132,7 @@ fn look(path: &Path) -> Result<Before> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Before::Nothing),
         Err(e) => Err(e),
+        #[cfg(unix)]
         Ok(m) if m.is_symlink() => Ok(Before::Link(fs::read_link(path)?)),
         Ok(m) => Ok(Before::File(files::bytes(path)?, m.permissions())),
     }
@@ -128,6 +144,7 @@ fn put(path: &Path, text: &[u8], rights: Option<Permissions>) -> Result<()> {
         // create_new: a link somebody put there is not followed.
         o.write(true).create_new(true);
         // Nobody else reads a private file in the moment before it has its own rights again.
+        #[cfg(unix)]
         if rights.is_some() {
             o.mode(0o600);
         }
@@ -147,9 +164,23 @@ fn move_there(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<()>
     }
     let new = PathBuf::from(name);
     let _ = fs::remove_file(&new);
-    make(&new).and_then(|()| fs::rename(&new, path)).inspect_err(|_| {
+    make(&new).and_then(|()| rename(&new, path)).inspect_err(|_| {
         let _ = fs::remove_file(&new);
     })
+}
+
+/// On Windows a file somebody reads this very moment (a virus scanner, the app) can't be replaced: a little later it can.
+fn rename(from: &Path, to: &Path) -> Result<()> {
+    let mut tries = if cfg!(windows) { 10 } else { 0 };
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if tries > 0 && e.kind() == ErrorKind::PermissionDenied => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            done => return done,
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

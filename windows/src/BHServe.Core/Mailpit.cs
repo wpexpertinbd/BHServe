@@ -24,6 +24,7 @@ public static class MailpitServer
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
         if (ShutdownGuard.IsShuttingDown) throw new BhException("shutting down");
+        if (CacheProc.New("mailpit", Tools.MailpitExe()) is { } done) return done;
         if (Running()) return true;
         var exe = Tools.MailpitExe();
         if (exe is null) return false;
@@ -61,5 +62,5 @@ public static class MailpitServer
         return Running() ? true : throw new BhException("mailpit failed to start");
     }
 
-    public static void Stop() => CacheProc.Stop("mailpit", "mailpit");
+    public static void Stop() { if (!NewEngine.Did("mailpit", "stop")) CacheProc.Stop("mailpit", "mailpit"); }
 }

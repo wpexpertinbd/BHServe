@@ -21,6 +21,7 @@ impl Report {
         self.line("info", text.as_ref());
     }
     /// What another one said, after this.
+    #[cfg(any(unix, test))]
     pub fn add(&mut self, other: Report) {
         self.0.push_str(&other.0);
     }

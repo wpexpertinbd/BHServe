@@ -3,6 +3,7 @@
 use crate::change::Change;
 use crate::report::Report;
 use crate::settings::is_php_key;
+use crate::site::valid_host;
 use crate::sites::{names, write, Sites};
 use serde_json::json;
 use std::path::Path;
@@ -22,13 +23,6 @@ pub fn valid_root(root: &str) -> Result<(), String> {
         return Err(format!("invalid document root '{root}' (must not contain ; \" {{ }} $ or \\)"));
     }
     if root.contains(char::is_control) { Err("invalid document root (contains a newline)".into()) } else { Ok(()) }
-}
-
-/// Written out as nginx compares it: labels of a-z, 0-9 and inner hyphens, at least two.
-fn valid_host(host: &str) -> bool {
-    let inner = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    let label = |l: &str| l.bytes().next().is_some_and(inner) && l.bytes().last().is_some_and(inner) && l.bytes().all(|b| inner(b) || b == b'-');
-    host.contains('.') && host.split('.').all(label)
 }
 
 pub struct Changing<'a> {

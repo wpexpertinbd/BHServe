@@ -20,6 +20,7 @@ public static class MongoServer
     public static (bool ok, string msg) Start()
     {
         if (ShutdownGuard.IsShuttingDown) return (false, "shutting down");
+        if (NewEngine.Start("mongodb", "start") is { } done) return done;
         if (Running()) return (true, "MongoDB already running");
         if (Tools.MongodExe() is not { } exe) return (false, "MongoDB is not installed");
         if (!Ours() && CacheProc.PortOpen(Port)) return (false, $"another program already uses port {Port} (a MongoDB of its own?) — stop it first");
@@ -38,6 +39,7 @@ public static class MongoServer
 
     public static void Stop()
     {
+        if (NewEngine.Did("mongodb", "stop")) return;
         if (Running())
         {
             try { MongoDatabase.Run("stop"); } catch { }   // lets it close its files

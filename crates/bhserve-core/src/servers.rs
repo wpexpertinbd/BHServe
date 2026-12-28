@@ -4,7 +4,7 @@
 use crate::half::nginx_complaint;
 use crate::processes::{birth_text, Processes};
 use crate::programs::{is_name, pid_in, remove_pid_file, signal, wait_for, Done, Failed, Run};
-use crate::site::SiteFile;
+use crate::site::{public_address, SiteFile};
 use crate::sites::write;
 use crate::vhost::{apache_main, APACHE_PORT};
 use crate::{change::Change, files};
@@ -281,15 +281,6 @@ fn port_of(text: &str) -> Option<(u16, bool)> {
     };
     let all: Vec<(u16, bool)> = text.lines().filter_map(listen).collect();
     all.iter().find(|(_, secure)| *secure).or(all.first()).copied()
-}
-
-/// "https://some-words.trycloudflare.com". Cloudflare's own `api.` is in its error messages.
-fn public_address(log: &str) -> Option<String> {
-    log.split("https://").skip(1).find_map(|t| {
-        let name = t.split_once(".trycloudflare.com")?.0;
-        let good = !name.is_empty() && name != "api" && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        good.then(|| format!("https://{name}.trycloudflare.com"))
-    })
 }
 
 #[cfg(test)]

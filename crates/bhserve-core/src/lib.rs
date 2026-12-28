@@ -1,21 +1,21 @@
 //! The BHServe engine in Rust. One area at a time moves here from `engine/bhserve` (bash, macOS and Linux) and
 //! `windows/src` (C#); see docs/PHASE2-RUST-ENGINE.md. Moved so far: reading the status and the logs, saving
-//! the settings, adding, changing and removing a site, databases, the logins of phpMyAdmin and Adminer.
+//! the settings, adding, changing and removing a site, databases, the logins of phpMyAdmin and Adminer, starting and
+//! stopping what needs no administrator. The files named `win_…` are the Windows ones.
 //!
 //! Rules of this crate:
 //! - Reading changes nothing: no file is written, no server started.
 //! - It runs inside the app, so it must not panic (the lints in Cargo.toml).
 //! - What it does not know, it does not guess: [`read`] answers `None` and the old engine does the work.
 
-#[cfg(unix)]
 mod change;
 #[cfg(unix)]
 mod db;
+mod db_rules;
 mod files;
 mod logs;
 #[cfg(unix)]
 mod half;
-#[cfg(unix)]
 mod report;
 #[cfg(unix)]
 mod servers;
@@ -40,8 +40,22 @@ mod unix;
 mod versions;
 #[cfg(unix)]
 mod vhost;
+#[cfg(windows)]
+mod win_db;
+#[cfg(any(windows, test))]
+mod win_plan;
+#[cfg(windows)]
+mod win_processes;
 #[cfg(any(windows, test))]
 mod win_rules;
+#[cfg(windows)]
+mod win_run;
+#[cfg(windows)]
+mod win_servers;
+#[cfg(windows)]
+mod win_sites;
+#[cfg(any(windows, test))]
+mod win_text;
 #[cfg(windows)]
 mod windows;
 
@@ -120,7 +134,7 @@ pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
     return if unix::is_root() { None } else { half::run(ctx, args) };
     #[cfg(windows)]
-    return { let _ = (ctx, args); None };
+    return win_sites::run(ctx, args);
 }
 
 /// The database commands: only the old engine asks for them (see `db.rs`), and never as root.
@@ -128,7 +142,7 @@ pub fn databases(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
     return if unix::is_root() { None } else { db::run(ctx, args) };
     #[cfg(windows)]
-    return { let _ = (ctx, args); None };
+    return win_db::run(ctx, args);
 }
 
 /// Starting and stopping: only the old engine asks for it (see `programs.rs`), and never as root.
@@ -136,7 +150,7 @@ pub fn programs(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
     return if unix::is_root() { None } else { programs::run(ctx, args) };
     #[cfg(windows)]
-    return { let _ = (ctx, args); None };
+    return win_run::run(ctx, args);
 }
 
 /// Answer a reading command, or None: the old engine has to do it.

@@ -39,6 +39,7 @@ public static class Nginx
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
         if (ShutdownGuard.IsShuttingDown) return (false, "shutting down");
+        if (NewEngine.Start("nginx", "start") is { } done) return done;
         NginxConfig.RenderMain(cfg);
         var exe = Tools.NginxExe();
         if (exe is null) return (false, "nginx not installed — run: bhserve install nginx");
@@ -66,6 +67,7 @@ public static class Nginx
     /// <summary>Stop our nginx and wait until it is gone. False = it is still there.</summary>
     public static bool Stop()
     {
+        if (NewEngine.Start("nginx", "stop") is { } done) return done.ok;
         if (Tools.NginxExe() is { } exe && MasterPid() != 0)
         {
             try { Proc.Capture(exe, $"-s stop {InstanceArgs}", timeoutSeconds: 15); } catch { }
@@ -84,6 +86,7 @@ public static class Nginx
     /// <summary>Make a running nginx read its settings again. Settings it refuses leave it running as it was.</summary>
     public static (bool ok, string msg) Reload(Config cfg)
     {
+        if (NewEngine.Start("nginx", "reload") is { } done) return done;
         NginxConfig.RenderMain(cfg);
         var exe = Tools.NginxExe();
         if (exe is null || !Running()) return (true, "nginx is not running");
@@ -97,6 +100,7 @@ public static class Nginx
     /// <summary>A full stop and start: after a reload, old workers keep serving the previous certificate.</summary>
     public static (bool ok, string msg) Restart(Config cfg)
     {
+        if (NewEngine.Start("nginx", "restart") is { } done) return done;
         var (ok, msg) = TestConfig();
         if (!ok) return (false, "nginx refused the new settings and keeps the old ones:\n" + msg);
         if (!Stop()) return (false, "nginx could not be stopped");

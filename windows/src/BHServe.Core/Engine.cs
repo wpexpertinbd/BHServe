@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace BHServe.Core;
@@ -633,6 +634,47 @@ public sealed class Engine
 </html>
 ";
 
+    // ── the new engine's answers ─────────────────────────────────────────────────
+    /// <summary>Say what the new engine did and do what it left to us. False = it could not: the code after this does it.</summary>
+    private bool Done(EngineAnswer? a)
+    {
+        if (a is null) return false;
+        Say(a);
+        // Also after a refusal: that can be the last step only, with the site already changed.
+        foreach (var v in a.Next("php"))
+            if (PhpCgi.Start(v)) Ok($"php-cgi {v} on :{PhpCgi.PortFor(v)}");
+            else Warn($"{PhpCgi.WhyNotStarted(v)} (site will 502 until then)");
+        foreach (var folder in a.Next("page"))
+            if (!File.Exists(Path.Combine(folder, "index.php")) && !File.Exists(Path.Combine(folder, "index.html")))
+                File.WriteAllText(Path.Combine(folder, "index.php"), DefaultIndexPhp);
+        var (add, remove) = HostsOf(a);
+        foreach (var d in add.Where(Hosts.Has)) Ok($"hosts: {d} (already mapped)");
+        foreach (var d in SetHosts(add, remove))
+            Warn($"hosts not updated — add manually: 127.0.0.1 {d}  " +
+                 "(some antivirus/security tools block edits to the hosts file — allow hosts changes there, or add the line by hand)");
+        return a.Ok ? true : throw new BhException(a.Why);
+    }
+
+    private void Say(EngineAnswer a)
+    {
+        foreach (var (kind, text) in a.Lines)
+            switch (kind)
+            {
+                case "ok": Ok(text); break;
+                case "warn": Warn(text); break;
+                case "info": Info(text); break;
+            }
+    }
+
+    private static (List<string> add, List<string> remove) HostsOf(EngineAnswer a)
+    {
+        List<string> Names(string word) => a.Next("hosts " + word).SelectMany(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToList();
+        return (Names("add"), Names("remove"));
+    }
+
+    /// <summary>A database command of the new engine. The password never goes on a command line.</summary>
+    public bool NewDb(string password, params string[] words) { NeedInit(); return Done(NewEngine.Db(password, words)); }
+
     // ── sites: shared steps ──────────────────────────────────────────────────────
     private static readonly Regex SiteName = new(@"\A[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z");
 
@@ -737,6 +779,14 @@ public sealed class Engine
     {
         NeedInit();
         if (string.IsNullOrWhiteSpace(name)) throw new BhException("usage: bhserve site add <name> [--php 8.4] [--root path] [--https on|off]");
+        if (Done(NewEngine.Files("site", "add", name, php ?? "", root ?? "", server ?? "", type, https switch { true => "on", false => "off", null => "keep" })))
+        {
+            var added = SiteFiles.Load(name) ?? throw new BhException($"no such site: {name}");
+            var made = SiteMeta.Load(name) ?? new SiteMeta { Project = added.Root, DocRoot = added.Root };
+            Provision(name, type, made.Project, made);
+            Added(name, added.Domain, made.Project, added.Php, added.Kind, type, https == true);
+            return;
+        }
         // Allow dots for multi-label local domains (e.g. my.biswashost -> my.biswashost.test),
         // which Laragon supports. Must start and end with an alphanumeric.
         if (!SiteName.IsMatch(name))
@@ -790,8 +840,12 @@ public sealed class Engine
 
         Provision(name, type, root, meta);
         EnsureHosts(domain);
+        Added(name, domain, root, phpKey, server, type, https == true);
+    }
 
-        if (https == true)
+    private void Added(string name, string domain, string root, string phpKey, string server, string type, bool https)
+    {
+        if (https)
             try { Secure(domain); }
             catch (BhException e) { Warn($"HTTPS is not on: {e.Message} (the site works over http)"); }
 
@@ -820,7 +874,8 @@ public sealed class Engine
         try
         {
             DbServer.WaitReady(20);
-            if (Database.CreateNew(db))
+            if (NewDb("", "site-new", name, db)) { }
+            else if (Database.CreateNew(db))
             {
                 // Only a database that is new now is the site's own, and only that one is ever deleted with it.
                 meta.Database = db; meta.DbEngine = DbServer.ActiveEngine() ?? "";
@@ -844,6 +899,8 @@ public sealed class Engine
     public SitePlan SitePlan(string name)
     {
         NeedInit();
+        if (NewEngine.Files("site", "plan", name) is { } a)
+            return a.Ok ? new SitePlan(name, a.Part("path"), a.Part("kind"), a.Part("path_why"), a.Part("database"), a.Part("database_why")) : throw new BhException(a.Why);
         return PlanFor(name, SiteOf(name).Root);
     }
 
@@ -897,6 +954,9 @@ public sealed class Engine
     public void SiteRemove(string name, bool purgeFiles = false, bool dropDb = false, string? expectPath = null, string? expectDb = null)
     {
         NeedInit();
+        // "=…": what the user was asked about; without it he was not.
+        static string Asked(string? agreed) => agreed is null ? "" : "=" + agreed;
+        if (Done(NewEngine.Files("site", "remove", name, purgeFiles ? "files" : "", dropDb ? "database" : "", Asked(expectPath), Asked(expectDb)))) return;
         var site = SiteOf(name);
         var cfg = Config.Load();
         if (purgeFiles || dropDb)
@@ -946,6 +1006,7 @@ public sealed class Engine
     public void SitePhp(string name, string version)
     {
         NeedInit();
+        if (Done(NewEngine.Files("site", "php", name, version))) return;
         var cfg = Config.Load();
         var v = PhpSiteOf(name) with { Php = PhpKeyOf(version, cfg) };
         WriteSites(new[] { v }, cfg);
@@ -961,6 +1022,7 @@ public sealed class Engine
     public void SiteEnable(string name, bool enable)
     {
         NeedInit();
+        if (Done(NewEngine.Files("site", enable ? "enable" : "disable", name))) return;
         var v = SiteOf(name);
         if (v.Enabled == enable) { Ok($"{name} is already {(enable ? "enabled" : "disabled")}"); return; }
         var text = File.ReadAllText(SiteFiles.Find(name)!);
@@ -978,6 +1040,7 @@ public sealed class Engine
     {
         NeedInit();
         if (string.IsNullOrWhiteSpace(newRoot)) throw new BhException("usage: bhserve site root <name> <folder>");
+        if (Done(NewEngine.Files("site", "root", name, newRoot))) return;
         ValidateSiteRoot(newRoot);
         newRoot = Path.GetFullPath(newRoot);
         var v = SiteOf(name);
@@ -995,6 +1058,7 @@ public sealed class Engine
     {
         NeedInit();
         if (server is not ("nginx" or "apache")) throw new BhException("usage: bhserve site server <name> <nginx|apache>");
+        if (Done(NewEngine.Files("site", "server", name, server))) return;
         var cfg = Config.Load();
         var v = PhpSiteOf(name);
         if (server == "apache" && !Apache.Available) throw new BhException("apache backend needs httpd — install Apache");
@@ -1014,6 +1078,7 @@ public sealed class Engine
     public void SiteSubdomainAdd(string name, string labelOrHost)
     {
         NeedInit();
+        if (Done(NewEngine.Files("site", "subdomain-add", name, labelOrHost))) return;
         var v = SiteOf(name);
         var host = NormalizeAlias(v.Domain, labelOrHost);
         if (v.Aliases.Contains(host, StringComparer.OrdinalIgnoreCase)) throw new BhException($"{host} already exists on {name}");
@@ -1026,6 +1091,7 @@ public sealed class Engine
     public void SiteSubdomainRemove(string name, string labelOrHost)
     {
         NeedInit();
+        if (Done(NewEngine.Files("site", "subdomain-remove", name, labelOrHost))) return;
         var v = SiteOf(name);
         // One that is there can always go, whatever it ends in.
         var given = labelOrHost.Trim().ToLowerInvariant();
@@ -1084,6 +1150,7 @@ public sealed class Engine
         Hdr($"Provisioning trusted cert for {domain}");
 
         EnsureMkcertCa(mkc);
+        if (Done(NewEngine.Files("site", "secure", domain))) return;
         MakeCert(mkc, domain, site?.Aliases ?? Array.Empty<string>());
         Ok($"cert: {CertFiles(domain)[0]}");
 
@@ -1106,6 +1173,7 @@ public sealed class Engine
         if (site is not null) domain = site.Domain;
         if (!Hosts.IsValidDomain(domain)) throw new BhException($"invalid domain '{domain}'");
         Hdr($"Removing HTTPS from {domain}");
+        if (Done(NewEngine.Files("site", "unsecure", domain))) return;
         var had = File.Exists(CertFiles(domain)[0]);
         var certs = new FileChange(CertFiles(domain).Select(f => new KeyValuePair<string, string?>(f, null)));
         var cfg = Config.Load();
@@ -1445,6 +1513,25 @@ public sealed class Engine
     {
         NeedInit();
         var cfg = Config.Load();
+        if (key != "autostart" && NewEngine.Files("config", "set", key, val) is { } a)
+        {
+            if (a.Ok && key == "tld")
+            {
+                // Names Windows does not know lead nowhere: without them the old ending comes back.
+                var (add, remove) = HostsOf(a);
+                if (SetHosts(add, remove) is { Count: > 0 } missing)
+                {
+                    SetHosts(remove, add.Except(missing).ToList());   // back to the old names, if some were changed
+                    var left = $"the hosts file could not be updated ({string.Join(", ", missing)} missing)";
+                    if (NewEngine.Files("config", "set", "tld", cfg.Tld) is { Ok: true }) throw new BhException($"nothing was changed: {left}");
+                    throw new BhException($"{left}, and the old domain ending could not be set again — try: bhserve config set tld {cfg.Tld}");
+                }
+                Say(a);
+                return;
+            }
+            Done(a);
+            return;
+        }
         switch (key)
         {
             case "tld":
@@ -1662,11 +1749,12 @@ public sealed class Engine
             backend = new NodeProc { Dir = beDir, Cmd = beCmd, Port = bePort };
         }
         var api = string.Join("|", NodeSite.ParseApiPaths(apiPath));
-        var domain = SaveApp(name, "node", NodeSite.SettingsFile(name), () => NodeSite.Stop(name), () => NodeSite.Save(new NodeSiteConfig
+        var app = new NodeSiteConfig
         {
             Name = name, ApiPath = api.Length > 0 ? api : "api",
             Frontend = new NodeProc { Dir = feDir, Cmd = feCmd, Port = fePort }, Backend = backend,
-        }), fePort, bePort);
+        };
+        var domain = SaveApp(name, "node", JsonSerializer.Serialize(app), NodeSite.SettingsFile(name), () => NodeSite.Stop(name), () => NodeSite.Save(app), fePort, bePort);
         Hdr($"Node-app '{name}' saved");
         Info($"url    : http://{domain}");
         Info($"frontend: {feCmd}  (dir {feDir}, :{fePort})");
@@ -1676,10 +1764,11 @@ public sealed class Engine
 
     /// <summary>The common part of adding or changing a Node or Python app: stop the old one, save the settings and the
     /// site file, load it and map the name. When nginx refuses the new site the old settings are back.</summary>
-    private string SaveApp(string name, string kind, string settings, Action stop, Action save, params int[] ports)
+    private string SaveApp(string name, string kind, string app, string settings, Action stop, Action save, params int[] ports)
     {
         if (!Regex.IsMatch(name, @"\A[a-z0-9][a-z0-9-]*\z")) throw new BhException($"invalid name '{name}'");
         if (ports.Any(p => p > 65535)) throw new BhException("a port is a number up to 65535");
+        if (Done(NewEngine.Files("site", "app", name, kind, app))) return SiteFiles.Load(name)?.Domain ?? throw new BhException($"no such site: {name}");
         var cfg = Config.Load();
         var before = SiteFiles.Load(name);
         if (before is not null && !File.Exists(settings)) throw new BhException($"there is already a site named '{name}'");
@@ -1736,6 +1825,7 @@ public sealed class Engine
     {
         NeedInit();
         if (NodeSite.Load(name) is null) throw new BhException($"no node-app '{name}'");
+        if (Done(NewEngine.Files("site", "remove", name, "", ""))) return;
         NodeSite.Stop(name);
         NodeSite.Delete(name);
         if (SiteFiles.Load(name) is { } site) RemoveSiteFiles(site, Config.Load());
@@ -1770,7 +1860,7 @@ public sealed class Engine
             PyVer = Tools.PythonVersion() ?? "",
         };
         var isNew = PySite.Load(name) is null;
-        var domain = SaveApp(name, "python", PySite.SettingsFile(name), () => PySite.Stop(name), () => PySite.Save(pc), port);
+        var domain = SaveApp(name, "python", JsonSerializer.Serialize(pc), PySite.SettingsFile(name), () => PySite.Stop(name), () => PySite.Save(pc), port);
         if (isNew && Tools.MkcertExe() is not null)
             try { Secure(domain); } catch (BhException e) { Warn($"HTTPS is not on: {e.Message} (the app works over http)"); }
 
@@ -1816,6 +1906,7 @@ public sealed class Engine
     {
         NeedInit();
         if (PySite.Load(name) is null) throw new BhException($"no python-app '{name}'");
+        if (Done(NewEngine.Files("site", "remove", name, "", ""))) return;
         PySite.Stop(name);
         PySite.Delete(name);
         if (SiteFiles.Load(name) is { } site) RemoveSiteFiles(site, Config.Load());
@@ -2025,13 +2116,18 @@ public sealed class Engine
         else throw new BhException("mailpit is not installed");
 
         var domain = $"mailpit.{cfg.Tld}";
+        if (Done(NewEngine.Files("site", "proxy", "mailpit", BHServe.Core.MailpitServer.UiPort.ToString()))) { MailpitReady(domain); return; }
         var before = SiteFiles.Load("mailpit");
         if (before is { Kind: not "proxy" }) throw new BhException("the site 'mailpit' is your own — change it under Sites");
         WriteSites(new[] { new Vhost("mailpit", "proxy", domain, before?.Aliases ?? Array.Empty<string>(), "", "-", BHServe.Core.MailpitServer.UiPort, true) }, cfg);
         Ok($"site vhost: mailpit.conf (proxy → :{BHServe.Core.MailpitServer.UiPort})");
         LoadOrStart(cfg);
         EnsureHosts(domain);
+        MailpitReady(domain);
+    }
 
+    private void MailpitReady(string domain)
+    {
         Hdr("Mailpit ready");
         Info($"url    : http://{domain}   (or http://127.0.0.1:{BHServe.Core.MailpitServer.UiPort})");
         Info($"SMTP   : 127.0.0.1:{BHServe.Core.MailpitServer.SmtpPort}  — point php sendmail/SMTP here");

@@ -405,6 +405,11 @@ public static class PhpCgi
         // BHServe's php.ini defaults (uploads, OPcache, realpath cache), once per file: see PhpIni.
         EnsureCaBundle();
         PhpIni.Prepare(Path.GetDirectoryName(exe)!, CaBundlePath);
+        if (NewEngine.Start("php", "start", version) is { } done)
+        {
+            if (!done.ok) Heal(done.msg);
+            return done.ok;
+        }
 
         var port = PortFor(version);
         // A php-cgi of ours that we lost track of still has the port: the new one could not start.
@@ -560,6 +565,7 @@ public static class PhpCgi
 
     public static void Stop(string version)
     {
+        if (NewEngine.Did("php", "stop", version)) return;
         // Every php-cgi of THIS version's folder, not only the tracked one: masters left from earlier starts keep
         // the port, and then a "restart" changes nothing (that is why ionCube once needed a full stop + start).
         // Proc.Find is bounded in time: a slow answer right after a boot must never hold up the heal loop.

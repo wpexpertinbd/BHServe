@@ -206,6 +206,23 @@ jobs:
           $names = (& $cli db list --json | ConvertFrom-Json).name
           if ($names -contains "e2e" -or $names -notcontains "mine") { throw "databases after the purge: $names" }
           & $cli site rm mine; if ($LASTEXITCODE -ne 0) { throw "site rm" }; & $cli db drop mine
+          # Databases: what is refused, and one dropped and made by hand is no longer the site's.
+          foreach ($bad in "a-b", "mysql", "SYS", "a``b") { & $cli db create $bad; if ($LASTEXITCODE -eq 0) { throw "db create $bad" }; & $cli db drop $bad; if ($LASTEXITCODE -eq 0) { throw "db drop $bad" } }
+          & $cli site add owner --type php --server nginx --https off; & $cli db drop owner; & $cli db create owner
+          if ((& $cli site plan owner --json | ConvertFrom-Json).database.delete) { throw "a database made by hand would go with the site" }
+          & $cli site rm owner --purge; if ((& $cli db list --json | ConvertFrom-Json).name -notcontains "owner") { throw "a database made by hand went with the site" }; & $cli db drop owner
+          & $cli db create pgone --engine pg; if ($LASTEXITCODE -ne 0) { throw "postgresql create" }
+          & $cli db create pgone --engine pg; if ($LASTEXITCODE -eq 0) { throw "postgresql: the same name twice" }
+          if (-not ((& $cli db list --json | ConvertFrom-Json) | Where-Object { $_.name -eq "pgone" -and $_.engine -eq "pg" })) { throw "postgresql list" }
+          & $cli db drop template1 --engine pg; if ($LASTEXITCODE -eq 0) { throw "postgresql: its own database" }
+          & $cli db drop pgone --engine pg; if ($LASTEXITCODE -ne 0) { throw "postgresql drop" }
+          # The new engine did all this: without its answer the old code would have, unseen.
+          & $new _db -- root-status; if ($LASTEXITCODE -ne 0) { throw "(control) the new engine does not know the databases" }
+          # Every server off and on again, one by one; a second start or stop is no error.
+          foreach ($k in "nginx", "apache", "php@8.5", "redis", "memcached", "mailpit", "postgresql", "mongodb", "mariadb") {
+            foreach ($what in "stop", "stop", "start", "start", "restart") { & $cli $what $k; if ($LASTEXITCODE -ne 0) { throw "$what $k" } }
+          }
+          Same "after stopping and starting each one"
           # An update while the server runs, and somebody else's nginx, which must survive everything we do.
           $other = Join-Path $env:RUNNER_TEMP "other nginx"; $src = Split-Path (Get-ChildItem "$env:LOCALAPPDATA\BHServe\bin\nginx" -Recurse -Filter nginx.exe | Select-Object -First 1).FullName
           Copy-Item $src $other -Recurse; (Get-Content "$other\conf\nginx.conf") -replace "listen +80;", "listen 127.0.0.1:8099;" | Set-Content -Encoding ascii "$other\conf\nginx.conf"
@@ -271,6 +288,12 @@ jobs:
           if (Get-NetTCPConnection -State Listen -LocalPort 80 -ErrorAction SilentlyContinue) { throw "our nginx still runs after stop all" }
           if ($foreign.HasExited -or -not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "stop all ended somebody else's nginx" }
           Stop-Process -Id $foreign.Id -Force; Get-Process nginx -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: sites and settings, by the old code and by the new engine
+        shell: powershell
+        timeout-minutes: 8
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # where mkcert's trusted CA is
+          windows\tests\same-work.ps1 -Cli app\stage-windows -Engine app\stage-windows\bhserve-engine.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5 -Work "$env:USERPROFILE\same work"
       - name: install and uninstall
         shell: pwsh
         timeout-minutes: 5

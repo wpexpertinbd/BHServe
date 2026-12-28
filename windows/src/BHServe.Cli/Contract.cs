@@ -198,6 +198,13 @@ internal static class Contract
         var pg = eng is "pg" or "postgres" or "postgresql";
         var mongo = eng is "mongodb" or "mongo";
         if (!pg && !mongo && eng is not ("mysql" or "mariadb")) throw new BhException($"unknown database engine: {eng}");
+        // The new engine does all that has moved (see NewEngine); without it the code below is used.
+        if (sub == "root-status" || sub == "list" && json)
+        {
+            if (NewEngine.Db("", sub) is { Ok: true } answer) { Console.Write(answer.Text); return; }
+        }
+        else if (sub is "create" or "drop" or "passwd" && name != "") { if (engine.NewDb(pw, sub, name, eng)) return; }
+        else if (sub == "root-passwd" && engine.NewDb(pw, sub)) return;
 
         switch (sub)
         {

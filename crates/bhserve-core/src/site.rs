@@ -60,6 +60,47 @@ pub fn uses_bare_php(text: &str) -> bool {
     in_header || text.contains("php-default.sock")
 }
 
+/// Written out as nginx compares it: labels of a-z, 0-9 and inner hyphens, at least two.
+pub fn valid_host(host: &str) -> bool {
+    let inner = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let label = |l: &str| l.bytes().next().is_some_and(inner) && l.bytes().last().is_some_and(inner) && l.bytes().all(|b| inner(b) || b == b'-');
+    host.contains('.') && host.split('.').all(label)
+}
+
+/// "https://some-words.trycloudflare.com". Cloudflare's own `api.` is in its error messages.
+pub fn public_address(log: &str) -> Option<String> {
+    log.split("https://").skip(1).find_map(|t| {
+        let name = t.split_once(".trycloudflare.com")?.0;
+        let good = !name.is_empty() && name != "api" && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        good.then(|| format!("https://{name}.trycloudflare.com"))
+    })
+}
+
+/// The database name BHServe gives a site.
+pub fn database_name(site: &str) -> String {
+    site.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// `define( 'DB_NAME', 'shop' )`, `DB_DATABASE=shop`. MariaDB on a Mac takes "Shop" and "shop" for the same.
+pub fn names_database(text: &str, database: &str) -> bool {
+    let unquoted = |s: &'_ str| -> usize { usize::from(s.starts_with(['\'', '"'])) };
+    ["DB_NAME", "DB_DATABASE"].iter().any(|key| {
+        text.split(key).skip(1).any(|rest| {
+            let rest = rest.get(unquoted(rest)..).unwrap_or_default();
+            let value = match rest.trim_start().strip_prefix(',') {
+                Some(value) => value.trim_start(),
+                None => match rest.trim_start_matches([' ', '\t']).strip_prefix('=') {
+                    Some(value) => value.trim_start_matches([' ', '\t']),
+                    None => return false,
+                },
+            };
+            let value = value.get(unquoted(value)..).unwrap_or_default();
+            let (start, end) = (value.get(..database.len()), value.get(database.len()..).unwrap_or_default());
+            start.is_some_and(|s| s.eq_ignore_ascii_case(database)) && (end.is_empty() || end.starts_with(['\'', '"', ' ', '\t', '\r', '\n']))
+        })
+    })
+}
+
 /// The version of phpMyAdmin or Adminer, from the tool's own files. Empty when it can't be read. The app asks every
 /// few seconds, so only the start of each file is looked at.
 pub fn tool_version(name: &str, root: &str) -> String {

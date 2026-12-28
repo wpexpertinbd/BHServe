@@ -11,7 +11,7 @@ use crate::processes::{ask, birth_text, children, everything, output_of, Listen,
 use crate::report::Report;
 use crate::sites::write;
 use crate::unix::{app_settings, php_label};
-use crate::{files, half, settings, Ctx, Output};
+use crate::{files, settings, Ctx, Output};
 use std::fs::{File, OpenOptions};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     if !known {
         return None;
     }
-    let done = match half::lock_file(ctx, "programs.lock") {
+    let done = match crate::files::lock(&ctx.home, "programs.lock") {
         Err(e) => {
             r.report.no(format!("another start or stop can't be waited for: {e}"));
             Err(Failed)

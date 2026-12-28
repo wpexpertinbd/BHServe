@@ -25,6 +25,10 @@ Invoke-Checked "tauri build" { npx tauri build --no-bundle }
 $gui = Join-Path $env:CARGO_TARGET_DIR "release\BHServe.exe"
 if (-not (Test-Path $gui)) { throw "GUI binary not found: $gui" }
 
+# The new engine, called by bhserve.exe. With Microsoft's runtime inside: it has to start before that is installed.
+$env:RUSTFLAGS += " -C target-feature=+crt-static"
+Invoke-Checked "cargo build engine" { cargo build --release --locked --manifest-path (Join-Path $Root "Cargo.toml") -p bhserve-core --bin bhserve-engine }
+
 $stage = Join-Path $App "stage-windows"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory $stage | Out-Null
@@ -35,7 +39,8 @@ $net = @("-c", "Release", "-r", "win-x64", "--self-contained", "true", "-p:Versi
 Invoke-Checked "publish cli" { dotnet publish (Join-Path $Root "windows\src\BHServe.Cli\BHServe.Cli.csproj") @net }
 Invoke-Checked "publish elevate" { dotnet publish (Join-Path $Root "windows\src\BHServe.Elevate\BHServe.Elevate.csproj") @net }
 Copy-Item $gui (Join-Path $stage "BHServe.App.exe")
-foreach ($f in @("BHServe.App.exe", "bhserve.exe", "bhserve-elevate.exe")) {
+Copy-Item (Join-Path $env:CARGO_TARGET_DIR "release\bhserve-engine.exe") $stage
+foreach ($f in @("BHServe.App.exe", "bhserve.exe", "bhserve-engine.exe", "bhserve-elevate.exe")) {
     if (-not (Test-Path (Join-Path $stage $f))) { throw "missing from the package: $f" }
 }
 

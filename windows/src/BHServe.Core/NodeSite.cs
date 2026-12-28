@@ -138,6 +138,7 @@ public static class NodeSite
     {
         var cfg = Load(name);
         if (cfg is null) return (false, $"no node-app '{name}'");
+        if (NewEngine.Start("node", "start", name) is { } done) return done;
         var parts = new List<(string which, NodeProc proc)> { ("frontend", cfg.Frontend) };
         if (cfg.Backend is not null) parts.Add(("backend", cfg.Backend));
         var wrong = parts.Select(p => StartProc(name, p.which, p.proc)).OfType<string>().ToList();
@@ -156,6 +157,7 @@ public static class NodeSite
     /// <summary>Stop both parts, also a backend the settings no longer have: the run files say what we started.</summary>
     public static void Stop(string name)
     {
+        if (NewEngine.Did("node", "stop", name)) return;
         try { StopProc(name, "frontend"); }
         finally { StopProc(name, "backend"); }
     }

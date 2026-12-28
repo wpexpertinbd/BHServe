@@ -14,6 +14,9 @@ pub struct Settings {
     pub default_web: String,
     pub sites_root: String,
     pub start_on_launch: bool,
+    /// Of the database server's root, "" = none.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub root_password: String,
 }
 
 impl Settings {
@@ -32,11 +35,18 @@ impl Settings {
                 None => user_folder.join("BHServe").join("www").to_string_lossy().into_owned(),
             },
             start_on_launch: v.get("start_services_on_launch").and_then(Value::as_bool).unwrap_or(false),
+            root_password: text("root_password", ""),
         }
+    }
+    /// "8.4": the version a key means. "php" is the default one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn php_version(&self, key: &str) -> String {
+        let key = if key == "php" { &self.default_php } else { key };
+        key.strip_prefix("php@").unwrap_or(key).to_string()
     }
 }
 
-fn right_types(v: &Value) -> bool {
+pub fn right_types(v: &Value) -> bool {
     let all = |keys: &[&str], ok: fn(&Value) -> bool| keys.iter().all(|k| v.get(k).is_none_or(ok));
     let int = |v: &Value| v.as_i64().is_some_and(|n| i32::try_from(n).is_ok());
     v.is_object()
@@ -77,7 +87,7 @@ fn expand(s: &str, variable: &dyn Fn(&str) -> Option<String>) -> String {
 
 // ── sites ───────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vhost {
     /// nginx, apache, node, python, proxy, or "" for a file BHServe did not write.
     pub kind: String,
@@ -85,6 +95,8 @@ pub struct Vhost {
     pub aliases: Vec<String>,
     pub root: String,
     pub php: String,
+    /// Of the first proxy_pass, 0 without one.
+    pub port: i64,
     pub secure: bool,
 }
 
@@ -122,7 +134,7 @@ impl Vhost {
             php = "php".into();
         }
         let domain = hosts.next().unwrap_or_default();
-        Vhost { kind, domain, aliases: hosts.collect(), root, php, secure: text.contains("ssl_certificate ") }
+        Vhost { kind, domain, aliases: hosts.collect(), root, php, port: port.parse().unwrap_or(0), secure: text.contains("ssl_certificate ") }
     }
 }
 
@@ -207,11 +219,15 @@ fn typed(v: &Value, texts: &[&str], numbers: &[&str], switches: &[&str]) -> bool
 
 /// Is there a program of this name somewhere below the folder? (`bin\nginx\nginx-1.31.2\nginx.exe`)
 pub fn has_program(dir: &Path, name: &str) -> bool {
+    find_program(dir, name).is_some()
+}
+/// The one nearest to the folder; of several the newest version (an update can leave the old one beside it).
+pub fn find_program(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut level = vec![dir.to_path_buf()];
     let mut links = Vec::new();
     // By levels: the programs are near the top, the many small files far below. A link in a circle ends too.
     for _ in 0..12 {
-        let mut next = Vec::new();
+        let (mut next, mut found) = (Vec::new(), Vec::new());
         for f in level.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
             let link = f.file_type().is_ok_and(|t| t.is_symlink());
             if link && f.path().is_dir() {
@@ -223,12 +239,64 @@ pub fn has_program(dir: &Path, name: &str) -> bool {
             } else if f.file_type().is_ok_and(|t| t.is_dir()) {
                 next.push(f.path());
             } else if f.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
-                return true;
+                found.push(f.path());
             }
+        }
+        let newest = found.into_iter().max_by_key(|p| newest_version(&p.strip_prefix(dir).unwrap_or(p).to_string_lossy()));
+        if newest.is_some() {
+            return newest;
         }
         level = next;
     }
-    false
+    None
+}
+/// The highest "1.29" or "1.29.3" in a path.
+fn newest_version(path: &str) -> [u32; 3] {
+    let mut best = [0; 3];
+    for part in path.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        let n: Vec<u32> = part.split('.').filter_map(|n| n.parse().ok()).collect();
+        if let [a, b, rest @ ..] = n.as_slice() {
+            best = best.max([*a, *b, rest.first().copied().unwrap_or(0)]);
+        }
+    }
+    best
+}
+
+/// The port a PHP version answers on: 8.4 → 9184.
+pub fn php_port(version: &str) -> u16 {
+    let number = |(a, b): (&str, &str)| Some(9100 + a.parse::<u16>().ok()?.checked_mul(10)?.checked_add(b.parse().ok()?)?);
+    version.split_once('.').and_then(number).unwrap_or(9100)
+}
+/// It becomes part of file names.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+/// "php" or "php@8.4"
+pub fn is_php_key(key: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    key == "php" || key.strip_prefix("php@").and_then(|v| v.split_once('.')).is_some_and(|(a, b)| digits(a) && digits(b))
+}
+
+/// $PORT and ${PORT} in a command, as on macOS and Linux (cmd.exe itself only knows %PORT%).
+pub fn with_port(command: &str, port: i64) -> String {
+    let mut out = String::new();
+    let mut rest = command;
+    while let Some((before, after)) = rest.split_once('$') {
+        out.push_str(before);
+        let plain = after.strip_prefix("PORT").filter(|t| !t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+        match after.strip_prefix("{PORT}").or(plain) {
+            Some(tail) => {
+                out.push_str(&port.to_string());
+                rest = tail;
+            }
+            None => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out + rest
 }
 
 /// Is the program inside the folder? (C:\bin2\x is not inside C:\bin.)
@@ -269,7 +337,7 @@ mod tests {
     #[test]
     fn sites_of_every_kind() {
         let v = Vhost::parse("# BHServe site: a  (a.test)  php=php@8.4 server=nginx\nserver_name a.test  b.a.test _;\n  root \"C:/My Sites/a\";\nssl_certificate \"x\";", "");
-        assert_eq!(v, Vhost { kind: "nginx".into(), domain: "a.test".into(), aliases: vec!["b.a.test".into()], root: "C:/My Sites/a".into(), php: "php@8.4".into(), secure: true });
+        assert_eq!(v, Vhost { kind: "nginx".into(), domain: "a.test".into(), aliases: vec!["b.a.test".into()], root: "C:/My Sites/a".into(), php: "php@8.4".into(), port: 0, secure: true });
         let lost = "# BHServe site: a  (a.test)  php=- server=proxy -> 127.0.0.1:8080\nserver_name a.test;\nproxy_pass http://127.0.0.1:8080;";
         assert_eq!(Vhost::parse(lost, "").kind, "proxy");
         let v = Vhost::parse(lost, "# BHServe php=php@8.1\n  documentroot \"C:/x y\"\n");
@@ -300,12 +368,27 @@ mod tests {
     }
 
     #[test]
+    fn ports_and_versions() {
+        assert_eq!((php_port("8.4"), php_port("7.4"), php_port("default"), php_port("99999.1")), (9184, 9174, 9100, 9100));
+        assert!(is_php_key("php") && is_php_key("php@8.4"));
+        for bad in ["", "php@", "php@8", "php@8.4 x", "php@../x", "8.4"] {
+            assert!(!is_php_key(bad), "{bad}");
+        }
+        assert_eq!(with_port("x -p $PORT ${PORT} $PORTS $HOME $", 30), "x -p 30 30 $PORTS $HOME $");
+        assert!(newest_version("nginx-1.31.11/nginx.exe") > newest_version("nginx-1.31.2/nginx.exe"));
+        assert_eq!(newest_version("a/b.c/v2"), [0; 3]);
+    }
+
+    #[test]
     fn files_are_found() {
         let d = std::env::temp_dir().join(format!("bhserve-win-{}", std::process::id()));
         std::fs::create_dir(&d).unwrap();
         std::fs::create_dir_all(d.join("nginx/nginx-1.31/conf")).unwrap();
         std::fs::write(d.join("nginx/nginx-1.31/Nginx.exe"), "").unwrap();
         assert!(has_program(&d.join("nginx"), "nginx.exe") && !has_program(&d.join("nginx"), "httpd.exe") && !has_program(&d.join("no"), "x"));
+        std::fs::create_dir_all(d.join("nginx/nginx-1.4")).unwrap();
+        std::fs::write(d.join("nginx/nginx-1.4/nginx.exe"), "").unwrap();
+        assert_eq!(find_program(&d.join("nginx"), "nginx.exe").unwrap(), d.join("nginx/nginx-1.31/Nginx.exe"));
         for f in ["b.conf", "A.conf.disabled", "b.conf.disabled", "c.txt"] {
             std::fs::write(d.join(f), "").unwrap();
         }

@@ -102,6 +102,7 @@ public static class PySite
     {
         var cfg = Load(name);
         if (cfg is null) return (false, $"no python-app '{name}'");
+        if (NewEngine.Start("python", "start", name) is { } done) return done;
         if (OwnPid(name) != 0) return (true, $"python-app {name} already running on :{cfg.Port}");
         if (PortOpen(cfg.Port)) return (false, $"{name}: another program already uses port {cfg.Port}");
         if (string.IsNullOrWhiteSpace(cfg.Cmd) || !Directory.Exists(cfg.Dir)) return (false, "missing run command or directory");
@@ -133,6 +134,7 @@ public static class PySite
 
     public static void Stop(string name)
     {
+        if (NewEngine.Did("python", "stop", name)) return;
         // kill the whole tree — gunicorn/uvicorn/django spawn worker children
         if (OwnPid(name) is var pid && pid != 0 && !Proc.Kill(pid)) throw new BhException($"{name} could not be stopped");
         try { File.Delete(RunFile(name)); } catch { }

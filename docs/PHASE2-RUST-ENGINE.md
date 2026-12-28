@@ -156,6 +156,21 @@ macOS and Linux:
 - Tests: `programs.sh` and `servers.sh` use the real PHP, nginx and Apache in a scratch folder. Where port 8080 is taken,
   Apache is skipped; on Linux `unshare -n` gives the test a network of its own.
 
+Windows (sites, settings, databases, start and stop move together):
+
+- `bhserve-engine.exe` lies beside `bhserve.exe`, which calls it (`NewEngine.cs`) and says its messages. When it is
+  missing, blocked or does not know the command, the C# code of before does the work. When it stops in the middle, that is
+  an error: nothing is done a second time on top of it.
+- Here it does the whole command: files, `nginx -t`, and loading the running servers, with both locks (`files.lock`, then
+  `programs.lock`). What it leaves to `bhserve.exe` are `next` lines: `php V`, `page FOLDER` (the first page of a new site),
+  `hosts add …` and `hosts remove …`. When Windows' hosts file can't be changed after a new domain ending, the old ending is
+  set back.
+- Stays in C# until steps 5 and 6: downloads, WordPress, php.ini and ionCube, Microsoft's runtime, mkcert's own authority,
+  the hosts file, the order of Start All and Stop All, and stopping while Windows shuts down (no new program may start
+  then).
+- Tests: `windows/tests/same-work.ps1` runs 79 commands with the old and the new code and compares files, pages and exit
+  codes; the real servers and databases are tested in CI, on a Windows without a BHServe of the user.
+
 ## Known traps to carry over
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.

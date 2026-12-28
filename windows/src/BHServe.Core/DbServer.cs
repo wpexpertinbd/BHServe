@@ -113,6 +113,12 @@ public static class DbServer
     /// <summary>Start a specific engine on :3306. Refuses if the OTHER engine already holds the port.</summary>
     public static (bool ok, string msg) Start(string engine)
     {
+        if (ShutdownGuard.IsShuttingDown) return (false, "shutting down");
+        return NewEngine.Start(engine == "mariadb" ? "mariadb" : "mysql", "start") ?? StartHere(engine);
+    }
+
+    private static (bool ok, string msg) StartHere(string engine)
+    {
         var res = StartOnce(engine);
         // Some machines (Windows on ARM, where the x64 server is emulated) can't set up MariaDB's TLS and
         // it refuses to start at all. The server listens on 127.0.0.1 only, so go without TLS there.
@@ -250,6 +256,7 @@ public static class DbServer
     /// <summary>Stop our server: asked politely first (it has files to close), then ended.</summary>
     public static void Stop()
     {
+        if (NewEngine.Did("database", "stop")) return;
         List<int> Ours() => new[] { "mariadb", "mysql" }.SelectMany(e => Proc.Find(e, "mysqld", "mariadbd")).ToList();
         if (ActiveEngine() is { } engine && Tools.MysqlClientFor(engine) is { } cli)
         {

@@ -122,16 +122,8 @@ pub fn being_removed(site: &str) -> String {
     format!("BHServe is deleting the site {site} right now. Try again when that is done")
 }
 
-/// Held until the file is closed, also when this program is ended.
 pub fn lock(ctx: &Ctx) -> std::io::Result<std::fs::File> {
-    lock_file(ctx, "files.lock")
-}
-pub fn lock_file(ctx: &Ctx, name: &str) -> std::io::Result<std::fs::File> {
-    let dir = ctx.home.join("run");
-    std::fs::create_dir_all(&dir)?;
-    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(name))?;
-    f.lock()?;
-    Ok(f)
+    crate::files::lock(&ctx.home, "files.lock")
 }
 
 fn site(ctx: &Ctx, computer: &Computer, words: &[&str], by: &str, change: &mut Change, report: &mut Report) -> Option<Result<(), String>> {

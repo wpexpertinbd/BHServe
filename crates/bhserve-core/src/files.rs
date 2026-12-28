@@ -28,6 +28,15 @@ pub fn text(p: impl AsRef<Path>) -> Option<String> {
     bytes(p.as_ref()).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// Wait until no other command holds this lock (`run/NAME`). Held until the file is closed, also when this program is ended.
+pub fn lock(home: &Path, name: &str) -> Result<File> {
+    let dir = home.join("run");
+    std::fs::create_dir_all(&dir)?;
+    let f = OpenOptions::new().create(true).append(true).read(true).open(dir.join(name))?;
+    f.lock()?;
+    Ok(f)
+}
+
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 mod tests {

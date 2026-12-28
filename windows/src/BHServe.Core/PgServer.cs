@@ -46,6 +46,7 @@ public static class PgServer
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
         if (ShutdownGuard.IsShuttingDown) return (false, "shutting down");
+        if (NewEngine.Start("postgresql", "start") is { } done) return done;
         if (Running()) return (true, "PostgreSQL already running");
         if (CacheProc.PortOpen(Port)) return (false, $"another program already uses port {Port} (a PostgreSQL of its own?) — stop it first");
         var init = EnsureInitialized();
@@ -62,6 +63,7 @@ public static class PgServer
 
     public static void Stop()
     {
+        if (NewEngine.Did("postgresql", "stop")) return;
         var pgctl = Tools.PgCtlExe();
         if (pgctl is not null && Running())
             RunWait(pgctl, $"stop -D \"{DataDir}\" -m fast -w -t 20");

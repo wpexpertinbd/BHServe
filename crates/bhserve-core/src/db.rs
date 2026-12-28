@@ -6,6 +6,7 @@
 //! line, which other programs can read: SQL goes through the client's input, passwords through its environment.
 
 use crate::change::Change;
+use crate::db_rules::{engine, text, valid, Engine};
 use crate::{half, tools, Ctx, Output};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -193,11 +194,6 @@ impl<'a> Mysql<'a> {
     }
 }
 
-/// For between two quotes in MySQL.
-fn text(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
-}
-
 fn saved_password(home: &Path) -> Option<String> {
     crate::files::text(password_file(home)).filter(|p| !p.is_empty())
 }
@@ -236,42 +232,6 @@ impl Computer {
 }
 
 // ── the commands ───────────────────────────────────────────────────────────
-
-#[derive(Clone, Copy, PartialEq)]
-enum Engine {
-    Mysql,
-    Postgres,
-    Mongo,
-}
-
-fn engine(name: &str) -> Result<Engine, Refused> {
-    match name {
-        "mysql" | "mariadb" => Ok(Engine::Mysql),
-        "pg" | "postgres" => Ok(Engine::Postgres),
-        "mongodb" | "mongo" => Ok(Engine::Mongo),
-        _ => Err(format!("unknown engine: {name} (mysql|pg|mongodb)").into()),
-    }
-}
-
-/// Letters, digits and _ only, and not a database the server itself needs. Such a name is safe between any quotes.
-fn valid(engine: Engine, name: &str) -> Result<(), Refused> {
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Err(format!("invalid db name '{name}' (use letters, digits, underscore)").into());
-    }
-    if engine == Engine::Postgres && name.len() > 63 {
-        // It would cut the rest off, and so take another database for this one.
-        return Err("a PostgreSQL name can have at most 63 characters".into());
-    }
-    let (whose, own): (_, &[&str]) = match engine {
-        Engine::Mysql => ("the database server's", &["mysql", "sys", "information_schema", "performance_schema"]),
-        Engine::Postgres => ("PostgreSQL's", &["postgres", "template0", "template1"]),
-        Engine::Mongo => ("MongoDB's", &["admin", "config", "local"]),
-    };
-    if own.contains(&name.to_ascii_lowercase().as_str()) {
-        return Err(format!("'{name}' is {whose} own database — choose another name").into());
-    }
-    Ok(())
-}
 
 struct Db<'a> {
     ctx: &'a Ctx,
@@ -610,7 +570,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     };
     // The names are checked here in any case: the old code does not do it.
     if let ["create" | "passwd" | "drop", name, e] = words.as_slice() {
-        let checked = engine(e).and_then(|e| valid(e, name).and_then(|()| {
+        let checked = engine(e).map_err(Refused::from).and_then(|e| valid(e, name).map_err(Refused::from).and_then(|()| {
             if words.first() == Some(&"drop") || db.password.is_empty() { Ok(()) } else { db.may_get_password(e, name) }
         }));
         if let Err(r) = checked {
@@ -619,7 +579,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     }
     if let ["site-new" | "site-drop", _, name] = words.as_slice() {
         if let Err(r) = valid(Engine::Mysql, name) {
-            return Some(refused(r));
+            return Some(refused(r.into()));
         }
     }
     if db.computer.or_old && !matches!(words.as_slice(), [_, _, e] if engine(e).is_ok_and(|e| e != Engine::Mysql)) && Mysql::open(ctx, &db.computer).is_err() {
@@ -628,9 +588,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let done = match words.as_slice() {
         ["list"] => db.list(false),
         ["list", "--json"] => db.list(true),
-        ["create", name, e] => engine(e).and_then(|e| db.create(e, name)),
-        ["passwd", name, e] => engine(e).and_then(|e| db.set_password(e, name)),
-        ["drop", name, e] => engine(e).and_then(|e| db.drop(e, name)),
+        ["create", name, e] => engine(e).map_err(Refused::from).and_then(|e| db.create(e, name)),
+        ["passwd", name, e] => engine(e).map_err(Refused::from).and_then(|e| db.set_password(e, name)),
+        ["drop", name, e] => engine(e).map_err(Refused::from).and_then(|e| db.drop(e, name)),
         ["root-status"] => db.root_status(),
         ["root-ready"] => db.root_ready(),
         ["root-passwd", socket, template] => db.root_password(socket, template),
@@ -645,22 +605,6 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names() {
-        for (e, name, good) in [
-            (Engine::Mysql, "shop_1", true), (Engine::Mysql, "", false), (Engine::Mysql, "a-b", false), (Engine::Mysql, "a`b", false), (Engine::Mysql, "ü", false),
-            (Engine::Mysql, "MySQL", false), (Engine::Mysql, "sys", false), (Engine::Mysql, "postgres", true),
-            (Engine::Postgres, "template1", false), (Engine::Postgres, "mysql", true), (Engine::Mongo, "Admin", false),
-        ] {
-            assert_eq!(valid(e, name).is_ok(), good, "{name}");
-        }
-    }
-
-    #[test]
-    fn quotes() {
-        assert_eq!(text(r"a'b\'c"), r"a\'b\\\'c");
-    }
 
     #[test]
     fn a_program_that_does_not_read_is_no_problem() {

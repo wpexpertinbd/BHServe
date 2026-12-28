@@ -160,6 +160,7 @@ public static class Apache
         // down (the shutdown sweep would kill it mid-initialisation, which is what produced the
         // "unable to start correctly" dialogs). See ShutdownGuard.
         if (ShutdownGuard.IsShuttingDown) return (false, "shutting down");
+        if (NewEngine.Start("apache", "start") is { } done) return done;
         var exe = Tools.HttpdExe();
         if (exe is null) return (false, "Apache not installed (no httpd.exe)");
         RenderMain();
@@ -192,6 +193,7 @@ public static class Apache
 
     public static void Stop()
     {
+        if (NewEngine.Did("apache", "stop")) return;
         foreach (var pid in Proc.Find("apache", "httpd")) Proc.KillOurs(pid, "apache");
         for (var i = 0; i < 20 && Proc.Find("apache", "httpd").Count > 0; i++) System.Threading.Thread.Sleep(100);
         try { File.Delete(PidFile); } catch { }
@@ -200,6 +202,7 @@ public static class Apache
     /// <summary>Make a running Apache read its settings again. Settings it refuses leave it running as it was.</summary>
     public static (bool ok, string msg) Reload()
     {
+        if (NewEngine.Start("apache", "reload") is { } done) return done;
         if (Tools.HttpdExe() is null || !Running()) return (true, "apache is not running");
         var (ok, msg) = TestConfig();
         if (!ok) return (false, "apache refused the new settings and keeps the old ones:\n" + msg);

@@ -1,0 +1,81 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+
+namespace BHServe.Core;
+
+/// <summary>What bhserve-engine.exe answered: messages for the user, and what is left to do here ("next").</summary>
+public sealed class EngineAnswer
+{
+    public bool Ok { get; init; }
+    /// <summary>All it printed. Two commands (db list, db root-status) answer with their text alone.</summary>
+    public string Text { get; init; } = "";
+    public IReadOnlyList<(string kind, string text)> Lines { get; init; } = Array.Empty<(string, string)>();
+
+    public static EngineAnswer Parse(int code, string text) => new()
+    {
+        Ok = code == 0, Text = text,
+        Lines = text.Split('\n').Select(l => l.TrimEnd('\r').Split(' ', 2)).Where(p => p.Length == 2).Select(p => (p[0], p[1])).ToList(),
+    };
+
+    private string Join(params string[] kinds) => string.Join("\n", Lines.Where(l => kinds.Contains(l.kind)).Select(l => l.text));
+    /// <summary>Why it did not work.</summary>
+    public string Why => Join("no") is { Length: > 0 } why ? why : "the command failed without a reason";
+    /// <summary>For a start or stop: the one message about it.</summary>
+    public string Message => Ok ? Join("warn", "info", "ok") : Why;
+    public string Part(string name) => Join("plan_" + name);
+    /// <summary>What follows this word in the "next" lines.</summary>
+    public IEnumerable<string> Next(string word) =>
+        Lines.Where(l => l.kind == "next" && l.text.StartsWith(word + " ")).Select(l => l.text[(word.Length + 1)..]);
+}
+
+/// <summary>
+/// The new engine (Rust, crates/bhserve-core), beside this program. The commands that have moved are done by it; what needs
+/// the administrator, downloads and the order of "Start all" stay here (docs/PHASE2-RUST-ENGINE.md).
+/// Every call can answer null: it is not there, can't run here, or does not know the command. Then nothing has happened
+/// and the code of before does it.
+/// </summary>
+public static class NewEngine
+{
+    private const int NotHere = 64;
+    private const int DllMissing = unchecked((int)0xC0000135);   // it ended before its first line
+
+    private static string Exe => Path.Combine(AppContext.BaseDirectory, "bhserve-engine.exe");
+
+    /// <summary>Sites and settings: files, and the running servers load them.</summary>
+    public static EngineAnswer? Files(params string[] words) => Run("_files", "", words);
+    /// <summary>Databases.</summary>
+    public static EngineAnswer? Db(string password, params string[] words) => Run("_db", password, words);
+
+    /// <summary>Start (or reload, restart) one program.</summary>
+    public static (bool ok, string msg)? Start(params string[] words) => Run("_run", "", words) is { } a ? (a.Ok, a.Message) : null;
+    /// <summary>The same, for a caller that gets the reason as an exception. False = the old code has to do it.</summary>
+    public static bool Did(params string[] words) => Start(words) switch
+    {
+        null => false,
+        (true, _) => true,
+        (false, var why) => throw new BhException(why),
+    };
+
+    private static EngineAnswer? Run(string door, string password, string[] words)
+    {
+        // Windows lets no new program start while it shuts down: then we stop the servers ourselves.
+        if (!OperatingSystem.IsWindows() || ShutdownGuard.IsShuttingDown || !File.Exists(Exe)) return null;
+        var psi = new ProcessStartInfo { FileName = Exe, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        foreach (var a in new[] { door, "--" }.Concat(words)) psi.ArgumentList.Add(a);
+        // Both of us in the same folder, however each would find it. The password never on the command line.
+        psi.Environment["BHSERVE_HOME"] = Paths.Home;
+        psi.Environment["BHSERVE_DB_PASSWORD"] = password;
+        int code; string said, complaint;
+        // An hour: it can wait for another command, and a database's first start takes minutes on a slow computer.
+        try { (code, said, complaint) = Proc.Capture(psi, 3600); }
+        catch (Win32Exception) { return null; }   // blocked, or damaged
+        return code switch
+        {
+            0 or 1 or 2 => EngineAnswer.Parse(code, said),
+            NotHere or DllMissing => null,
+            // Somewhere in the middle: the old code must not do the same again on top of it.
+            _ => throw new BhException($"bhserve-engine stopped unexpectedly (code {code}) {complaint.Trim()}".TrimEnd()),
+        };
+    }
+}

@@ -50,6 +50,7 @@ public static class Tunnel
     {
         var cf = Tools.CloudflaredExe();
         if (cf is null) return (false, "cloudflared not installed — bhserve tunnel install");
+        if (NewEngine.Start("tunnel", "start", name) is { } done) return done;
         if (Running(name)) return (true, Url(name) is { } u ? $"tunnel already running: {u}" : "tunnel already running");
 
         Directory.CreateDirectory(Paths.Run);
@@ -89,6 +90,7 @@ public static class Tunnel
 
     public static void Stop(string name)
     {
+        if (NewEngine.Did("tunnel", "stop", name)) return;
         if (OwnPid(name) is var pid && pid != 0 && !Proc.Kill(pid)) throw new BhException($"the tunnel of {name} could not be stopped");
         try { File.Delete(PidFile(name)); File.Delete(UrlFile(name)); } catch { }
     }

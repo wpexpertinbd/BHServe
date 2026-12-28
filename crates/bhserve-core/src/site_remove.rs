@@ -5,16 +5,12 @@
 use crate::change::Change;
 use crate::files;
 use crate::report::Report;
+use crate::site::{database_name, names_database};
 use crate::sites::{exact, names, Sites};
 use crate::unix::app_settings;
 use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-
-/// The database name BHServe gives a site.
-pub fn database_name(site: &str) -> String {
-    site.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
-}
 
 /// A folder's true place, links followed. None: there is no such folder. An error: it can't be known.
 fn place(folder: &Path) -> Result<Option<PathBuf>, String> {
@@ -141,26 +137,6 @@ fn uses_database(folder: &Path, database: &str) -> bool {
         Err(e) => !matches!(e.kind(), NotFound | NotADirectory),
     })
 }
-/// `define( 'DB_NAME', 'shop' )`, `DB_DATABASE=shop`. MariaDB on a Mac takes "Shop" and "shop" for the same.
-fn names_database(text: &str, database: &str) -> bool {
-    let unquoted = |s: &'_ str| -> usize { usize::from(s.starts_with(['\'', '"'])) };
-    ["DB_NAME", "DB_DATABASE"].iter().any(|key| {
-        text.split(key).skip(1).any(|rest| {
-            let rest = rest.get(unquoted(rest)..).unwrap_or_default();
-            let value = match rest.trim_start().strip_prefix(',') {
-                Some(value) => value.trim_start(),
-                None => match rest.trim_start_matches([' ', '\t']).strip_prefix('=') {
-                    Some(value) => value.trim_start_matches([' ', '\t']),
-                    None => return false,
-                },
-            };
-            let value = value.get(unquoted(value)..).unwrap_or_default();
-            let (start, end) = (value.get(..database.len()), value.get(database.len()..).unwrap_or_default());
-            start.is_some_and(|s| s.eq_ignore_ascii_case(database)) && (end.is_empty() || end.starts_with(['\'', '"', ' ', '\t', '\r', '\n']))
-        })
-    })
-}
-
 /// Empty `path` or `database`: it is not deleted, and `*_why` says why.
 #[derive(Default, Debug)]
 pub struct Plan {
