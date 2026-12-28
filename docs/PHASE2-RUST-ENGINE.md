@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 and 1 are out (version 2.1, 2026-12-29); step 2 (version 2.2) is done for macOS and Linux and being tested.**
+Status: **approved 2026-12-28. Steps 0 to 2 are out (versions 2.1 and 2.2, 2026-12-29); step 3 (version 2.3) is next.**
 
 ## Why
 
