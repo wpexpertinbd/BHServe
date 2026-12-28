@@ -1,7 +1,7 @@
 //! The status on Windows. The rules for its files are in win_rules.rs.
 
 use crate::site::tool_version;
-use crate::win_rules::{api_paths, has_program, is_under, php_key, sites, started_with, Settings, Vhost};
+use crate::win_rules::{api_paths, has_program, is_under, node_site, php_key, python_site, sites, started_with, Settings, Vhost};
 use crate::Ctx;
 use serde_json::{json, Map, Value};
 use std::net::TcpStream;
@@ -35,7 +35,7 @@ impl Drop for Handle {
 fn open(pid: u32) -> Option<Handle> {
     // SAFETY: plain values; the result is checked.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    let h = (!h.is_null()).then_some(Handle(h))?;
+    let h = (!h.is_null()).then(|| Handle(h))?;
     let mut code = 0;
     const STILL_ACTIVE: u32 = 259;
     // SAFETY: a valid handle and a place for the answer.
@@ -98,7 +98,7 @@ struct State<'a> {
 }
 
 fn read(p: impl AsRef<Path>) -> Option<String> {
-    std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string())
+    crate::files::text(p).map(|t| t.trim_start_matches('\u{feff}').to_string())
 }
 
 impl State<'_> {
@@ -182,10 +182,7 @@ impl State<'_> {
         };
         let mut o = Map::new();
         let mut put = |k: &str, v: Value| drop(o.insert(k.to_string(), v));
-        let app = |dir: &str| {
-            let v: Value = serde_json::from_str(&read(self.home.join(dir).join(format!("{name}.json")))?).ok()?;
-            v.is_object().then_some(v)
-        };
+        let app = |dir: &str, rules: fn(&str) -> Option<Value>| rules(&read(self.home.join(dir).join(format!("{name}.json")))?);
         let text = |v: &Value, k: &str, default: &str| v.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
         let port = |v: &Value| v.get("Port").and_then(Value::as_i64).unwrap_or(0);
         let port_text = |p: i64| if p > 0 { p.to_string() } else { String::new() };
@@ -194,7 +191,7 @@ impl State<'_> {
         if tool {
             put("version", tool_version(name, &s.root).into());
         }
-        if let Some(n) = app("node-sites") {
+        if let Some(n) = app("node-sites", node_site) {
             (server, plain) = ("node", false);
             let none = json!({});
             let (fe, be) = (n.get("Frontend").unwrap_or(&none), n.get("Backend").filter(|b| b.is_object()));
@@ -208,7 +205,7 @@ impl State<'_> {
                 put(&format!("{part}Cmd"), text(p, "Cmd", "").into());
             }
             put("apiPaths", api_paths(&text(&n, "ApiPath", "api")).into());
-        } else if let Some(p) = app("py-sites") {
+        } else if let Some(p) = app("py-sites", python_site) {
             (server, plain) = ("python", false);
             put("python", true.into());
             put("pyRunning", (self.app_started(&format!("pysite-{name}.json")) && port_open(port(&p))).into());
@@ -252,15 +249,18 @@ pub fn api(ctx: &Ctx) -> Result<Value, String> {
     let mut bins = vec![ctx.home.join("bin")];
     bins.extend(std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("bin"))));
     let s = State { home: &ctx.home, bins, processes: process_list() };
-    // A closed port on this computer takes the full waiting time on Windows, and there can be many app sites.
+    // A closed port on this computer takes the full waiting time on Windows: the app sites are asked side by side.
     let list = sites(&ctx.home.join("nginx").join("sites"));
     let sites: Vec<Value> = std::thread::scope(|t| {
         let s = &s;
         let asked: Vec<_> = list
             .iter()
-            .map(|(name, file, on)| (name, file, on, std::thread::Builder::new().spawn_scoped(t, move || s.site(name, file, *on))))
+            .map(|(name, file, on)| {
+                let app = ["node-sites", "py-sites"].iter().any(|d| ctx.home.join(d).join(format!("{name}.json")).is_file());
+                (name, file, on, app.then(|| std::thread::Builder::new().spawn_scoped(t, move || s.site(name, file, *on)).ok()).flatten())
+            })
             .collect();
-        asked.into_iter().map(|(n, f, on, h)| h.ok().and_then(|h| h.join().ok()).unwrap_or_else(|| s.site(n, f, *on))).collect()
+        asked.into_iter().map(|(n, f, on, h)| h.and_then(|h| h.join().ok()).unwrap_or_else(|| s.site(n, f, *on))).collect()
     });
     Ok(json!({
         "config": {

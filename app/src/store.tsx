@@ -204,8 +204,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     invoke<Info>("engine_info").then(setInfo).catch((e) => setError(String(e), "engine_info"));
     reload();
+    let asking = false; // a slow answer is waited for, not asked for again
     const t = window.setInterval(() => {
-      if (!document.hidden && !busyRef.current) reload();
+      if (document.hidden || busyRef.current || asking) return;
+      asking = true;
+      void reload().finally(() => { asking = false; });
     }, 5000);
     return () => window.clearInterval(t);
   }, [reload, setError]);

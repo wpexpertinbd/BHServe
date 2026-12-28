@@ -6,9 +6,9 @@ set -euo pipefail
 # The status and the logs are read by the new engine (crates/bhserve-core), which lies next to this file. Not as root:
 # administrator work stays here for now. 0 and 1 are its answers; with anything else (64 = "not mine", or a program that
 # does not run on this computer) it has printed nothing and the code below does the work.
-case "${1:-}" in api|status|doctor|logs)
+[ "$EUID" = 0 ] || case "${1:-}" in api|status|doctor|logs)
   bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"; bh_new="$(dirname "$bh_new")/bhserve-engine"
-  if [ -x "$bh_new" ] && [ "$(id -u)" != 0 ]; then
+  if [ -x "$bh_new" ]; then
     bh_code=0; "$bh_new" "$@" || bh_code=$?
     case "$bh_code" in 0|1) exit "$bh_code" ;; esac
   fi ;;
@@ -3905,6 +3905,8 @@ json_esc(){ printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # The version of phpMyAdmin or Adminer, from the tool's own files. Empty when it can't be read. `api` runs every
 # few seconds, so only the start of each file is looked at.
 tool_version(){ # name root
+  # The folder is what a site file says: "-e..." would be a command for sed.
+  case "$2" in /*) ;; *) return 0 ;; esac
   case "$1" in
     phpmyadmin) LC_ALL=C sed -n -e 's/^ *"version": *"\([0-9][0-9.]*\)".*/\1/p' -e 20q "$2/package.json" 2>/dev/null | head -1 ;;
     adminer)    LC_ALL=C sed -n -e 's/^.*@version *\([0-9][0-9.]*\).*/\1/p' -e 10q "$2/adminer.php" 2>/dev/null | head -1 ;;

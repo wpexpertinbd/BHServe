@@ -70,8 +70,8 @@ pub fn tool_version(name: &str, root: &str) -> String {
         _ => return String::new(),
     };
     let mut head = Vec::new();
-    let read = std::fs::File::open(std::path::Path::new(root).join(file)).and_then(|f| f.take(16 * 1024).read_to_end(&mut head));
-    if root.is_empty() || read.is_err() {
+    let read = crate::files::open(&std::path::Path::new(root).join(file)).and_then(|f| f.take(16 * 1024).read_to_end(&mut head));
+    if !std::path::Path::new(root).is_absolute() || read.is_err() {
         return String::new();
     }
     version_in(&String::from_utf8_lossy(&head), key, lines)

@@ -129,7 +129,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 8.0.x }
       - run: cargo test -p bhserve -p bhserve-core
-      - run: cargo clippy -p bhserve-core --all-targets -- -D warnings; cargo build -p bhserve-core
+      - run: cargo clippy -p bhserve-core --all-targets -- -D warnings
+      - run: cargo build -p bhserve-core
       - name: engine logic (sites, settings, removal, updates)
         run: dotnet run --project windows/tests/BHServe.Core.Tests -c Release
       - name: Inno Setup
@@ -174,7 +175,11 @@ jobs:
           # Remove with files and database: only what was shown, and only what BHServe made.
           & $cli db create mine; if ($LASTEXITCODE -ne 0) { throw "db create" }
           foreach ($n in "e2e", "mine") { & $cli site add $n --type php --server nginx --https off; if ($LASTEXITCODE -ne 0) { throw "site add $n" } }
-          & $cli site subdomain add e2e api; & $cli secure e2e.test; & $cli site add ap --type php --server apache --https off; & $cli site disable mine
+          # Nobody can click Windows' certificate prompt here: make mkcert's CA and trust it machine-wide, which has no prompt.
+          $mk = (Get-ChildItem "$env:LOCALAPPDATA\BHServe\bin\mkcert" -Recurse -Filter *.exe | Select-Object -First 1).FullName
+          & $mk -cert-file "$env:RUNNER_TEMP\x.pem" -key-file "$env:RUNNER_TEMP\x-key.pem" x.test
+          Import-Certificate -FilePath (Join-Path (& $mk -CAROOT) "rootCA.pem") -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          & $cli site subdomain add e2e api; & $cli secure e2e.test; if ($LASTEXITCODE -ne 0) { throw "secure" }; & $cli site add ap --type php --server apache --https off; & $cli site disable mine
           $d = "$env:LOCALAPPDATA\BHServe"; $r = "$d\run"; New-Item -ItemType Directory -Force "$d\node-sites", "$d\py-sites" | Out-Null
           '{"Name":"nx","Frontend":{"Dir":"C:/a b","Cmd":"npm run dev","Port":80},"Backend":{"Dir":"C:/b","Cmd":"x \"y\"","Port":81},"ApiPath":"/api|storage"}' | Set-Content "$d\node-sites\nx.json"
           '{"Name":"px","Dir":"C:/p","Port":80}' | Set-Content "$d\py-sites\px.json"
@@ -184,7 +189,7 @@ jobs:
           "$($app.Id)" | Set-Content "$r\tunnel-e2e.pid"; "https://a.trycloudflare.com" | Set-Content "$r\tunnel-e2e.url"
           Same "sites of every kind"
           $s = (& $new api | ConvertFrom-Json).sites; $by = @{}; $s | ForEach-Object { $by[$_.name] = $_ }
-          if (-not $by.nx.feRunning -or $by.nx.beRunning -or -not $by.px.pyRunning -or -not $by.e2e.tunnel -or $by.ap.server -ne "apache" -or $by.mine.enabled) { throw "(control) $($s | ConvertTo-Json)" }
+          if (-not $by.nx.feRunning -or $by.nx.beRunning -or -not $by.px.pyRunning -or -not $by.e2e.tunnel -or $by.ap.server -ne "apache" -or $by.mine.enabled -or -not $by.e2e.secure) { throw "(control) $($s | ConvertTo-Json)" }
           (Get-Item "$r\pysite-px.json").LastWriteTime = (Get-Date).AddMinutes(-5); Same "a number that belongs to another program"
           if (((& $new api | ConvertFrom-Json).sites | Where-Object name -eq px).pyRunning) { throw "(control) an old number counts as running" }
           Remove-Item "$d\nginx\sites\*.disabled" -Include nx.*, px.*, odd.*; Remove-Item "$d\node-sites\nx.json", "$d\py-sites\px.json", "$r\nodesite-nx-*", "$r\pysite-px*", "$r\tunnel-e2e*"
@@ -241,10 +246,6 @@ jobs:
           if ((& $cli db root-status) -notmatch "blank") { throw "the root password is still there" }
           & $cli db create shopm --engine mongodb; if ($LASTEXITCODE -ne 0) { throw "mongodb create" }
           if (-not ((& $cli db list --json | ConvertFrom-Json) | Where-Object { $_.name -eq "shopm" -and $_.engine -eq "mongodb" })) { throw "mongodb list" }
-          # Nobody can click Windows' certificate prompt here: make mkcert's CA and trust it machine-wide, which has no prompt.
-          $mk = (Get-ChildItem "$env:LOCALAPPDATA\BHServe\bin\mkcert" -Recurse -Filter *.exe | Select-Object -First 1).FullName
-          & $mk -cert-file "$env:RUNNER_TEMP\x.pem" -key-file "$env:RUNNER_TEMP\x-key.pem" x.test
-          Import-Certificate -FilePath (Join-Path (& $mk -CAROOT) "rootCA.pem") -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           # the web tools: install, update, uninstall — and only their own files and address go
           $h = "C:\Windows\System32\drivers\etc\hosts"; Add-Content $h "127.0.0.1 myadminer.test # BHServe"
           foreach ($t in @("pma", "phpmyadmin"), @("adminer", "adminer")) {
@@ -311,8 +312,8 @@ jobs:
         run: engine/tests/engine.sh
       - name: the old and the new engine answer the same
         run: cargo build -p bhserve-core && engine/tests/compare.sh
-      - run: npm ci && npx tauri build --bundles app
-        working-directory: app
+      - name: the release build, and the engine in it
+        run: app/scripts/build-mac.sh && NEW="$PWD/macos/dist/BHServe.app/Contents/Resources/engine/bhserve-engine" engine/tests/compare.sh
 
   macos-nginx:
     name: macOS (nginx as the user)

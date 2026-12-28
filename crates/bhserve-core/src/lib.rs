@@ -6,6 +6,7 @@
 //! - It runs inside the app, so it must not panic (the lints in Cargo.toml).
 //! - What it does not know, it does not guess: [`read`] answers `None` and the old engine does the work.
 
+mod files;
 mod logs;
 mod site;
 #[cfg(unix)]

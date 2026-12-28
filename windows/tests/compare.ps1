@@ -5,14 +5,14 @@ param([string]$Old, [string]$New, [string]$What = "")
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-function Diff($path, $a, $b) {
+function Get-Difference($path, $a, $b) {
     if ($a -is [pscustomobject] -and $b -is [pscustomobject]) {
         foreach ($k in @($a.PSObject.Properties.Name) + @($b.PSObject.Properties.Name) | Sort-Object -Unique) {
             $x = $a.PSObject.Properties[$k]; $y = $b.PSObject.Properties[$k]
-            if (-not $x) { "${path}.${k}: only new" } elseif (-not $y) { "${path}.${k}: only old" } else { Diff "$path.$k" $x.Value $y.Value }
+            if (-not $x) { "${path}.${k}: only new" } elseif (-not $y) { "${path}.${k}: only old" } else { Get-Difference "$path.$k" $x.Value $y.Value }
         }
     } elseif ($a -is [array] -and $b -is [array] -and $a.Count -eq $b.Count) {
-        for ($i = 0; $i -lt $a.Count; $i++) { Diff "$path[$i]" $a[$i] $b[$i] }
+        for ($i = 0; $i -lt $a.Count; $i++) { Get-Difference "$path[$i]" $a[$i] $b[$i] }
     } elseif ("$($a | ConvertTo-Json -Compress -Depth 9)" -cne "$($b | ConvertTo-Json -Compress -Depth 9)") {
         "${path}: old $($a | ConvertTo-Json -Compress -Depth 9), new $($b | ConvertTo-Json -Compress -Depth 9)"
     }
@@ -28,7 +28,7 @@ function Api($exe) {
 
 $bad = @()
 $o = Api $Old; $n = Api $New
-$bad += @(Diff "api" $o.Json $n.Json)
+$bad += @(Get-Difference "api" $o.Json $n.Json)
 $logs = @((& $Old logs --list) -join "" | ConvertFrom-Json)
 $list = @((& $New logs --list) -join "" | ConvertFrom-Json)
 if (($list -join "|") -cne ($logs -join "|")) { $bad += "logs --list: old $logs, new $list" }

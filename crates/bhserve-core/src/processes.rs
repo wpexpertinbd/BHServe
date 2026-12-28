@@ -1,10 +1,14 @@
 //! Which programs run, and are they ours? The whole list is asked once per snapshot, not once per question.
 //! `ps` because it also shows the command line of programs that run as root (macOS hides it from us otherwise).
 
+use crate::files;
 use std::collections::HashMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 
 struct Process {
     age: u64,
@@ -25,10 +29,57 @@ pub fn system(name: &str) -> Command {
 }
 /// What it prints, also when it reports a failure (`systemctl is-active` does for a stopped service).
 pub fn output_of(name: &str, args: &[&str]) -> String {
-    system(name).args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    let mut c = system(name);
+    c.args(args).stderr(Stdio::null());
+    all_output(c).0
 }
 pub fn succeeds(name: &str, args: &[&str]) -> bool {
-    system(name).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    let mut c = system(name);
+    c.args(args).stderr(Stdio::null());
+    all_output(c).1
+}
+
+/// Everything a program prints, and whether it was content. After 10 seconds it is ended: a system service that does not
+/// answer must not hold up the app.
+pub fn all_output(cmd: Command) -> (String, bool) {
+    ask(cmd, Duration::from_secs(10), true, |mut r| {
+        let mut v = Vec::new();
+        let _ = r.read_to_end(&mut v);
+        String::from_utf8_lossy(&v).into_owned()
+    })
+}
+
+/// Start a program and give its output to `reader`. It is ended, with everything it started itself, when the time is up
+/// or, without `to_end`, when the reader has enough. Its input is empty. (output, it ended by itself without an error)
+pub fn ask(mut cmd: Command, limit: Duration, to_end: bool, reader: impl FnOnce(Box<dyn Read>) -> String + Send + 'static) -> (String, bool) {
+    const MOST: u64 = 16 * 1024 * 1024;
+    let until = Instant::now() + limit;
+    let run = || -> std::io::Result<(String, bool)> {
+        let (from, to) = std::io::pipe()?;
+        // Its own group: then ending it reaches the programs it started, which would keep the pipe open.
+        cmd.stdin(Stdio::null()).stdout(to).process_group(0);
+        let mut child = cmd.spawn()?;
+        drop(cmd); // it holds the other end of the pipe: reading would never end
+        let (tx, rx) = mpsc::channel();
+        let reading = std::thread::Builder::new().spawn(move || {
+            let _ = tx.send(reader(Box::new(from.take(MOST))));
+        });
+        let text = reading.ok().and_then(|_| rx.recv_timeout(limit).ok());
+        let mut state = None;
+        while to_end && text.is_some() && state.is_none() && Instant::now() < until {
+            state = child.try_wait()?;
+            if state.is_none() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        if state.is_none() {
+            // SAFETY: plain numbers. The child has not been waited for, so the number is still its own.
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = child.wait();
+        }
+        Ok((text.unwrap_or_default(), state.is_some_and(|s| s.success())))
+    };
+    run().unwrap_or_default()
 }
 
 impl Processes {
@@ -41,7 +92,7 @@ impl Processes {
     }
 
     fn of_file(&self, pid_file: &Path) -> Option<(u32, &Process)> {
-        let pid = std::fs::read_to_string(pid_file).ok()?.trim().parse().ok()?;
+        let pid = files::text(pid_file)?.trim().parse().ok()?;
         Some((pid, self.0.get(&pid)?))
     }
 
@@ -56,7 +107,7 @@ impl Processes {
         let Some((pid, p)) = self.of_file(pid_file) else { return false };
         let mut mark = pid_file.as_os_str().to_owned();
         mark.push(".at");
-        if let Ok(mark) = std::fs::read_to_string(&mark) {
+        if let Some(mark) = files::text(&mark) {
             let birth = ticks(pid).unwrap_or_else(|| p.birth.clone());
             return words(&mark) == words(&birth);
         }
@@ -119,7 +170,7 @@ mod tests {
     #[test]
     fn a_reused_number_is_not_ours() {
         let d = std::env::temp_dir().join(format!("bhserve-pid-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir(&d).unwrap();
         let f = d.join("a.pid");
         let p = Processes::parse(LIST);
         std::fs::write(&f, "720\n").unwrap();
@@ -135,6 +186,19 @@ mod tests {
             assert!(!p.server(&f, "") && !p.app(&f), "{bad}");
         }
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_program_is_ended_with_its_children() {
+        let start = Instant::now();
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 47 & echo hi; echo $! >&2; wait"]).stderr(Stdio::null());
+        assert_eq!(ask(c, Duration::from_millis(500), false, |mut r| { let mut b = [0; 2]; let _ = r.read_exact(&mut b); String::from_utf8_lossy(&b).into() }), ("hi".into(), false));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!Processes::now().0.values().any(|p| p.command == "sleep 47"));
+        assert!(succeeds("sh", &["-c", "exit 0"]) && !succeeds("sh", &["-c", "exit 3"]) && !succeeds("no-such-program", &[]));
+        assert_eq!(output_of("sh", &["-c", "echo a; exit 3"]), "a\n");
     }
 
     #[test]

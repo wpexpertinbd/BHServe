@@ -1,6 +1,7 @@
 //! The status on macOS and Linux: `api`, `status` and `doctor`.
 
-use crate::processes::{output_of, succeeds, Processes};
+use crate::files::{self, text as read};
+use crate::processes::{all_output, output_of, succeeds, Processes};
 use crate::site::{tool_version, uses_bare_php, SiteFile};
 use crate::{versions, Ctx, Output, NOT_INITIALIZED};
 use serde_json::{json, Map, Value};
@@ -23,9 +24,6 @@ fn executable(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else { return false };
     // SAFETY: `c` is a valid, ended string for the whole call.
     p.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
-}
-fn read(p: impl AsRef<Path>) -> Option<String> {
-    std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 /// The files of a folder with this ending, in the order of their names (no hidden ones), with the name before it.
 fn files(dir: &Path, ending: &str) -> Vec<(String, PathBuf)> {
@@ -181,7 +179,10 @@ fn postgres_version() -> String {
 fn background(services: &[(Service, bool)]) -> Vec<String> {
     let ours = || services.iter().filter(|(s, installed)| matches!(s.role, "db" | "cache" | "mail") && (*installed || MAC)).map(|(s, _)| s);
     if MAC {
-        let list = output_of("launchctl", &["list"]);
+        // The login's own list and the one of the user in general, where a service started over SSH can be.
+        // SAFETY: it takes nothing and can't fail.
+        let uid = unsafe { libc::getuid() };
+        let list = ["gui", "user"].map(|d| output_of("launchctl", &["print", &format!("{d}/{uid}")])).concat();
         let running: Vec<&str> = launchd_running(&list).collect();
         return ours().filter(|s| running.contains(&s.formula.as_str())).map(|s| s.formula.clone()).collect();
     }
@@ -304,7 +305,7 @@ impl State<'_> {
                 "web" => match s.key.as_str() {
                     "nginx" => self.ours("nginx.pid"),
                     "httpd" => self.ours("httpd.pid"),
-                    _ => openlitespeed_running(&self.processes),
+                    _ => *installed && openlitespeed_running(&self.processes),
                 },
                 // Linux: only a helper there, so it counts as ready once it is installed.
                 "dns" => (!MAC && *installed) || succeeds("pgrep", &["-x", "dnsmasq"]),
@@ -406,7 +407,7 @@ fn linux_without_password() -> bool {
 fn openlitespeed_running(p: &Processes) -> bool {
     let answers = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 8088).into(), std::time::Duration::from_millis(500)).is_ok();
     answers
-        || ["/var/run/openlitespeed.pid", "/tmp/lshttpd/lshttpd.pid"].iter().any(|f| p.server(Path::new(f), ""))
+        || ["/var/run/openlitespeed.pid", "/tmp/lshttpd/lshttpd.pid"].iter().any(|f| ["litespeed", "lshttpd"].iter().any(|n| p.server(Path::new(f), n)))
         || succeeds("pgrep", &["-x", "litespeed"])
 }
 
@@ -440,7 +441,7 @@ fn settings(text: String) -> impl Fn(&str) -> String {
 /// Up to 2.0.2 a port could be saved as 080, which is not a number in JSON.
 fn config(home: &Path) -> Result<Value, String> {
     let file = home.join("config/bhserve.json");
-    let text = std::fs::read(&file).map_err(|e| format!("{} can't be read: {e}", file.display()))?;
+    let text = files::bytes(&file).map_err(|e| format!("{} can't be read: {e}", file.display()))?;
     let text = String::from_utf8_lossy(&text);
     let fixed: Vec<String> = text.lines().map(without_zeros).collect();
     serde_json::from_str(&fixed.join("\n")).map_err(|e| format!("{} is damaged: {e}", file.display()))
@@ -567,8 +568,9 @@ fn doctor_mac(ctx: &Ctx, p: &mut Page, packages: &Packages, services: &[(Service
     p.title("BHServe doctor — environment");
     if packages.found {
         let brew = packages.prefix.join("bin/brew");
-        let v = std::process::Command::new(brew).arg("--version").stdin(std::process::Stdio::null()).output();
-        let v = v.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut ask = std::process::Command::new(brew);
+        ask.arg("--version").stderr(std::process::Stdio::null());
+        let v = all_output(ask).0;
         p.ok(&format!("Homebrew: {}  (prefix {})", first(v), packages.prefix.display()));
     } else {
         p.no("Homebrew NOT found — install from https://brew.sh");

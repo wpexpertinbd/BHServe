@@ -12,11 +12,10 @@ not(){ ! "$@"; }
 adm(){ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$UIDN" "$E" "$@" </dev/null; }
 usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E" "$@" </dev/null; }
 # The new engine answers the status, the old one alone must say the same.
-OLD="$(mktemp -d)"; cp /usr/lib/bhserve/engine/{bhserve,platform-linux.sh,*-as-user} "$OLD/"; chmod -R a+rX "$OLD"
+NEW=/usr/lib/bhserve/engine/bhserve-engine; OLD="$(mktemp -d)"; cp /usr/lib/bhserve/engine/{bhserve,platform-linux.sh,*-as-user} "$OLD/"; chmod -R a+rX "$OLD"
 agree(){ local c
-  runuser -u "$U" -- /usr/lib/bhserve/engine/bhserve-engine logs --list >/dev/null || { echo "the new engine does not run"; return 1; }
-  for c in status doctor "logs --list"; do diff <(E="$OLD/bhserve" usr $c 2>&1) <(usr $c 2>&1) || return 1; done
-  python3 - <(E="$OLD/bhserve" usr api) <(usr api) <<'PY'
+  for c in status doctor "logs --list"; do diff <(E="$OLD/bhserve" usr $c 2>&1) <(E=$NEW usr $c 2>&1) || return 1; done
+  python3 - <(E="$OLD/bhserve" usr api) <(E=$NEW usr api) <<'PY'
 import json, sys
 a, b = (json.load(open(f)) for f in sys.argv[1:3])
 def rows(d): return {(k, r.get("key") or r["name"], f): v for k in ("services", "sites") for r in d[k] for f, v in r.items()} | {k: v for k, v in d.items() if k not in ("services", "sites")}

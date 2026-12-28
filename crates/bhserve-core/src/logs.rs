@@ -1,7 +1,6 @@
 //! `logs --list` and `logs [name] [lines]`.
 
-use crate::{Ctx, Output, NOT_INITIALIZED};
-use std::fs::File;
+use crate::{files, Ctx, Output, NOT_INITIALIZED};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -43,10 +42,11 @@ fn names(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
-    v.retain(|n| n.ends_with(".log") && !n.starts_with('.'));
     if cfg!(windows) {
+        v.retain(|n| n.to_lowercase().ends_with(".log") && !dir.join(n).is_dir());
         v.sort_by_key(|n| n.to_lowercase());
     } else {
+        v.retain(|n| n.ends_with(".log") && !n.starts_with('.'));
         v.sort();
     }
     v
@@ -68,15 +68,17 @@ fn windows_name(name: &str) -> String {
     }
 }
 
-/// The last lines of a file, read from its end: logs can be very large.
+/// The last lines of a file, read from its end: logs can be very large, and so can one line. Of more than 8 MB only the
+/// end is shown.
 fn tail(path: &Path, lines: usize) -> std::io::Result<Vec<u8>> {
     const STEP: u64 = 64 * 1024;
-    let mut f = File::open(path)?;
+    const MOST: usize = 128; // steps
+    let mut f = files::open(path)?;
     let mut pos = f.seek(SeekFrom::End(0))?;
     let mut parts: Vec<Vec<u8>> = Vec::new();
     let mut breaks = 0usize;
     // One more than asked for: the last one usually ends the file.
-    while pos > 0 && breaks <= lines {
+    while pos > 0 && breaks <= lines && parts.len() < MOST {
         let step = pos.min(STEP);
         pos -= step;
         f.seek(SeekFrom::Start(pos))?;
@@ -102,7 +104,9 @@ mod tests {
 
     #[test]
     fn the_last_lines_as_tail_gives_them() {
-        let f = std::env::temp_dir().join(format!("bhserve-tail-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("bhserve-tail-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let f = d.join("x.log");
         let t = |text: &[u8], n| {
             std::fs::write(&f, text).unwrap();
             String::from_utf8(tail(&f, n).unwrap()).unwrap()
@@ -116,7 +120,10 @@ mod tests {
         // longer than one read, with the wanted line across the border
         let long = format!("{}\n", "x".repeat(100_000));
         assert_eq!(t(long.repeat(5).as_bytes(), 2), long.repeat(2));
-        std::fs::remove_file(&f).unwrap();
+        // one line without end
+        std::fs::File::create(&f).unwrap().set_len(1 << 36).unwrap();
+        assert_eq!(tail(&f, 5).unwrap().len(), 8 << 20);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

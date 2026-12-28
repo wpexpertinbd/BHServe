@@ -6,10 +6,13 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
-OLD() { /bin/bash "$ROOT/engine/bhserve" "$@"; }
 export LC_ALL=C   # both sort names by their bytes then
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"; PIDS=()
+T="$(mktemp -d)" && [ -d "$T" ] && T="$(cd "$T" && pwd -P)" || { echo "no temporary folder"; exit 1; }
+PIDS=()
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null; wait 2>/dev/null; rm -rf "${T:?}"' EXIT
+# Alone in a folder: beside bhserve-engine it would ask the new engine.
+mkdir "$T/old-engine" && cp "$ROOT"/engine/{bhserve,platform-linux.sh} "$T/old-engine/" || exit 1
+OLD() { /bin/bash "$T/old-engine/bhserve" "$@"; }
 FAIL=0; O="$T"   # O: where the two answers go
 
 json_equal() { python3 - "$1" "$2" <<'PY'
@@ -36,10 +39,12 @@ same() { # what, command...
 # The same in a copy of the folder, next to the others (one old status takes seconds). $1: changes the copy, in $H.
 copy() { # change, what, command...
   local change="$1" d; shift; d="$(mktemp -d "$T/copy.XXXXXX")"
-  ( O="$d"; cp -R "$H" "$d/home"; export BHSERVE_HOME="$d/home"; H="$BHSERVE_HOME"; S="$H/nginx/sites"; eval "$change"; same "$@" > "$d/result" ) &
+  ( O="$d"; cp -R "$H" "$d/home"; export BHSERVE_HOME="$d/home"; H="$BHSERVE_HOME"; S="$H/nginx/sites"; eval "$change" || exit 1; same "$@" > "$d/result" ) &
   JOBS+=($!)
 }
-copies_done() { local j; for j in ${JOBS[@]+"${JOBS[@]}"}; do wait "$j"; done; JOBS=(); cat "$T"/copy.*/result; if grep -q ^FAIL "$T"/copy.*/result; then FAIL=1; fi; rm -rf "${T:?}"/copy.*; }
+copies_done() { local j n; for j in ${JOBS[@]+"${JOBS[@]}"}; do wait "$j" || { echo "FAIL  a comparison ended early"; FAIL=1; }; done
+  n="$(cat "$T"/copy.*/result | grep -cE '^(ok|FAIL) ')"; [ "$n" = "${#JOBS[@]}" ] || { echo "FAIL  $n answers for ${#JOBS[@]} comparisons"; FAIL=1; }
+  JOBS=(); cat "$T"/copy.*/result; if grep -q ^FAIL "$T"/copy.*/result; then FAIL=1; fi; rm -rf "${T:?}"/copy.*; }
 JOBS=()
 yes() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1   [$2]"; FAIL=1; fi; }
 
@@ -121,6 +126,23 @@ assert s[\"node\"][\"feRunning\"] and not s[\"node\"][\"beRunning\"] and s[\"py\
 assert s[\"plain\"][\"tunnel\"] and not s[\"quoted\"][\"tunnel\"] and s[\"adminer\"][\"version\"]==\"6.3.3\" and not s[\"adminer\"][\"enabled\"]"'
 same "status" status
 
+# Reading writes nothing, and other people's files can't stop it.
+files() { (cd "$H" && find . -exec ls -ldn {} + && find . -type f -exec cksum {} +); }
+files > "$T/before"; for c in api status doctor "logs --list" logs; do "$NEW" $c >/dev/null; done; files > "$T/after"
+yes "reading changes no file" 'diff "$T/before" "$T/after"'
+copy 'mkfifo "$S/pipe.conf" "$H/run/php-8.1.pid"; ln -s /dev/zero "$S/zero.conf"; s=$SECONDS; "$NEW" api > "$O/x" && [ $((SECONDS-s)) -lt 15 ] && python3 -m json.tool "$O/x" >/dev/null && rm "$S/pipe.conf" "$S/zero.conf" "$H/run/php-8.1.pid"' "pipes and files without end do not stop it" api
+copy 'mkdir "$O/written"; site adminer "php=php@8.5 server=nginx" "  root -e1w$O/written;"' "a site folder is never a command for sed" api
+for j in ${JOBS[@]+"${JOBS[@]}"}; do wait "$j"; done
+yes "nothing was written" '! find "$T" -path "*/written/*" | grep -q .'
+copies_done
+
+# The old engine's hand-over: 0 and 1 are answers, anything else means it does the work itself.
+F="$T/front"; mkdir "$F"; cp "$T/old-engine/bhserve" "$T/old-engine/platform-linux.sh" "$F/"; ln -s "$F/bhserve" "$T/linked"
+front() { printf '#!/bin/sh\n%s\n' "$1" > "$F/bhserve-engine"; chmod +x "$F/bhserve-engine"; /bin/bash "$T/linked" logs --list > "$T/answer" 2>/dev/null; C=$?; }
+front 'echo "new $*"';         yes "the new engine is asked, also through a link" '[ $C = 0 ] && [ "$(cat "$T/answer")" = "new logs --list" ]'
+front 'echo no; exit 1';       yes "its error is the answer"                      '[ $C = 1 ] && [ "$(cat "$T/answer")" = no ]'
+for end in 'exit 64' 'kill -9 $$'; do front "$end"; yes "the old one answers after '$end'" '[ $C = 0 ] && [ "$(cat "$T/answer")" = "[]" ]'; done
+
 copy 'printf "nginx\nphp@8.4\nredis\n" > "$H/config/enabled"' "chosen auto-start" api
 copy ': > "$H/config/enabled"' "nothing starts by itself" api
 for p in php php@8.4 9.9 ""; do
@@ -138,5 +160,5 @@ same "a log outside the folder is refused" logs ../config/bhserve.json; same "th
 # Wanted differences
 echo '{ "tld": "test", ' > "$H/config/bhserve.json"
 yes "a damaged settings file is named (bash printed JSON nobody could read)" '! "$NEW" api > "$T/new" && grep -q "bhserve.json is damaged" "$T/new"'
-yes "a command that has not moved is not answered" '! "$NEW" site rm plain 2>/dev/null && [ -f "$S/plain.conf" ]'
+yes "a command that has not moved is not answered" '"$NEW" site rm plain > "$T/new" 2>&1; [ $? = 64 ] && [ ! -s "$T/new" ] && [ -f "$S/plain.conf" ]'
 [ "$FAIL" = 0 ] && echo "all equal"; exit $FAIL

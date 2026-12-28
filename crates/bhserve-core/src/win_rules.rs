@@ -186,17 +186,41 @@ pub fn api_paths(list: &str) -> String {
     v.join("|")
 }
 
+/// A Node site's settings, or None when C# could not read them either (a field of a wrong type): then it is no Node site.
+pub fn node_site(text: &str) -> Option<Value> {
+    let part = |v: &Value| typed(v, &["Dir", "Cmd"], &["Port"], &[]);
+    let v = serde_json::from_str(text).ok().filter(|v| typed(v, &["Name", "ApiPath"], &[], &[]))?;
+    (v.get("Frontend").is_none_or(part) && v.get("Backend").is_none_or(|b| b.is_null() || part(b))).then_some(v)
+}
+pub fn python_site(text: &str) -> Option<Value> {
+    serde_json::from_str(text).ok().filter(|v| typed(v, &["Name", "Dir", "Cmd", "PyVer"], &["Port"], &["Venv"]))
+}
+fn typed(v: &Value, texts: &[&str], numbers: &[&str], switches: &[&str]) -> bool {
+    let all = |keys: &[&str], ok: fn(&Value) -> bool| keys.iter().all(|k| v.get(k).is_none_or(ok));
+    v.is_object()
+        && all(texts, |v| v.is_string() || v.is_null())
+        && all(numbers, |v| v.as_i64().is_some_and(|n| i32::try_from(n).is_ok()))
+        && all(switches, Value::is_boolean)
+}
+
 // ── programs ────────────────────────────────────────────────────────────────
 
 /// Is there a program of this name somewhere below the folder? (`bin\nginx\nginx-1.31.2\nginx.exe`)
 pub fn has_program(dir: &Path, name: &str) -> bool {
     let mut level = vec![dir.to_path_buf()];
+    let mut links = Vec::new();
     // By levels: the programs are near the top, the many small files far below. A link in a circle ends too.
     for _ in 0..12 {
         let mut next = Vec::new();
         for f in level.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
             let link = f.file_type().is_ok_and(|t| t.is_symlink());
-            if (link && f.path().is_dir()) || f.file_type().is_ok_and(|t| t.is_dir()) {
+            if link && f.path().is_dir() {
+                // Each target once: links that point back up would multiply the work on every level.
+                if let Some(to) = f.path().canonicalize().ok().filter(|to| !links.contains(to)) {
+                    links.push(to);
+                    next.push(f.path());
+                }
+            } else if f.file_type().is_ok_and(|t| t.is_dir()) {
                 next.push(f.path());
             } else if f.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
                 return true;
@@ -256,6 +280,16 @@ mod tests {
     }
 
     #[test]
+    fn app_settings_of_the_wrong_type() {
+        assert!(node_site(r#"{"Name":"a","Frontend":{"Dir":"x","Port":3000},"Backend":null,"More":1}"#).is_some());
+        assert!(python_site(r#"{"Port":5000,"Venv":false}"#).is_some() && python_site("{}").is_some());
+        for bad in ["", "[]", r#"{"Name":1}"#, r#"{"Frontend":{"Port":"3000"}}"#, r#"{"Frontend":null}"#, r#"{"Backend":[]}"#, r#"{"Backend":{"Port":1.5}}"#] {
+            assert!(node_site(bad).is_none(), "{bad}");
+        }
+        assert!(python_site(r#"{"Venv":"yes"}"#).is_none() && python_site(r#"{"Port":null}"#).is_none());
+    }
+
+    #[test]
     fn ours_or_not() {
         assert!(is_under(r"C:\Users\A\AppData\bin\nginx\nginx.exe", "c:/users/a/appdata/bin/nginx/"));
         assert!(is_under(r"C:\b\php\8.4\php-cgi.exe", r"\\?\C:\b\php\8.4"));
@@ -268,6 +302,7 @@ mod tests {
     #[test]
     fn files_are_found() {
         let d = std::env::temp_dir().join(format!("bhserve-win-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
         std::fs::create_dir_all(d.join("nginx/nginx-1.31/conf")).unwrap();
         std::fs::write(d.join("nginx/nginx-1.31/Nginx.exe"), "").unwrap();
         assert!(has_program(&d.join("nginx"), "nginx.exe") && !has_program(&d.join("nginx"), "httpd.exe") && !has_program(&d.join("no"), "x"));
