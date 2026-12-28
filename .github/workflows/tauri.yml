@@ -61,6 +61,8 @@ jobs:
         run: engine/tests/engine.sh
       - name: the old and the new engine answer the same
         run: cargo build -p bhserve-core && engine/tests/compare.sh --here
+      - name: they change the same files
+        run: engine/tests/compare-files.sh && NEW="$PWD/target.noindex/debug/bhserve-engine" engine/tests/engine.sh
 
   linux:
     name: Linux .deb (${{ matrix.arch }})
@@ -312,6 +314,8 @@ jobs:
         run: engine/tests/engine.sh
       - name: the old and the new engine answer the same
         run: cargo build -p bhserve-core && engine/tests/compare.sh
+      - name: they change the same files
+        run: engine/tests/compare-files.sh && NEW="$PWD/target.noindex/debug/bhserve-engine" engine/tests/engine.sh
       - name: the release build, and the engine in it
         run: app/scripts/build-mac.sh && NEW="$PWD/macos/dist/BHServe.app/Contents/Resources/engine/bhserve-engine" engine/tests/compare.sh
 

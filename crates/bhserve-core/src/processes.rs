@@ -42,22 +42,35 @@ pub fn succeeds(name: &str, args: &[&str]) -> bool {
 /// Everything a program prints, and whether it was content. After 10 seconds it is ended: a system service that does not
 /// answer must not hold up the app.
 pub fn all_output(cmd: Command) -> (String, bool) {
-    ask(cmd, Duration::from_secs(10), true, |mut r| {
-        let mut v = Vec::new();
-        let _ = r.read_to_end(&mut v);
-        String::from_utf8_lossy(&v).into_owned()
-    })
+    ask(cmd, Duration::from_secs(10), Listen::ToEnd, everything)
+}
+pub fn everything(mut r: Box<dyn Read>) -> String {
+    let mut v = Vec::new();
+    let _ = r.read_to_end(&mut v);
+    String::from_utf8_lossy(&v).into_owned()
 }
 
-/// Start a program and give its output to `reader`. It is ended, with everything it started itself, when the time is up
-/// or, without `to_end`, when the reader has enough; then it also gets the error output. Its input is empty. (output, it ended by itself without an error)
-pub fn ask(mut cmd: Command, limit: Duration, to_end: bool, reader: impl FnOnce(Box<dyn Read>) -> String + Send + 'static) -> (String, bool) {
+/// How much of a program's words are wanted.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Listen {
+    /// Until the reader has enough; the program is ended then. Errors are read too.
+    Enough,
+    /// Its output, until it ends by itself.
+    ToEnd,
+    /// The same, with its errors.
+    ToEndWithErrors,
+}
+
+/// Start a program and give its output to `reader`. It is ended, with everything it started itself, when the time is up.
+/// Its input is empty. (output, it ended by itself without an error)
+pub fn ask(mut cmd: Command, limit: Duration, listen: Listen, reader: impl FnOnce(Box<dyn Read>) -> String + Send + 'static) -> (String, bool) {
     const MOST: u64 = 16 * 1024 * 1024;
+    let to_end = listen != Listen::Enough;
     let until = Instant::now() + limit;
     let run = || -> std::io::Result<(String, bool)> {
         let (from, to) = std::io::pipe()?;
         // Its own group: then ending it reaches the programs it started, which would keep the pipe open.
-        if !to_end {
+        if listen != Listen::ToEnd {
             cmd.stderr(to.try_clone()?);
         }
         cmd.stdin(Stdio::null()).stdout(to).process_group(0);
@@ -196,7 +209,7 @@ mod tests {
         let start = Instant::now();
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "sleep 47 & echo hi >&2; wait"]);
-        assert_eq!(ask(c, Duration::from_millis(500), false, |mut r| { let mut b = [0; 2]; let _ = r.read_exact(&mut b); String::from_utf8_lossy(&b).into() }), ("hi".into(), false));
+        assert_eq!(ask(c, Duration::from_millis(500), Listen::Enough, |mut r| { let mut b = [0; 2]; let _ = r.read_exact(&mut b); String::from_utf8_lossy(&b).into() }), ("hi".into(), false));
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!Processes::now().0.values().any(|p| p.command == "sleep 47"));

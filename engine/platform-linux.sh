@@ -1034,6 +1034,8 @@ _bh_nss_dirs(){
   done
   return 0
 }
+# The new engine never runs as root: it writes in the user's folders.
+bh_files_ask(){ _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }
 _bh_as_owner(){ if [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ]; then runuser -u "$USER_NAME" -- env HOME="$HOME" "$@"; else "$@"; fi; }
 _bh_ca_trust(){
   svc_installed mkcert || return 0
@@ -1732,6 +1734,12 @@ _ols_heal_vhosts(){
     [ -n "$domain" ] && [ -n "$root" ] && [ -n "$phpkey" ] \
       && render_ols_vhost "$name" "$domain" "$root" "$phpkey" >/dev/null 2>&1 || true
   done
+}
+
+# The new engine has written the site's nginx file; its OpenLiteSpeed file follows from that.
+ols_site_file(){
+  local f; f="$(vhost_file "$1")"; [ -f "$f" ] || return 0
+  render_ols_vhost "$1" "$(site_canonical_domain "$f")" "$(vhost_root_read "$f")" "$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$f" | head -1)"
 }
 
 # nginx front that proxies the whole host to OLS — mirror of the apache front.

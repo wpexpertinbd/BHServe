@@ -1,20 +1,33 @@
 //! The BHServe engine in Rust. One area at a time moves here from `engine/bhserve` (bash, macOS and Linux) and
-//! `windows/src` (C#); see docs/PHASE2-RUST-ENGINE.md. Moved so far: reading the status and the logs.
+//! `windows/src` (C#); see docs/PHASE2-RUST-ENGINE.md. Moved so far: reading the status and the logs, saving
+//! the settings.
 //!
 //! Rules of this crate:
 //! - Reading changes nothing: no file is written, no server started.
 //! - It runs inside the app, so it must not panic (the lints in Cargo.toml).
 //! - What it does not know, it does not guess: [`read`] answers `None` and the old engine does the work.
 
+#[cfg(unix)]
+mod change;
 mod files;
 mod logs;
+#[cfg(unix)]
+mod half;
+#[cfg(unix)]
+mod report;
+#[cfg(unix)]
+mod settings;
 mod site;
+#[cfg(unix)]
+mod sites;
 #[cfg(unix)]
 mod processes;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 mod versions;
+#[cfg(unix)]
+mod vhost;
 #[cfg(any(windows, test))]
 mod win_rules;
 #[cfg(windows)]
@@ -87,6 +100,15 @@ fn moved(args: &[String]) -> bool {
     // On Windows `doctor` also repairs, and `status` is only for the terminal, which still uses bhserve.exe.
     #[cfg(windows)]
     return matches!(verb, "api" | "logs");
+}
+
+/// The file half of a command that changes something: only the old engine asks for it (see `half.rs`), never the app,
+/// and never as root.
+pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
+    #[cfg(unix)]
+    return if unix::is_root() { None } else { half::run(ctx, args) };
+    #[cfg(windows)]
+    return { let _ = (ctx, args); None };
 }
 
 /// Answer a reading command, or None: the old engine has to do it.

@@ -1,9 +1,9 @@
 //! The status on macOS and Linux: `api`, `status` and `doctor`.
 
-use crate::files::{self, text as read};
+use crate::files::text as read;
 use crate::processes::{all_output, output_of, succeeds, Processes};
 use crate::site::{tool_version, uses_bare_php, SiteFile};
-use crate::{versions, Ctx, Output, NOT_INITIALIZED};
+use crate::{settings, versions, Ctx, Output, NOT_INITIALIZED};
 use serde_json::{json, Map, Value};
 use std::ffi::CString;
 use std::fmt::Write;
@@ -234,11 +234,7 @@ impl State<'_> {
     }
 
     fn setting(&self, key: &str, default: &str) -> String {
-        match self.config.get(key) {
-            Some(Value::String(s)) if !s.is_empty() => s.clone(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => default.to_string(),
-        }
+        settings::get(&self.config, key, default)
     }
     fn is_installed(&self, key: &str) -> bool {
         self.services.iter().any(|(s, i)| s.key == key && *i)
@@ -251,20 +247,8 @@ impl State<'_> {
         self.ours(&format!("php-{}.pid", php_label(key)))
     }
 
-    /// The default PHP as a key: "8.5" and "php@8.5" are both allowed in the settings.
     fn default_php(&self) -> String {
-        let v = self.setting("default_php", "8.5");
-        if v == "php" {
-            return v;
-        }
-        let v = v.strip_prefix("php@").unwrap_or(&v);
-        // Linux: the default may not exist for this release. Then it is the newest installed one.
-        if !MAC && !executable(Path::new(&format!("/usr/sbin/php-fpm{v}"))) {
-            if let Some(v) = newest_php(Path::new("/usr/sbin")) {
-                return format!("php@{v}");
-            }
-        }
-        format!("php@{v}")
+        default_php_key(&self.config)
     }
 
     fn enabled(&self, key: &str, chosen: Option<&str>, default_php: &str) -> bool {
@@ -335,7 +319,7 @@ impl State<'_> {
         let mut o = Map::new();
         let mut put = |k: &str, v: Value| drop(o.insert(k.to_string(), v));
         match s.server.as_str() {
-            "node" => match read(self.home.join(format!("node-sites/{name}.json"))).map(settings) {
+            "node" => match read(self.home.join(format!("node-sites/{name}.json"))).map(app_settings) {
                 None => put("node", false.into()),
                 Some(get) => {
                     let part = |p: &str| self.processes.app(&run.join(format!("node-{name}-{p}.pid")));
@@ -348,7 +332,7 @@ impl State<'_> {
                     }
                 }
             },
-            "python" => match read(self.home.join(format!("py-sites/{name}.json"))).map(settings) {
+            "python" => match read(self.home.join(format!("py-sites/{name}.json"))).map(app_settings) {
                 None => put("python", false.into()),
                 Some(get) => {
                     put("python", true.into());
@@ -375,15 +359,35 @@ impl State<'_> {
     }
 
     // ── macOS: ports 80 and 443 ─────────────────────────────────────────────
-    /// The system sends the two ports to nginx, which then runs as the user.
     fn ports_ready(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let Some(rules) = read(PORT_RULES).filter(|_| MAC && Path::new(PORT_DAEMON).is_file()) else { return false };
-        let uid = std::fs::metadata(self.home).map(|m| m.uid().to_string()).unwrap_or_default();
-        rules.trim_end_matches('\n') == port_rules(&self.setting("http_port", "80"), &self.setting("https_port", "443"), &uid).trim_end_matches('\n')
+        ports_passed_on(self.home, &self.config)
     }
 }
 
+/// The default PHP as a key: "8.5" and "php@8.5" are both allowed in the settings.
+pub fn default_php_key(config: &Value) -> String {
+    let v = settings::get(config, "default_php", "8.5");
+    if v == "php" {
+        return v;
+    }
+    let v = v.strip_prefix("php@").unwrap_or(&v);
+    // Linux: the default may not exist for this release. Then it is the newest installed one.
+    if !MAC && !executable(Path::new(&format!("/usr/sbin/php-fpm{v}"))) {
+        if let Some(v) = newest_php(Path::new("/usr/sbin")) {
+            return format!("php@{v}");
+        }
+    }
+    format!("php@{v}")
+}
+
+/// macOS sends ports 80 and 443 to nginx, which then runs as the user.
+pub fn ports_passed_on(home: &Path, config: &Value) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(rules) = read(PORT_RULES).filter(|_| MAC && Path::new(PORT_DAEMON).is_file()) else { return false };
+    let uid = std::fs::metadata(home).map(|m| m.uid().to_string()).unwrap_or_default();
+    let port = |key, default| settings::get(config, key, default);
+    rules.trim_end_matches('\n') == port_rules(&port("http_port", "80"), &port("https_port", "443"), &uid).trim_end_matches('\n')
+}
 fn port_rules(http: &str, https: &str, uid: &str) -> String {
     let low: Vec<u32> = [http, https].iter().filter_map(|p| p.parse().ok()).filter(|p| (1..1024).contains(p)).collect();
     let mut t = String::from("# BHServe: these ports of this computer go to nginx, which runs as you instead of root.\n# Remove with: sudo bhserve helper uninstall\n");
@@ -417,12 +421,12 @@ fn newest_php(dir: &Path) -> Option<String> {
     let versions = all.filter_map(|f| f.file_name().to_string_lossy().strip_prefix("php-fpm").and_then(number));
     versions.max().map(|(major, minor)| format!("{major}.{minor}"))
 }
-fn php_label(key: &str) -> &str {
+pub fn php_label(key: &str) -> &str {
     if key == "php" { "default" } else { key.strip_prefix("php@").unwrap_or(key) }
 }
 
 /// The settings of a Node or Python app: one `"key": "value"` per line, written by the bash engine.
-fn settings(text: String) -> impl Fn(&str) -> String {
+pub fn app_settings(text: String) -> impl Fn(&str) -> String {
     move |key| {
         let start = format!("\"{key}\": \"");
         let value = text.lines().find_map(|l| Some(l.strip_prefix(&start)?.rsplit_once('"')?.0)).unwrap_or_default();
@@ -438,28 +442,13 @@ fn settings(text: String) -> impl Fn(&str) -> String {
     }
 }
 
-/// Up to 2.0.2 a port could be saved as 080, which is not a number in JSON.
-fn config(home: &Path) -> Result<Value, String> {
-    let file = home.join("config/bhserve.json");
-    let text = files::bytes(&file).map_err(|e| format!("{} can't be read: {e}", file.display()))?;
-    let text = String::from_utf8_lossy(&text);
-    let fixed: Vec<String> = text.lines().map(without_zeros).collect();
-    serde_json::from_str(&fixed.join("\n")).map_err(|e| format!("{} is damaged: {e}", file.display()))
-}
-fn without_zeros(line: &str) -> String {
-    match line.split_once("_port\": ") {
-        Some((a, b)) if b.trim_start_matches('0').starts_with(|c: char| c.is_ascii_digit()) => format!("{a}_port\": {}", b.trim_start_matches('0')),
-        _ => line.to_string(),
-    }
-}
-
 // ── the commands ────────────────────────────────────────────────────────────
 
 pub fn api(ctx: &Ctx) -> Result<Value, String> {
     if !ctx.initialized() {
         return Err(NOT_INITIALIZED.into());
     }
-    let s = State::new(ctx, config(&ctx.home)?);
+    let s = State::new(ctx, settings::read(&ctx.home)?);
     let etc = s.packages.prefix.join("etc/my.cnf.d");
     let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let fast = ["bhserve-fast.cnf", "dev-speed.cnf"].iter().any(|f| etc.join(f).is_file());
@@ -653,15 +642,8 @@ mod tests {
 
     #[test]
     fn app_settings_keep_quotes_and_backslashes() {
-        let get = settings("{\n\"fe_dir\": \"/a b\",\n\"fe_cmd\": \"say \\\"hi\\\" C:\\\\x\",\n\"be_dir\": \"\"\n}".into());
+        let get = app_settings("{\n\"fe_dir\": \"/a b\",\n\"fe_cmd\": \"say \\\"hi\\\" C:\\\\x\",\n\"be_dir\": \"\"\n}".into());
         assert_eq!((get("fe_dir"), get("fe_cmd"), get("be_dir"), get("none")), ("/a b".into(), "say \"hi\" C:\\x".into(), String::new(), String::new()));
-    }
-
-    #[test]
-    fn an_old_port_with_zeros_is_a_number() {
-        assert_eq!(without_zeros("  \"http_port\": 08080,"), "  \"http_port\": 8080,");
-        assert_eq!(without_zeros("  \"http_port\": 0,"), "  \"http_port\": 0,");
-        assert_eq!(without_zeros("  \"tld\": \"00\""), "  \"tld\": \"00\"");
     }
 
     #[test]

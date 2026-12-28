@@ -4,7 +4,10 @@ use std::io::Write;
 
 fn main() {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    let out = bhserve_core::Ctx::detect().and_then(|ctx| bhserve_core::read(&ctx, &args));
+    let out = bhserve_core::Ctx::detect().and_then(|ctx| match args.split_first() {
+        Some((first, rest)) if first == "_files" => bhserve_core::files(&ctx, rest),
+        _ => bhserve_core::read(&ctx, &args),
+    });
     let Some(out) = out else { std::process::exit(NOT_HERE) };
     // A closed pipe (`bhserve logs x | head -1`) is not an error.
     let _ = std::io::stdout().write_all(&out.stdout);

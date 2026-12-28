@@ -2,7 +2,7 @@
 //! before, every status call started 20 programs (and Mailpit asked GitHub for its newest release each time).
 
 use crate::files;
-use crate::processes::ask;
+use crate::processes::{ask, Listen};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
@@ -121,7 +121,7 @@ fn first_line(bin: &Path, args: &[&str], wanted: fn(&str) -> bool) -> String {
         }
         String::new()
     };
-    ask(cmd, Duration::from_secs(5), false, read).0
+    ask(cmd, Duration::from_secs(5), Listen::Enough, read).0
 }
 
 #[cfg(test)]

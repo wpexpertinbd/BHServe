@@ -6,8 +6,8 @@ set -euo pipefail
 # The status and the logs are read by the new engine (crates/bhserve-core), which lies next to this file. Not as root:
 # administrator work stays here for now. 0 and 1 are its answers; with anything else (64 = "not mine", or a program that
 # does not run on this computer) it has printed nothing and the code below does the work.
+bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"; bh_new="$(dirname "$bh_new")/bhserve-engine"
 [ "$EUID" = 0 ] || case "${1:-}" in api|status|doctor|logs)
-  bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"; bh_new="$(dirname "$bh_new")/bhserve-engine"
   if [ -x "$bh_new" ]; then
     bh_code=0; "$bh_new" "$@" || bh_code=$?
     case "$bh_code" in 0|1) exit "$bh_code" ;; esac
@@ -43,6 +43,39 @@ warn(){ printf "  ${c_y}!${c_reset} %s\n" "$*"; }
 hdr(){ printf "\n${c_b}%s${c_reset}\n" "$*"; }
 die(){ no "$*"; exit 1; }
 info(){ printf "  ${c_dim}%s${c_reset}\n" "$*"; }
+
+# ── the new engine's half of a command ───────────────────────────────────────
+# It writes the files (settings, sites) as one change and answers with messages and with what the servers have to do
+# next; docs/PHASE2-RUST-ENGINE.md, step 2. Returns 0 = done, 1 = refused and nothing changed (it was said why),
+# 64 = not its command, or it does not run on this computer: then the old code does all of it.
+bh_files(){
+  local out rc=0 line
+  [ -x "$bh_new" ] || return 64
+  out="$(bh_files_ask --prefix "$BREW_PREFIX" --nginx "$(NGINX_BIN)" --user "$USER_NAME" --group "$GROUP_NAME" -- "$@")" || rc=$?
+  case "$rc" in
+    0|1) ;;
+    64|126|127) return 64 ;;
+    *) no "the new engine ended unexpectedly ($rc) — run: bhserve doctor"; return 1 ;;   # not the old code: some of it may be done
+  esac
+  while IFS= read -r line; do case "$line" in
+    "ok "*) ok "${line#ok }" ;;
+    "warn "*) warn "${line#warn }" ;;
+    "no "*) no "${line#no }" ;;
+    "next "*) bh_next ${line#next } ;;
+  esac; done <<<"$out"
+  return "$rc"
+}
+bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
+# Only these words, and only checked names behind them.
+bh_next(){
+  case "$1" in
+    reload) if [ "${2:-}" = apache ]; then apache_reload; fi ;;
+    tld) tld_changed "$2" ;;
+    ols-site) ols_site_file "$2" ;;
+  esac
+}
+ols_site_file(){ :; }   # Linux only
+
 # Portable in-place sed — GNU (Linux) is `sed -i`; BSD (macOS) needs `sed -i ''`.
 sedi(){ if sed --version >/dev/null 2>&1; then sed -i "$@"; else sed -i '' "$@"; fi; }
 
@@ -3161,7 +3194,9 @@ tld_changed(){
 
 config_set(){
   [ $# -ge 2 ] || die "usage: bhserve config set <key> <value>"
-  local key="$1" val="$2"
+  local key="$1" val="$2" rc=0
+  bh_files config set "$key" "$val" || rc=$?
+  case "$rc" in 0) return 0 ;; 1) exit 1 ;; esac
   case "$key" in
     http_port|https_port) [[ "$val" =~ ^[0-9]{1,9}$ ]] && val=$((10#$val)) && [ "$val" -ge 1 ] && [ "$val" -le 65535 ] || die "$key must be a port number (1-65535)" ;;
     tld) [[ "$val" =~ ^[a-z][a-z0-9-]*$ ]] || die "tld must be lowercase letters/digits/hyphen" ;;

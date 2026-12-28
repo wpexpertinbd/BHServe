@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28, step 0 and 1 (version 2.1) in progress.**
+Status: **approved 2026-12-28. Steps 0 and 1 are out (version 2.1, 2026-12-29); step 2 (version 2.2) in progress: `config set` has moved.**
 
 ## Why
 
@@ -79,6 +79,26 @@ Order: the safe, visible win comes first; root rights come last, when everything
 | 3.0 | 6 + 7 |
 
 Each version is complete and can be the last one for a while. A bug fix for users can go out between any two steps.
+
+## Step 2 (version 2.2): where the cut is
+
+A site command does two kinds of work. **Files**: the settings, the site files, what was recorded about a site, the
+decision what may be deleted. **Servers**: PHP pools, reloading nginx and Apache, `/etc/hosts`, certificates, databases.
+The files move now; the servers follow in steps 3, 4 and 6.
+
+- `bhserve-engine` gets the file half of each command. It checks the arguments, writes all files as one change (all or
+  nothing), and answers with the messages for the user and a list of what the servers have to do next.
+- That list holds only fixed words (`reload nginx`, `start php@8.4`, `hosts`) and names that were checked before. The old
+  engine carries it out, with the rights it has today. It never runs a text from the list as a command.
+- Started as root on Linux, the old engine runs the file half as the user. Rust still never runs as root.
+- **Everything that writes a site file goes through it**, also `secure`, phpMyAdmin, Adminer, Mailpit, Node and Python
+  sites. Otherwise two engines would write the same files.
+- OpenLiteSpeed's own files belong to root: the new engine makes their text, the old one puts it in place.
+- Deleting has two halves: the plan is made and compared with what the user confirmed, the old engine drops the database,
+  then the plan is made again and the folder deleted. If anything changed in between, nothing more is deleted.
+- Windows gets `bhserve-engine.exe` for this; `bhserve.exe` asks it in the same way.
+
+Order: reading and writing site files, then `config`, then adding and changing, then the plan and deleting.
 
 ## Known traps to carry over
 

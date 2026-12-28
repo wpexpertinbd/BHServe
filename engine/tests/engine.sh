@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests of the engine's own logic in a scratch folder: no services, no admin rights, nothing outside it.
 #   engine/tests/engine.sh        (macOS and Linux)
+#   NEW=.../bhserve-engine engine/tests/engine.sh      the same with the new engine beside it
 # The engine is loaded without its last part (the command line); databases, servers and tools are stand-ins.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -9,36 +10,21 @@ export HOME="$T/home" BHSERVE_HOME="$T/home/.bhserve" BHSERVE_GUI=1
 W="$HOME/BHServe/www"; mkdir -p "$W" "$T/engine"
 cp "$ROOT"/engine/platform-linux.sh "$T/engine/"
 sed '/^case "${1:-doctor}" in$/,$d' "${ENGINE:-$ROOT/engine/bhserve}" > "$T/engine/lib.sh"
+if [ -n "${NEW:-}" ]; then cp "$NEW" "$T/engine/bhserve-engine" || exit 1; fi
 FAIL=0
 yes(){ if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1   [$2]"; FAIL=1; fi; }
 
-cat > "$T/run.sh" <<'RUN'
-T_ARGS=("$@"); set --
-. "$ENGINE_LIB"
-set -euo pipefail
-if [ "$(uname)" = Linux ]; then BREW_PREFIX=""; fi
-# stand-ins
-mysql_run(){ # databases are files
-  local q="$2" n; n="$(sed -n 's/^[^`]*`\([^`]*\)`.*/\1/p' <<<"$q")"
-  [ ! -f "$BHSERVE_HOME/dbdown" ] || return 1
-  echo "$q" >> "$BHSERVE_HOME/sql.log"; mkdir -p "$BHSERVE_HOME/db"
-  case "$q" in "CREATE DATABASE \`"*) [ ! -e "$BHSERVE_HOME/db/$n" ] && : > "$BHSERVE_HOME/db/$n" ;;
-    "CREATE DATABASE IF"*) : > "$BHSERVE_HOME/db/$n" ;; USE*) [ -e "$BHSERVE_HOME/db/$n" ] ;; DROP*) rm -f "$BHSERVE_HOME/db/$n" ;; esac; }
-db_ready_rootblank(){ [ ! -f "$BHSERVE_HOME/dbdown" ]; }
-svc_installed(){ case "$1" in php@*|httpd|nginx|mailpit) return 0 ;; *) return 1 ;; esac; }
-render_fpm_pool(){ :; }; fpm_start(){ :; }; apache_start(){ :; }; apache_running(){ return 1; }; apache_reload(){ :; }
-nginx_running(){ return 1; }; nginx_start(){ :; }; nginx_restart(){ echo restarted >> "$BHSERVE_HOME/restarts"; }; nginx_reload(){ :; }
-maybe_reload_nginx(){ :; }; NGINX_BIN(){ echo "$BHSERVE_HOME/fake-nginx"; }; brew(){ :; }; cmd_cert(){ :; }
-if [ "$(uname)" = Linux ]; then hosts_sync_all(){ :; }; _bh_other_user(){ return 1; }; fi
-"${T_ARGS[@]}"
-RUN
 export ENGINE_LIB="$T/engine/lib.sh"
-b(){ /bin/bash "$T/run.sh" "$@" </dev/null; }
+b(){ /bin/bash "$ROOT/engine/tests/stand-ins.sh" "$@" </dev/null; }
 j(){ python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
 plan(){ b cmd_site plan "$1" --json | j "$2"; }
 S="$BHSERVE_HOME/nginx/sites"
 
 b cmd_init >/dev/null
+if [ -n "${NEW:-}" ]; then
+  yes "(control) the new engine does the settings" '[ "$(b bh_files config set autostart false | grep -c "set autostart = false")" = 1 ]'
+  yes "(control) it does not take what has not moved" 'b bh_files site rm x; [ $? = 64 ]'
+fi
 # ── settings ──
 b cmd_config set http_port 08088 >/dev/null; b cmd_config set https_port 8443 >/dev/null
 yes "a port with a leading zero is saved as a number" 'python3 -c "import json;assert json.load(open(\"$BHSERVE_HOME/config/bhserve.json\"))[\"http_port\"]==8088"'
