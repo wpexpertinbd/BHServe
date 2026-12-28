@@ -3,7 +3,7 @@
 //! It writes files and nothing else; the servers are the old engine's half (see [`crate::report`]).
 
 use crate::change::Change;
-use crate::processes::{ask, everything, Listen};
+use crate::processes::{ask, everything, succeeds, Listen};
 use crate::report::Report;
 use crate::site_change::Changing;
 use crate::sites::{write, Sites};
@@ -11,7 +11,7 @@ use crate::unix::{default_php_key, ports_passed_on};
 use crate::vhost::Place;
 use crate::{settings, Ctx, Output};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -60,21 +60,48 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
             return Some(Output { code: 1, stdout: report.into_text().into_bytes(), stderr: Vec::new() });
         }
     };
-    let result = match words.as_slice() {
-        ["config", "set", key, value] => config_set(ctx, &computer, key, value, &mut report),
-        ["site", words @ ..] => site(ctx, &computer, words, &mut report)?,
-        _ => return None,
+    let by = option("--by").unwrap_or_default();
+    let mut change = Change::default();
+    let result = match removing(ctx, &by) {
+        Some(site) if !matches!(words.as_slice(), ["site", "plan", ..]) => Err(format!("BHServe is deleting the site {site} right now. Try again when that is done")),
+        _ => match words.as_slice() {
+            ["config", "set", key, value] => config_set(ctx, &computer, key, value, &mut change, &mut report),
+            ["site", words @ ..] => site(ctx, &computer, words, &by, &mut change, &mut report)?,
+            _ => return None,
+        },
     };
-    // What was said on the way is about files that are back to what they were now.
-    let (code, report) = match result {
-        Ok(()) => (0, report),
+    let code = match result {
+        Ok(()) => {
+            change.keep();
+            0
+        }
         Err(why) => {
-            let mut r = Report::default();
-            r.no(why);
-            (1, r)
+            let left = change.undo();
+            // What was said on the way is about files that are back to what they were now.
+            report = Report::default();
+            report.no(why);
+            if left.is_empty() {
+                1
+            } else {
+                report.no(format!("these files could not be put back as they were: {}", left.join(", ")));
+                2
+            }
         }
     };
     Some(Output { code, stdout: report.into_text().into_bytes(), stderr: Vec::new() })
+}
+
+/// While the old engine deletes a site's database and folder, no other command may make something that would go with
+/// them: a site of the same name, or one that uses the same folder or database. This file says which site and who.
+fn removing_file(home: &Path) -> PathBuf {
+    home.join("run/removing")
+}
+/// The site another command, still running, is deleting.
+fn removing(ctx: &Ctx, by: &str) -> Option<String> {
+    let text = crate::files::text(removing_file(&ctx.home))?;
+    let (pid, site) = text.trim_end().split_once(' ')?;
+    let number = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
+    (pid != by && number && succeeds("ps", &["-p", pid])).then(|| site.to_string())
 }
 
 /// Held until the file is closed, also when this program is ended.
@@ -86,22 +113,28 @@ fn lock(ctx: &Ctx) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
-fn site(ctx: &Ctx, computer: &Computer, words: &[&str], report: &mut Report) -> Option<Result<(), String>> {
+fn site(ctx: &Ctx, computer: &Computer, words: &[&str], by: &str, change: &mut Change, report: &mut Report) -> Option<Result<(), String>> {
     let read = settings::read(&ctx.home).and_then(|all| computer.place(ctx, &all).map(|place| (all, place)));
     let (all, place) = match read {
         Ok(r) => r,
         Err(e) => return Some(Err(e)),
     };
-    let mut change = Change::default();
     let sites = computer.sites(ctx, &all, &place);
-    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), user_home: user_home(), change: &mut change, report }.run(words)?;
-    if done.is_ok() {
-        change.keep();
-    }
-    Some(done)
+    // "plan-purge": the plan that is carried out next. From here to "forget" nobody else changes a site.
+    let (words, purge) = match words {
+        ["plan-purge", name] => (["plan", *name].to_vec(), Some(*name)),
+        words => (words.to_vec(), None),
+    };
+    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), user_home: user_home(), change, report }.run(&words)?;
+    let marker = removing_file(&ctx.home);
+    Some(done.and_then(|()| match (purge, words.first()) {
+        (Some(name), _) => write(change, &marker, &format!("{by} {name}\n")),
+        (None, Some(&"forget")) => change.remove(&marker).map_err(|e| format!("could not delete {}: {e}", marker.display())),
+        _ => Ok(()),
+    }))
 }
 
-fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, report: &mut Report) -> Result<(), String> {
+fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, change: &mut Change, report: &mut Report) -> Result<(), String> {
     let mut all = settings::read(&ctx.home)?;
     let old = settings::get(&all, "tld", "test");
     let new = settings::check(key, value, &default_php_key(&all))?;
@@ -110,17 +143,15 @@ fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, report: &m
         Some(o) => o.insert(key.into(), new),
         None => return Err(format!("{} is damaged", settings::file(&ctx.home).display())),
     };
-    // Dropped without `keep` (an error below), every file is as it was before.
-    let mut change = Change::default();
-    write(&mut change, &settings::file(&ctx.home), &settings::text(&all, &computer.prefix, &user_home()))?;
+    write(change, &settings::file(&ctx.home), &settings::text(&all, &computer.prefix, &user_home()))?;
 
     if matches!(key, "http_port" | "https_port" | "tld") {
         let refused = |why: String| format!("{key} was not changed: {why}");
         let tld = settings::get(&all, "tld", "test");
         let place = computer.place(ctx, &all)?;
-        computer.sites(ctx, &all, &place).rewrite_all(&old, &tld, &mut change, report).map_err(refused)?;
+        computer.sites(ctx, &all, &place).rewrite_all(&old, &tld, change, report).map_err(refused)?;
         let main = ctx.home.join("nginx/nginx.conf");
-        write(&mut change, &main, &place.nginx_main()).map_err(refused)?;
+        write(change, &main, &place.nginx_main()).map_err(refused)?;
         report.ok(format!("nginx main config: {}", main.display()));
         // Swapping the two ports passes through a moment where both are the same; nginx is asked after the second.
         if place.http == place.https {
@@ -135,7 +166,6 @@ fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, report: &m
             report.warn(format!("TLD changed — HTTPS certs are per-domain; re-run 'bhserve secure <name>.{tld}' per site"));
         }
     }
-    change.keep();
     report.ok(format!("set {key} = {shown}"));
     Ok(())
 }

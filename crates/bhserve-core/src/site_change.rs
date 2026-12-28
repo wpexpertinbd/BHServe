@@ -54,7 +54,7 @@ impl Changing<'_> {
             ("proxy", [_, _, port]) => self.proxy(name, port),
             ("add-app", [_, kind, _, values @ ..]) => self.add_app(name, kind, values)?,
             ("plan", [_, _]) => self.plan(name),
-            ("delete-folder", [_, _, confirmed]) => self.sites.delete_folder(name, &self.user_home, confirmed, self.report),
+            ("delete-folder", [_, _, confirmed, id]) => self.sites.delete_folder(name, &self.user_home, confirmed, id, self.report),
             ("forget", [_, _]) => self.sites.forget(name, self.change),
             ("enable", [_, _]) => self.switch(name, true),
             ("disable", [_, _]) => self.switch(name, false),
@@ -135,12 +135,25 @@ impl Changing<'_> {
         if values.iter().any(|v| v.contains(char::is_control)) {
             return Some(Err("folders and commands must be on one line".into()));
         }
+        // Relative to what? Later nobody knows any more, and then not either whose folder it is.
+        if keys.iter().zip(values).any(|(k, v)| k.ends_with("dir") && !v.is_empty() && !v.starts_with('/')) {
+            return Some(Err("a folder must be an absolute path".into()));
+        }
         // One per line, everything as text: the old engine reads it line by line.
         let domain = format!("{name}.{}", self.tld);
         let all = [("name", name), ("domain", &domain)].into_iter().chain(keys.iter().copied().zip(values.iter().copied()));
         let lines: Vec<String> = all.map(|(k, v)| format!("\"{k}\": {}", json!(v))).collect();
         let text = format!("{{\n{}\n}}\n", lines.join(",\n"));
         let file = self.sites.home.join(dir).join(format!("{name}.json"));
+        // Until now a site of another kind: the database and folder recorded for that one are not this app's to delete.
+        if !file.exists() {
+            for kind in ["db", "root"] {
+                let record = self.sites.home.join("sites-meta").join(format!("{name}.{kind}"));
+                if let Err(e) = self.change.remove(&record) {
+                    return Some(Err(format!("could not delete {}: {e}", record.display())));
+                }
+            }
+        }
         Some(write(self.change, &file, &text).and_then(|()| {
             let site = self.sites.fresh(name, kind, "", "-", Some((file, text)))?;
             self.sites.store(site, &domain, self.change, self.report)
@@ -150,7 +163,7 @@ impl Changing<'_> {
     fn plan(&mut self, name: &str) -> Result<(), String> {
         let plan = self.sites.plan(name, &self.user_home)?;
         self.report.plan("kind", if plan.project { "project" } else { "root" });
-        for (part, text) in [("path", &plan.path), ("path_why", &plan.path_why), ("db", &plan.database), ("db_why", &plan.database_why)] {
+        for (part, text) in [("path", &plan.path), ("path_id", &plan.path_id), ("path_why", &plan.path_why), ("db", &plan.database), ("db_why", &plan.database_why)] {
             self.report.plan(part, text);
         }
         Ok(())
@@ -185,7 +198,6 @@ impl Changing<'_> {
         valid_root(folder)?;
         let mut site = self.sites.load(name)?;
         only_php(name, &site)?;
-        std::fs::create_dir_all(folder).map_err(|e| format!("could not make the folder {folder}: {e}"))?;
         site.site.root = folder.into();
         // The project folder recorded when the site was added belongs to the old one.
         let record = self.sites.home.join("sites-meta").join(format!("{name}.root"));
@@ -193,7 +205,9 @@ impl Changing<'_> {
         if format!("{}/public", project.lines().next().unwrap_or_default()) != folder {
             self.change.remove(&record).map_err(|e| format!("could not delete {}: {e}", record.display()))?;
         }
-        self.store(name, site, &format!("{name} root → {folder}"))
+        self.store(name, site, &format!("{name} root → {folder}"))?;
+        // Last: it can't be undone. Without it the files go back to the old folder.
+        std::fs::create_dir_all(folder).map_err(|e| format!("could not make the folder {folder}: {e}"))
     }
 
     fn server(&mut self, name: &str, server: &str) -> Result<(), String> {
@@ -234,8 +248,7 @@ impl Changing<'_> {
             return Err(format!("{host} already exists on {name}"));
         }
         for other in names(self.sites.home)?.into_iter().filter(|n| n != name) {
-            // A file of the user that can't be read can't be asked, and is no reason to stop.
-            if self.sites.load(&other).is_ok_and(|o| o.site.names.contains(&host)) {
+            if self.sites.names_of(&other)?.contains(&host) {
                 return Err(format!("{host} is already used by another site"));
             }
         }

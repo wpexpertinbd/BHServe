@@ -70,6 +70,11 @@ else
   # a terminal user piping output (`bhserve install X | tee log`) must keep the normal prompt.
   if [ "${BHSERVE_GUI:-}" = 1 ]; then SUDO="$SUDO -n"; fi
 fi
+# A folder really inside the user's home: "..", or a link on the way, can lead to one of the system.
+_bh_own_folder(){
+  local d h; d="$(readlink -f -- "$1" 2>/dev/null)" && h="$(readlink -f -- "$HOME")" || return 0
+  case "$d" in "$h"/*) if [ -d "$d" ]; then chown -hR "$USER_NAME":"$GROUP_NAME" "$d" 2>/dev/null || true; fi ;; esac
+}
 # Hand ownership of anything we created as root back to the invoking user.
 _bh_fix_ownership(){
   local _rc=$?   # preserve the real exit code — the GUI relies on it to detect failures
@@ -79,13 +84,10 @@ _bh_fix_ownership(){
   [ -d "$HOME/.local/share/mkcert" ] && chown -hR "$USER_NAME":"$GROUP_NAME" "$HOME/.local/share/mkcert" 2>/dev/null || true
   case "$_BH_VERB:$_BH_SUB" in
     site:add|pysite:add|nodesite:add)
-      local sr; sr="$(jget sites_root "$HOME/BHServe/www" 2>/dev/null)"
-      case "$sr" in "$HOME"/*) [ -d "$sr" ] && chown -R "$USER_NAME":"$GROUP_NAME" "$sr" 2>/dev/null || true ;; esac
+      _bh_own_folder "$(jget sites_root "$HOME/BHServe/www" 2>/dev/null)"
       # A custom --root lives outside sites_root, so the sweep above never reaches it. Restrict to
       # paths under the user's home for the same reason sites_root is: never chown -R a system dir.
-      case "${_BH_ARG_ROOT:-}" in
-        "$HOME"/*) [ -d "$_BH_ARG_ROOT" ] && chown -R "$USER_NAME":"$GROUP_NAME" "$_BH_ARG_ROOT" 2>/dev/null || true ;;
-      esac ;;
+      _bh_own_folder "${_BH_ARG_ROOT:-}" ;;
   esac
   return $_rc
 }
@@ -2082,21 +2084,35 @@ _bh_pool_restart(){
   fpm_stop "$1" >/dev/null 2>&1 || true
   fpm_start "$1" >/dev/null 2>&1 || true
 }
+# Make a folder and give it to the user. Where they may, they make it themselves; root follows no link and no "..".
+_bh_make_folder(){
+  local d="$1" up new
+  if _bh_as_owner test -d "$d" || _bh_as_owner mkdir -p -- "$d" 2>/dev/null; then return 0; fi
+  up="$d"; new=""
+  while [ ! -e "$up" ] && [ ! -L "$up" ]; do new="$up"; up="$(dirname -- "$up")"; done
+  case "$d/" in */../*|*/./*) up="" ;; esac
+  if [ -z "$new" ] || [ "$(readlink -f -- "$up")" != "$up" ]; then die "the folder $d can't be made"; fi
+  mkdir -p -- "$d" && chown -hR "$USER_NAME":"$GROUP_NAME" "$new" || die "the folder $d can't be made"
+}
 # Site actions: all of it as the user, then root brings the servers in line.
 _bh_site_fn(){
   local fn="$1" a prev="" type="" root="" server="" rc=0 k; shift
   for a in "$@"; do case "$prev" in --type) type="$a" ;; --root|--dir) root="$a" ;; --server) server="$a" ;; esac; prev="$a"; done
-  # An OpenLiteSpeed site, and a folder outside the user's home that only root can make, still go the old way.
-  # (The folder's name is taken as it is: root must not follow the user's links to decide this.)
+  # Only OpenLiteSpeed sites still go the old way. A Node or Python app never does: root must not run what is in its folder.
   if [ "$fn" = site_set_server ]; then server="${2:-}"; fi
+  case "$fn" in nodesite_*|pysite_*) ;; *)
   case "$server" in ols|openlitespeed) "_bh_own_$fn" "$@"; return ;; esac
   for a in "$@"; do
     a="$(vhost_file "${a%".$(jget tld test)"}")"
     if [ -f "$a" ] && [ "$(vhost_server "$a")" = ols ]; then "_bh_own_$fn" "$@"; return; fi
-  done
-  if [ "$fn" = site_add ] && [ -z "$root" ]; then root="$(jget sites_root "$HOME/BHServe/www")"; fi
+  done ;; esac
+  if [ "$fn" = site_add ]; then
+    [ -n "$root" ] || root="$(jget sites_root "$HOME/BHServe/www")/$1"
+    if [ "$type" = laravel ]; then root="$root/public"; fi
+  fi
   if [ "$fn" = site_set_root ]; then root="${2:-}"; fi
-  if [ -n "$root" ] && [ "${root#"$HOME"/}" = "$root" ]; then "_bh_own_$fn" "$@"; return; fi
+  # Outside the user's home only root can make the folder; all the rest is done as the user.
+  case "$root" in "$HOME"/*) ;; /*) _bh_make_folder "$root" ;; esac
   case "$fn" in *secure|site_add) _bh_ca_trust >/dev/null || true ;; esac
   case "$type" in ""|others) ;; *) db_ready_rootblank || true ;; esac
   _bh_as_user_fn "$fn" "$@" || rc=$?

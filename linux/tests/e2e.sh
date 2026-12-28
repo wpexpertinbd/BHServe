@@ -133,6 +133,20 @@ t "a site in it" adm site add srv --type php --server nginx
 t "it is served" https srv.test "website is live"
 t "and goes" adm site rm srv
 adm config set sites_root "$H/BHServe/www" >/dev/null
+# a folder outside the home is made by root and then the user's; nothing in it is ever run by root
+mkdir -p /srv/pyapp/.venv/bin; printf '#!/bin/sh\nid -u >> /tmp/bh-who\nexit 0\n' > /srv/pyapp/.venv/bin/python; chmod +x /srv/pyapp/.venv/bin/python; chown -R "$U" /srv/pyapp; rm -f /tmp/bh-who
+t "a Python app outside the home" adm pysite add pyout --dir /srv/pyapp --port 5999
+t "its python was run, and only as the user" test "$(sort -u /tmp/bh-who)" = "$UIDN"
+adm pysite rm pyout >/dev/null 2>&1; rm -rf /srv/pyapp; rm -f /tmp/bh-who
+t "a new folder outside the home" adm site root demo /srv/bhnew/demo
+t "is the user's, and what was there is not" test "$(stat -c %U /srv/bhnew /srv/bhnew/demo /srv | xargs)" = "$U $U root"
+mkdir /srv/rootonly; ln -s /etc /srv/rootonly/l
+t "root follows no link to make one" not adm site root demo /srv/rootonly/l/bh-canary
+t "nothing is there" test ! -e /etc/bh-canary
+adm site root demo "$H/BHServe/www/demo" >/dev/null; rmdir /srv/bhnew/demo /srv/bhnew; rm /srv/rootonly/l; rmdir /srv/rootonly
+t "another ending, with admin rights" adm config set tld devbox
+t "it is in the site's file" grep -q 'server_name demo.devbox' "$B/nginx/sites/demo.conf"
+t "and back" adm config set tld test
 t "HTTPS off" adm unsecure demo.test
 t "its certificate is gone" test ! -e "$B/certs/demo.test.pem"
 t "HTTPS on again" adm secure demo.test

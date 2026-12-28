@@ -4,6 +4,7 @@ use crate::change::Change;
 use crate::files;
 use crate::report::Report;
 use crate::site::SiteFile;
+use crate::site_change::valid_name;
 use crate::unix::{app_settings, php_label};
 use crate::vhost::{Place, Site, APACHE_PORT};
 use std::path::{Path, PathBuf};
@@ -40,7 +41,7 @@ pub fn file(home: &Path, name: &str) -> PathBuf {
 }
 
 /// Exactly as it is in the file, or an error: a folder's name that can't be read must not be written back changed.
-fn exact(path: &Path) -> Result<String, String> {
+pub fn exact(path: &Path) -> Result<String, String> {
     let bytes = files::bytes(path).map_err(|e| format!("{} can't be read: {e}", path.display()))?;
     String::from_utf8(bytes).map_err(|_| format!("{} is not plain text", path.display()))
 }
@@ -83,7 +84,7 @@ impl Sites<'_> {
     /// Write every site again, after new ports or a new domain ending (`old` → `tld`).
     pub fn rewrite_all(&self, old: &str, tld: &str, change: &mut Change, report: &mut Report) -> Result<(), String> {
         for name in names(self.home)? {
-            let ours = files::text(file(self.home, &name)).is_some_and(|t| t.lines().any(|l| l.starts_with("# BHServe site:")));
+            let ours = exact(&file(self.home, &name))?.lines().any(|l| l.starts_with("# BHServe site:"));
             if !ours {
                 report.warn(format!("{name}: its nginx file was not written by BHServe — change it by hand"));
                 continue;
@@ -106,6 +107,11 @@ impl Sites<'_> {
         Ok(())
     }
 
+    /// Its names, whatever else is wrong with it.
+    pub fn names_of(&self, name: &str) -> Result<Vec<String>, String> {
+        Ok(names_in(&SiteFile::parse(&exact(&file(self.home, name))?)))
+    }
+
     pub fn load(&self, name: &str) -> Result<Found, String> {
         let path = file(self.home, name);
         if !path.is_file() {
@@ -113,7 +119,7 @@ impl Sites<'_> {
         }
         let text = exact(&path)?;
         let now = SiteFile::parse(&text);
-        let names = std::iter::once(now.domain).chain(now.aliases).filter(|n| !n.is_empty() && *n != "_").collect();
+        let names = names_in(&now);
         let site = Site { name: name.into(), names, root: now.root, php: now.php, socket: String::new(), secure: false };
         let mut found = Found { port: proxy_port(&text), path, text, kind: now.server, site, app: None };
         // Up to 2.0.2 a port change turned Node, Python and Apache sites into plain proxies ("proxy"): undo that too.
@@ -158,7 +164,7 @@ impl Sites<'_> {
         site.secure = certs.join(format!("{domain}.pem")).is_file() && certs.join(format!("{domain}-key.pem")).is_file();
         site.socket = format!("{}/run/php-{}.sock", self.place.home, php_label(&site.php));
         if let Some((settings, app)) = app {
-            let new = self.app_file(&site, &kind, app).map_err(|key| format!("{}: \"{key}\" is not a port", settings.display()))?;
+            let new = self.app_file(&site, &kind, app).map_err(|key| format!("{}: \"{key}\" is not valid", settings.display()))?;
             write(change, &path, &new)?;
             report.ok(format!("node vhost: {}", path.display()));
             return Ok(());
@@ -188,7 +194,8 @@ impl Sites<'_> {
             "ols" | "openlitespeed" => {
                 write(change, &path, &self.place.nginx_before_ols(&site))?;
                 report.ok(format!("site vhost (nginx→OpenLiteSpeed): {}", path.display()));
-                report.next(format!("ols-site {name}")); // its own file belongs to root
+                // Its own file belongs to root, who gets only a checked name.
+                if valid_name(&name).is_ok() { report.next(format!("ols-site {name}")) } else { report.warn(format!("{name}: not a site name, its OpenLiteSpeed file stays as it is")) }
             }
             _ => {
                 write(change, &path, &self.place.nginx_php(&site))?;
@@ -211,7 +218,7 @@ impl Sites<'_> {
         Ok(())
     }
 
-    /// The error is the name of the setting that is no port.
+    /// The error is the name of the setting that is wrong.
     fn app_file(&self, site: &Site, kind: &str, settings: String) -> Result<String, &'static str> {
         let get = app_settings(settings);
         let port = |key: &'static str| get(key).parse::<u16>().ok().filter(|p| *p > 0).ok_or(key);
@@ -219,9 +226,21 @@ impl Sites<'_> {
             return Ok(self.place.nginx_app(site, kind, port("port")?, None));
         }
         let paths = get("api_paths");
+        if !valid_paths(&paths) {
+            return Err("api_paths");
+        }
         let api = if get("be_port").is_empty() { None } else { Some((port("be_port")?, paths.as_str())) };
         Ok(self.place.nginx_app(site, kind, port("fe_port")?, api))
     }
+}
+
+fn names_in(file: &SiteFile) -> Vec<String> {
+    std::iter::once(&file.domain).chain(&file.aliases).filter(|n| !n.is_empty() && *n != "_").cloned().collect()
+}
+
+/// A part of nginx's `location ~ ^/(…)(/|$)`: these characters would end it, and more could be written behind it.
+pub fn valid_paths(paths: &str) -> bool {
+    !paths.contains(|c: char| c.is_whitespace() || c.is_control() || ";{}\"'".contains(c))
 }
 
 pub fn write(change: &mut Change, path: &Path, text: &str) -> Result<(), String> {

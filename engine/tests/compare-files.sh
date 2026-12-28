@@ -40,7 +40,7 @@ same() {
       grep -rlF "$T/start/" "$HOME" | while IFS= read -r f; do LC_ALL=C sed "s#$T/start/#$D/#g" "$f" > "$D/f" && cat "$D/f" > "$f"; done
       eval "$change"
       run "$w" "$@" > "$D/said.$w"; echo "$?" > "$D/code.$w"
-      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock"   # the old engine's copy to go back to, the new one's lock
+      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock" "${H:?}/run/removing"   # the old engine's copy to go back to, the new one's lock
       ( cd "$HOME" && find . | LC_ALL=C sort | while IFS= read -r f; do ls -ld "$f" | cut -c1-10; echo "$f"; if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then cat "$f"; fi; done ) > "$D/files.$w"
       mv "$HOME" "$D/home.$w"
     done
@@ -107,7 +107,7 @@ same "a Node site" : cmd_nodesite add n1 --fe-dir "$W/a b" --fe-port 3100 --fe-c
 same "a Node site with a backend" : cmd_nodesite add n1 --fe-dir $W --fe-port 3100 --be-dir $W/be --be-port 4100 --be-cmd "php x" --api-paths "v1.0|(a|b)" --node 22
 same "a Node site is changed, its subdomain stays" : cmd_nodesite add app --fe-dir $W --fe-port 3111
 same "a switched-off Node site is changed" 'mv "$S/app.conf" "$S/app.conf.disabled"' cmd_nodesite add app --fe-dir $W --fe-port 3111
-same "a PHP site becomes a Node site" : cmd_nodesite add shop --fe-dir $W --fe-port 3111
+same "a PHP site becomes a Node site" 'rm "$H/sites-meta/shop.db"' cmd_nodesite add shop --fe-dir $W --fe-port 3111   # with its record: careful.sh
 same "a Node port that is none" : cmd_nodesite add n1 --fe-dir $W --fe-port '30;x'
 same "a Node backend port that is none" : cmd_nodesite add n1 --fe-dir $W --fe-port 3000 --be-port 70000
 same "a Node name with a dot" : cmd_nodesite add n.1 --fe-dir $W --fe-port 3000
@@ -166,7 +166,7 @@ refused() { # what it says, command...
   local says="$1"; shift; K=$((K+1)); local d="$T/refused$K"; mkdir "$d"
   cp -Rp "$T/start/home" "$d/home"
   if HOME="$d/home" BHSERVE_HOME="$d/home/.bhserve" run new cmd_site "$@" > "$d/said"; then echo "FAIL  site $*: not refused"
-  elif grep -qF -- "$says" "$d/said" && rm -f "$d/home/.bhserve/run/files.lock" && diff -r "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
+  elif grep -qF -- "$says" "$d/said" && rm -f "$d/home/.bhserve/run/files.lock" "$d/home/.bhserve/run/removing" && diff -r "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
 }
 refused "'app' is not a PHP site" php app 8.4
 refused "'app' is not a PHP site" root app /tmp

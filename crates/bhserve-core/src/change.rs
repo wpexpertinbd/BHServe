@@ -4,12 +4,19 @@
 use crate::files;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{ErrorKind, Result, Write};
+use std::os::unix::fs::{symlink, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// What a file was: its text and rights, or None = it was not there.
-type Before = Option<(Vec<u8>, Permissions)>;
+/// What was at a place.
+enum Before {
+    Nothing,
+    File(Vec<u8>, Permissions),
+    /// The link itself, not what it points to.
+    Link(PathBuf),
+}
 
 /// Undone when it is dropped, unless [`Change::keep`] was called. So an early return never leaves half a change.
+/// [`Change::undo`] does the same and tells what could not be put back.
 #[derive(Default)]
 pub struct Change {
     before: Vec<(PathBuf, Before)>,
@@ -20,26 +27,22 @@ impl Change {
     pub fn write(&mut self, path: &Path, text: &str) -> Result<()> {
         let path = real(path)?;
         let before = look(&path)?;
-        if before.as_ref().is_some_and(|(old, _)| old == text.as_bytes()) {
-            return Ok(());
-        }
+        let rights = match &before {
+            Before::File(old, _) if old == text.as_bytes() => return Ok(()),
+            Before::File(_, rights) => Some(rights.clone()),
+            _ => None,
+        };
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let rights = before.as_ref().map(|(_, r)| r.clone());
         self.remember(&path, before);
         put(&path, text.as_bytes(), rights)
     }
 
     /// Delete a file, or the link itself if it is one. Not there: fine.
     pub fn remove(&mut self, path: &Path) -> Result<()> {
-        let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-        // What a link pointed to can't be written back in its place, so it goes only when all else worked.
-        if is_link {
-            return fs::remove_file(path);
-        }
         let before = look(path)?;
-        if before.is_none() {
+        if matches!(before, Before::Nothing) {
             return Ok(());
         }
         self.remember(path, before);
@@ -65,17 +68,24 @@ impl Change {
     pub fn keep(mut self) {
         self.before.clear();
     }
+
+    /// Everything as it was. What could not be put back is named, with the reason; the rest is still put back.
+    pub fn undo(&mut self) -> Vec<String> {
+        let put_back = |(path, before): (PathBuf, Before)| {
+            let done = match before {
+                Before::File(text, rights) => put(&path, &text, Some(rights)),
+                Before::Link(to) => move_there(&path, |new| symlink(&to, new)),
+                Before::Nothing => fs::remove_file(&path).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+            };
+            done.err().map(|e| format!("{} ({e})", path.display()))
+        };
+        self.before.drain(..).rev().filter_map(put_back).collect()
+    }
 }
 
 impl Drop for Change {
     fn drop(&mut self) {
-        for (path, before) in self.before.drain(..).rev() {
-            // Nobody is left to tell; the others are still put back.
-            let _ = match before {
-                Some((text, rights)) => put(&path, &text, Some(rights)),
-                None => fs::remove_file(&path),
-            };
-        }
+        self.undo();
     }
 }
 
@@ -91,29 +101,36 @@ fn real(path: &Path) -> Result<PathBuf> {
 
 /// "Can't be read" is an error and never "not there": undoing would delete it.
 fn look(path: &Path) -> Result<Before> {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Before::Nothing),
         Err(e) => Err(e),
-        Ok(m) => Ok(Some((files::bytes(path)?, m.permissions()))),
+        Ok(m) if m.is_symlink() => Ok(Before::Link(fs::read_link(path)?)),
+        Ok(m) => Ok(Before::File(files::bytes(path)?, m.permissions())),
     }
 }
 
 fn put(path: &Path, text: &[u8], rights: Option<Permissions>) -> Result<()> {
+    move_there(path, |new| {
+        let mut o = OpenOptions::new();
+        // create_new: a link somebody put there is not followed.
+        o.write(true).create_new(true);
+        // Nobody else reads a private file in the moment before it has its own rights again.
+        if rights.is_some() {
+            o.mode(0o600);
+        }
+        let mut f = o.open(new)?;
+        f.write_all(text)?;
+        rights.map_or(Ok(()), |r| f.set_permissions(r))
+    })
+}
+
+/// Made beside its place, then moved there.
+fn move_there(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{}.new", std::process::id()));
     let new = PathBuf::from(name);
     let _ = fs::remove_file(&new);
-    let write = || -> Result<()> {
-        // create_new: a link somebody put there is not followed.
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&new)?;
-        f.write_all(text)?;
-        if let Some(r) = rights {
-            f.set_permissions(r)?;
-        }
-        drop(f);
-        fs::rename(&new, path)
-    };
-    write().inspect_err(|_| {
+    make(&new).and_then(|()| fs::rename(&new, path)).inspect_err(|_| {
         let _ = fs::remove_file(&new);
     })
 }
@@ -122,7 +139,7 @@ fn put(path: &Path, text: &[u8], rights: Option<Permissions>) -> Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bhserve-change-{name}-{}", std::process::id()));
@@ -197,6 +214,23 @@ mod tests {
         c.remove(&d.join("link")).unwrap();
         c.keep();
         assert_eq!(names(&d), ["real"]);
+        // Undone, a link is a link again, also one to nowhere that was replaced.
+        symlink(d.join("real"), d.join("a")).unwrap();
+        symlink(d.join("nowhere"), d.join("b")).unwrap();
+        for step in ["remove", "rename"] {
+            let mut c = Change::default();
+            if step == "remove" { c.remove(&d.join("a")).unwrap() } else { c.rename(&d.join("a"), &d.join("b")).unwrap() }
+            assert!(fs::symlink_metadata(d.join("a")).is_err(), "{step}");
+            assert!(c.undo().is_empty(), "{step}");
+            assert_eq!((fs::read_link(d.join("a")).unwrap(), fs::read_link(d.join("b")).unwrap()), (d.join("real"), d.join("nowhere")), "{step}");
+        }
+        // What can't be put back is said.
+        fs::create_dir(d.join("sub")).unwrap();
+        fs::write(d.join("sub/x"), "x").unwrap();
+        let mut c = Change::default();
+        c.remove(&d.join("sub/x")).unwrap();
+        fs::remove_dir(d.join("sub")).unwrap();
+        assert!(c.undo().first().is_some_and(|w| w.contains("sub/x (")));
         // A link to nowhere is refused, not replaced.
         symlink(d.join("nowhere"), d.join("broken")).unwrap();
         assert!(Change::default().write(&d.join("broken"), "x").is_err());

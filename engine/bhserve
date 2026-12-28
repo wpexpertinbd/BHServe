@@ -49,11 +49,12 @@ info(){ printf "  ${c_dim}%s${c_reset}\n" "$*"; }
 # next; docs/PHASE2-RUST-ENGINE.md, step 2. Returns 0 = done, 1 = refused and nothing changed (it was said why),
 # 64 = not its command, or it does not run on this computer: then the old code does all of it.
 bh_files(){
-  local out rc=0 line
+  local out rc=0 line w
   [ -x "$bh_new" ] || return 64
-  out="$(bh_files_ask --prefix "$BREW_PREFIX" --nginx "$(NGINX_BIN)" --user "$USER_NAME" --group "$GROUP_NAME" -- "$@")" || rc=$?
+  out="$(bh_files_ask --prefix "$BREW_PREFIX" --nginx "$(NGINX_BIN)" --user "$USER_NAME" --group "$GROUP_NAME" --by "$$" -- "$@")" || rc=$?
   case "$rc" in
     0|1) ;;
+    2) rc=1 ;;   # refused, and not everything could be put back: it says which files
     64|126|127) return 64 ;;
     *) no "the new engine ended unexpectedly ($rc) — run: bhserve doctor"; return 1 ;;   # not the old code: some of it may be done
   esac
@@ -63,10 +64,13 @@ bh_files(){
     "no "*) no "${line#no }" ;;
     "plan_kind "*) plan_kind="${line#plan_kind }" ;;
     "plan_path "*) plan_path="${line#plan_path }" ;;
+    "plan_path_id "*) plan_path_id="${line#plan_path_id }" ;;
     "plan_path_why "*) plan_path_why="${line#plan_path_why }" ;;
     "plan_db "*) plan_db="${line#plan_db }" ;;
     "plan_db_why "*) plan_db_why="${line#plan_db_why }" ;;
-    "next "*) bh_next ${line#next } </dev/null ;;   # brew and others would read the lines that are left
+    "next "*) w="${line#next }"
+      # </dev/null: brew and others would read the lines that are left.
+      bh_next "${w%% *}" "${w#* }" </dev/null || { no "the change is saved, but this did not work: $w"; rc=1; } ;;
   esac; done <<<"$out"
   return "$rc"
 }
@@ -81,8 +85,8 @@ bh_next(){
     reload) case "${2:-}" in apache) apache_reload ;; nginx) maybe_reload_nginx ;; esac ;;
     start) if [ "${2:-}" = apache ]; then apache_start >/dev/null 2>&1 || true; fi ;;
     php) render_fpm_pool "$2" || true; fpm_start "$2" >/dev/null 2>&1 || true ;;
-    names) site_names_changed "$2" ;;
-    tld) tld_changed "$2" ;;
+    names) site_names_changed "$2" || true ;;
+    tld) tld_changed "$2" || true ;;
     ols-site) ols_site_file "$2" ;;
   esac
 }
@@ -233,7 +237,8 @@ php_sock(){ echo "$BH_HOME/run/php-$(php_label "$1").sock"; }
 jget(){
   local key="$1" fb="${2:-}" cfg="$BH_HOME/config/bhserve.json" v
   [ -f "$cfg" ] || { echo "$fb"; return; }
-  v="$(sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$cfg" | head -1)"
+  # A text ends at its quote (a folder's name can have a comma), a number at the comma.
+  v="$(sed -n -e "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" -e t -e "s/.*\"$key\"[[:space:]]*:[[:space:]]*\([^\",}]*\).*/\1/p" "$cfg" | head -1)"
   case "$key" in *_port) while [ "${v#0}" != "$v" ]; do v="${v#0}"; done ;; esac   # up to 2.0.2 "080" could be saved
   [ -n "$v" ] && echo "$v" || echo "$fb"
 }
@@ -818,7 +823,9 @@ NGINX
 # The value comes back as it was given: \" and \\ (from json_esc) are undone.
 njson(){ sed -n "s/^\"$2\": \"\(.*\)\".*/\1/p" "$1" | head -1 | sed 's/\\\(["\\]\)/\1/g'; }
 # These files are read line by line.
-valid_port(){ [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ] || die "a port must be a number from 1 to 65535: '$1'"; }
+valid_port(){ [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ] || die "a port must be a number from 1 to 65535: '$1'"; }
+# A folder as an absolute path: later nobody knows where the command was given.
+from_here(){ case "$1" in ""|/*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
 one_line(){ local v; for v in "$@"; do case "$v" in *[[:cntrl:]]*) die "folders and commands must be on one line" ;; esac; done; }
 
 node_proc_running(){ app_alive "$BH_HOME/run/node-$1-$2.pid"; }
@@ -930,9 +937,10 @@ nodesite_add(){
   local tld; tld="$(jget tld test)"; local domain="$name.$tld"
   one_line "$fedir" "$fecmd" "$feport" "$bedir" "$becmd" "$beport" "$node" "$apipaths"
   valid_port "$feport"; [ -z "$beport" ] || valid_port "$beport"
+  # It becomes a part of nginx's "location ~ ^/(...)": these characters would end it.
+  case "$apipaths" in *[[:space:]\;\{\}\"\']*) die "API paths: words separated by | (e.g. api|storage)" ;; esac
+  fedir="$(from_here "$fedir")"; bedir="$(from_here "$bedir")"
   mkdir -p "$BH_HOME/node-sites"
-  # Adding an existing site is an edit: what runs still has the old command, folder and port.
-  node_stop_proc "$name" fe; node_stop_proc "$name" be
   node_secure "$domain"
   if ! bh_did site add-app node "$name" "$fedir" "$fecmd" "$feport" "$bedir" "$becmd" "$beport" "$node" "$apipaths"; then
   cat > "$BH_HOME/node-sites/$name.json" <<JSON
@@ -951,6 +959,8 @@ nodesite_add(){
 JSON
   render_nginx_node_vhost "$name" "$domain" "$feport" "$beport" "$apipaths"
   fi
+  # Adding an existing site is an edit: what runs still has the old command, folder and port.
+  node_stop_proc "$name" fe; node_stop_proc "$name" be
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   hdr "Node site '$name' added"
   info "url    : https://$domain"
@@ -996,8 +1006,15 @@ nodesite_list(){
   if [ "$found" = 0 ]; then info "no node sites — bhserve nodesite add <name> --fe-dir <path> --fe-port <n>"; fi
 }
 
+# Removing "the Node site x" is not for a site of another kind: its settings and records would go too.
+app_rm_check(){ # name node|python its-settings
+  local f; f="$(vhost_file "$1")"
+  if [ -f "$3" ] || [ ! -f "$f" ]; then return 0; fi
+  case "$(vhost_server "$f")" in "$2"|proxy) ;; *) die "'$1' is not a $2 site — remove it with: bhserve site rm $1" ;; esac
+}
 nodesite_rm(){
   local name="$1"; [ -n "$name" ] || die "usage: bhserve nodesite rm <name>"
+  app_rm_check "$name" node "$BH_HOME/node-sites/$name.json"
   nodesite_stop "$name" >/dev/null 2>&1 || true
   bh_did site forget "$name" ||
   rm -f "$BH_HOME/node-sites/$name.json" "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled"
@@ -1110,8 +1127,8 @@ pysite_add(){
   local tld; tld="$(jget tld test)"; local domain="$name.$tld"
   one_line "$dir" "$cmd" "$port" "$pyver"
   valid_port "$port"
+  dir="$(from_here "$dir")"
   mkdir -p "$BH_HOME/py-sites" "$dir"
-  py_stop_proc "$name"   # an edit: what runs still has the old command, folder and port
   [ "$venv" = yes ] && py_make_venv "$dir" "$pyver" || true
   node_secure "$domain"
   if ! bh_did site add-app python "$name" "$dir" "$cmd" "$port" "$venv" "$pyver"; then
@@ -1128,6 +1145,7 @@ pysite_add(){
 JSON
   render_nginx_node_vhost "$name" "$domain" "$port" "" "" python
   fi
+  py_stop_proc "$name"   # an edit: what runs still has the old command, folder and port
   nginx_running && nginx_reload >/dev/null 2>&1 || true
   hdr "Python site '$name' added"
   info "url    : https://$domain"
@@ -1168,6 +1186,7 @@ pysite_list(){
 
 pysite_rm(){
   local name="$1"; [ -n "$name" ] || die "usage: bhserve pysite rm <name>"
+  app_rm_check "$name" python "$BH_HOME/py-sites/$name.json"
   pysite_stop "$name" >/dev/null 2>&1 || true
   bh_did site forget "$name" ||
   rm -f "$BH_HOME/py-sites/$name.json" "$BH_HOME/nginx/sites/$name.conf" "$BH_HOME/nginx/sites/$name.conf.disabled"
@@ -1665,7 +1684,7 @@ site_set_root() {
   local conf; conf="$(vhost_file "$1")"
   [ -f "$conf" ] || die "no site '$name'"
   case "$newroot" in /*) ;; *) die "root must be an absolute path" ;; esac
-  # Linux, outside the user's home: only root can make the folder, and the new engine is not root.
+  # Linux, an OpenLiteSpeed site outside the user's home: only root can make the folder, and the new engine is not root.
   if [ "$EUID" = 0 ]; then valid_site_root "$newroot"; case "$newroot" in /*) mkdir -p "$newroot" ;; esac; fi
   if bh_did site root "$name" "$newroot"; then return 0; fi
   valid_site_root "$newroot"
@@ -1719,7 +1738,8 @@ site_add() {
   # Branded default landing page (identical to the Windows build). Quoted heredoc
   # so the PHP `$…` is written literally, not shell-expanded. Written to the DOCUMENT
   # ROOT ($vhost_root) — for Laravel that's $root/public, not $root.
-  [ -f "$vhost_root/index.php" ] || [ -f "$vhost_root/index.html" ] || cat > "$vhost_root/index.php" <<'PHP'
+  if [ ! -w "$vhost_root" ]; then warn "you may not write in $vhost_root: no start page was made"; fi
+  [ -f "$vhost_root/index.php" ] || [ -f "$vhost_root/index.html" ] || [ ! -w "$vhost_root" ] || cat > "$vhost_root/index.php" <<'PHP'
 <?php // BHServe default page - replace this index.php with your own site. ?>
 <!doctype html>
 <html lang='en'>
@@ -1898,10 +1918,10 @@ dir_uses_db(){
   done
   return 1
 }
-site_plan_make(){
+site_plan_make(){ # name [plan-purge]
   local name="$1" conf root meta real home d f n sites others
   plan_path="" plan_kind=root plan_path_why="" plan_db="" plan_db_why=""
-  if bh_did site plan "$name"; then return 0; fi
+  if bh_did site "${2:-plan}" "$name"; then plan_new=1; return 0; fi
   conf="$(site_conf_path "$name")" || die "no site '$name'"
   root="$(vhost_root_read "$conf")"; meta="$(site_meta_root_read "$name")"
   # Laravel is served from <project>/public: the project is meant, if the site still points there.
@@ -1941,7 +1961,7 @@ site_plan_make(){
   fi
 }
 site_plan(){
-  local name="" a plan_path plan_kind plan_path_why plan_db plan_db_why df=false dd=false
+  local name="" a plan_new plan_path plan_path_id plan_kind plan_path_why plan_db plan_db_why df=false dd=false
   for a in "$@"; do case "$a" in --json) ;; *) name="$a" ;; esac; done
   [ -n "$name" ] || die "usage: bhserve site plan <name> --json"
   valid_site_name "$name"; site_plan_make "$name"
@@ -1953,7 +1973,7 @@ site_plan(){
 
 site_rm() {
   local name="" purge=0 want_path="" want_db="" check_path=0 check_db=0
-  local plan_path="" plan_kind="" plan_path_why="" plan_db="" plan_db_why=""
+  local plan_new="" plan_path_id="" plan_path="" plan_kind="" plan_path_why="" plan_db="" plan_db_why=""
   while [ $# -gt 0 ]; do case "$1" in
     --purge) purge=1; shift;;
     --expect-path) want_path="${2:-}"; check_path=1; shift 2;;
@@ -1965,7 +1985,7 @@ site_rm() {
   valid_site_name "$name"
   [ "$purge" = 1 ] || [ "$check_path$check_db" = 00 ] || die "--expect-path and --expect-db only go with --purge — nothing was deleted"
   if [ "$purge" = 1 ]; then
-    site_plan_make "$name"
+    site_plan_make "$name" plan-purge
     if { [ "$check_path" = 1 ] && [ "$want_path" != "$plan_path" ]; } || { [ "$check_db" = 1 ] && [ "$want_db" != "$plan_db" ]; }; then
       die "nothing was deleted: this site changed since you confirmed. Open Remove again and check what will be deleted"
     fi
@@ -1977,7 +1997,9 @@ site_rm() {
     else info "database: $plan_db_why"; fi
     if [ -n "$plan_path" ]; then
       # The new engine makes the plan once more: it may have changed while the database was deleted.
-      bh_did site delete-folder "$name" "$plan_path" || {
+      # Its plan is never carried out by the old code, which would not look again.
+      bh_did site delete-folder "$name" "$plan_path" "$plan_path_id" || {
+      [ -z "$plan_new" ] || die "the files were not deleted: the new engine can't be started any more${plan_db:+ (its database '$plan_db' is already deleted)} — try again"
       rm -rf "${plan_path:?}" || die "could not delete all of $plan_path${plan_db:+ (its database '$plan_db' is already deleted)} — the site is still there, so you can try again"
       ok "deleted files: $plan_path"; }
     else info "files: $plan_path_why"; fi
@@ -2267,18 +2289,23 @@ cmd_unsecure() {
   local domain="$1"
   hdr "Removing HTTPS from $domain"
   [ -f "$BH_HOME/certs/$domain.pem" ] && ok "certificate removed" || info "no certificate found (already http-only)"
-  rm -f "$BH_HOME/certs/$domain.pem" "$BH_HOME/certs/$domain-key.pem"
-  _rerender_site_vhost "$domain"
+  # nginx starts with no site at all when a file still names a certificate that is gone: back with it if that can't be changed.
+  local f was=()
+  for f in "$BH_HOME/certs/$domain.pem" "$BH_HOME/certs/$domain-key.pem"; do if [ -f "$f" ]; then mv -f "$f" "$f.was" && was+=("$f"); fi; done
+  if ! ( _rerender_site_vhost "$domain" ); then
+    for f in ${was[@]+"${was[@]}"}; do mv -f "$f.was" "$f"; done
+    die "$domain still has HTTPS"
+  fi
+  for f in ${was[@]+"${was[@]}"}; do rm -f "$f.was"; done
   ok "unsecured: http://$domain"
 }
 
-# Reinstall HTTPS: drop the old cert + key and issue a completely fresh one (new key + serial).
+# Reinstall HTTPS: a completely fresh certificate (new key + serial) over the old one, which stays if that fails.
 # The GUI remedy when a site's certificate shows as untrusted (AV/OS trust hiccup).
 cmd_resecure() {
   need_init
   [ $# -ge 1 ] || die "usage: bhserve resecure <domain>"
   hdr "Reinstalling HTTPS for $1"
-  rm -f "$BH_HOME/certs/$1.pem" "$BH_HOME/certs/$1-key.pem"
   cmd_secure "$1"
 }
 

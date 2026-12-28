@@ -104,6 +104,11 @@ The files move now; the servers follow in steps 3, 4 and 6.
   folder, what was said and how it ended. Wanted differences are listed there, each with its own check.
 
 - One change at a time: the new engine holds `run/files.lock` while it writes. Two commands at once wait for each other.
+- While a site is removed with its files and database, `run/removing` keeps every other change out until it is done.
+- Tests: `compare-files.sh` (the same as the old engine), `careful.sh` (where the new one is more careful).
+- Reviewed by Codex (2026-12-29). Left on purpose: without the password-less mode, Linux still starts the servers as root
+  (gone with step 4); a site change is not tried with `nginx -t` before it is saved, or a broken site could not be
+  switched off (a reload that fails is reported); an OpenLiteSpeed site is still added by the old code as root.
 - Not moved yet: `init`, `nginx.conf` outside a settings change, healing old Apache files, OpenLiteSpeed's own files.
 
 Order: reading and writing site files, then `config`, then adding and changing, then the plan and deleting.
