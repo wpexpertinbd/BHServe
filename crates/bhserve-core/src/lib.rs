@@ -1,6 +1,6 @@
 //! The BHServe engine in Rust. One area at a time moves here from `engine/bhserve` (bash, macOS and Linux) and
 //! `windows/src` (C#); see docs/PHASE2-RUST-ENGINE.md. Moved so far: reading the status and the logs, saving
-//! the settings, adding, changing and removing a site.
+//! the settings, adding, changing and removing a site, databases, the logins of phpMyAdmin and Adminer.
 //!
 //! Rules of this crate:
 //! - Reading changes nothing: no file is written, no server started.
@@ -9,6 +9,8 @@
 
 #[cfg(unix)]
 mod change;
+#[cfg(unix)]
+mod db;
 mod files;
 mod logs;
 #[cfg(unix)]
@@ -26,6 +28,8 @@ mod site_remove;
 mod sites;
 #[cfg(unix)]
 mod processes;
+#[cfg(unix)]
+mod tools;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -111,6 +115,14 @@ fn moved(args: &[String]) -> bool {
 pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
     return if unix::is_root() { None } else { half::run(ctx, args) };
+    #[cfg(windows)]
+    return { let _ = (ctx, args); None };
+}
+
+/// The database commands: only the old engine asks for them (see `db.rs`), and never as root.
+pub fn databases(ctx: &Ctx, args: &[String]) -> Option<Output> {
+    #[cfg(unix)]
+    return if unix::is_root() { None } else { db::run(ctx, args) };
     #[cfg(windows)]
     return { let _ = (ctx, args); None };
 }

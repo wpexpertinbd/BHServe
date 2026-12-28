@@ -168,6 +168,17 @@ t "nothing went" bash -c "[ -d '$H/BHServe/www/rl' ] && [ -f '$B/nginx/sites/rl.
 mariadb -e 'CREATE DATABASE mine'; adm site add mine --type php --server nginx >/dev/null 2>&1
 t "a site takes over no database of yours" adm site rm mine --purge
 t "yours is still there" hasdb mine
+# root with a password: everything goes on with it, and nothing takes it away again
+t "root gets a password" usr db root-passwd --password "it's \\ 1"
+t "the user can still make a database" usr db create afterpw --password "x'y"
+t "its user logs in" bash -c "MYSQL_PWD=\"x'y\" mariadb -u afterpw -N -e 'CREATE TABLE afterpw.t(i INT)'"
+t "Adminer still logs in by itself" "$L" https://adminer.test server root
+adm site add withpw --type php --server nginx >/dev/null 2>&1
+t "root still has it" test "$(usr db root-status)" = set
+t "root's password goes again" usr db root-passwd --password ""
+t "the new site got its database" hasdb withpw
+t "a server's own database is refused" not usr db drop mysql
+t "a database goes with its user" bash -c "$(declare -f usr); $(declare -p E U H UIDN B); usr db drop afterpw && [ -z \"\$(mariadb -N -e \"SELECT user FROM mysql.user WHERE user='afterpw'\")\" ]"
 t "a site can go" adm site rm rl --purge --expect-path "$H/BHServe/www/rl" --expect-db rl
 t "its database is gone" bash -c 'all="$(mariadb -N -e "SHOW DATABASES")" && ! grep -qx rl <<<"$all"'
 # php.ini: what the editor shows is what the site's PHP uses, and it belongs to the user

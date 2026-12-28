@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# Stand-in for the databases' own programs (mysql, psql, createdb, dropdb, and PHP with MongoDB), for the engine's tests.
+# Everything is files in $BHSERVE_HOME: db/NAME a database, dbusers/NAME a user with its password, dbroot root's
+# password, dbdown = the server is off, dbown = the user has no login of their own,
+# dbanyone = anybody is let in but may do nothing. What was called goes to calls.log.
+import os, re, sys
+me, args, home = os.path.basename(sys.argv[0]), sys.argv[1:], os.environ['BHSERVE_HOME']
+at = lambda *p: os.path.join(home, *p)
+os.makedirs(at('db'), exist_ok=True); os.makedirs(at('dbusers'), exist_ok=True)
+def stop(why):
+    print(why, file=sys.stderr); sys.exit(1)
+def put(path, text=''):
+    with open(at(path), 'w') as f: f.write(text)
+def get(path):
+    try:
+        with open(at(path)) as f: return f.read()
+    except FileNotFoundError: return None
+def gone(path):
+    if os.path.exists(at(path)): os.remove(at(path))
+with open(at('calls.log'), 'a') as f: f.write(' '.join([me] + args).replace('\n', ' ') + '\n')
+if get('dbdown') is not None: stop("ERROR 2002 (HY000): Can't connect to local server")
+if me in ('createdb', 'dropdb'):
+    name = 'db/pg-' + args[-1]
+    if (get(name) is not None) == (me == 'createdb'): stop(me + ': error: database "%s"' % args[-1])
+    put(name) if me == 'createdb' else gone(name); sys.exit()
+if me == 'php':
+    name, pw = 'db/mongo-' + args[-1], os.environ.get('BHSERVE_DB_PASSWORD', '')
+    what = args[args.index(next(a for a in args if a.endswith('mongo-admin.php'))) + 1]
+    if what == 'list':
+        for d in sorted(os.listdir(at('db'))):
+            if d.startswith('mongo-'): print(d[6:], 1 if get('dbusers/' + d) is not None else 0, sep='\t')
+    elif what == 'drop': gone(name); gone(name.replace('db/', 'dbusers/', 1))
+    else:
+        if what == 'create': put(name)
+        if pw: put(name.replace('db/', 'dbusers/', 1), pw)
+    sys.exit()
+sql = args[args.index('-e') + 1] if '-e' in args else args[-1] if {'-tAc', '-c'} & set(args) else '' if sys.stdin.isatty() else sys.stdin.read()
+root = '--user=root' in args or '-u' in args and 'root' in args
+if me == 'mysql':
+    if root and (get('dbroot') or '') != os.environ.get('MYSQL_PWD', ''): stop("ERROR 1045 (28000): Access denied for user 'root'@'localhost'")
+    if not root and get('dbown') is not None: stop('ERROR 1698 (28000): Access denied')
+guest = me == 'mysql' and not root and get('dbanyone') is not None
+sql = re.sub(r"SET (SESSION sql_mode=''|standard_conforming_strings=on);\n?", '', sql)
+if sql.strip() not in ('SELECT 1;', 'SELECT 1', 'SELECT 1 FROM mysql.user LIMIT 1;'):
+    if guest: stop('ERROR 1044 (42000): Access denied for user')
+    with open(at('sql.log'), 'a') as f: f.write(sql.strip() + '\n')
+quoted = r"'(?:[^'\\]|\\.)*'" if me == 'mysql' else r"'(?:[^']|'')*'"
+if guest and 'mysql.user' in sql: stop('ERROR 1142 (42000): SELECT command denied')
+text = "(" + quoted + ")"
+plain = lambda s: re.sub(r'\\(.)', r'\1', s[1:-1], flags=re.S) if me == 'mysql' else s[1:-1].replace("''", "'")
+# Statements end with ; outside quotes.
+for s in re.findall("(?:" + quoted + r"|`[^`]*`|[^;'`])+", sql, re.S):
+    s = s.strip(); name = (re.search(r'`([^`]*)`', s) or [0, ''])[1]
+    who = re.search(r"(?:USER|TO)(?: IF (?:NOT )?EXISTS)? '([^']*)'@'localhost'", s)
+    if s.startswith('CREATE DATABASE'):
+        if get('db/' + name) is None: put('db/' + name)
+        elif 'IF NOT EXISTS' not in s: stop("ERROR 1007 (HY000) at line 2: Can't create database '%s'; database exists" % name)
+    elif s.startswith('DROP DATABASE'): gone('db/' + name)
+    elif s.startswith('USE') and get('db/' + name) is None: stop('ERROR 1049 (42000): Unknown database')
+    elif s.startswith('DROP USER'): gone('dbusers/' + who[1])
+    elif s.startswith(('CREATE USER', 'ALTER USER')):
+        pw = plain(re.search('IDENTIFIED BY ' + text, s, re.S)[1])
+        if who[1] == 'root': put('dbroot', pw)
+        else: put('dbusers/' + who[1], pw)
+    elif s.startswith('SHOW DATABASES'): print('\n'.join(['information_schema', 'mysql'] + sorted(d for d in os.listdir(at('db')) if '-' not in d)))
+    elif s.startswith('SHOW VARIABLES'): print('socket\t/tmp/fake.sock')
+    elif s.startswith('SELECT user'): print('\n'.join(sorted(u for u in os.listdir(at('dbusers')) if '-' not in u)))
+    elif 'authentication_string' in s:
+        pw = get('dbroot') or ''
+        print(('set' if pw else 'blank') if 'LENGTH' in s else pw and ('invalid' if pw == 'invalid' else '*HASH'))
+    elif 'pg_database' in s: print('\n'.join(sorted(d[3:] for d in os.listdir(at('db')) if d.startswith('pg-'))))
+    elif 'pg_roles' in s: print(1 if get('dbusers/pg-' + plain(re.search(text, s)[1])) is not None else '')
+    elif 'ROLE' in s and 'GRANT' not in s.split()[0]: put('dbusers/pg-' + re.search('ROLE "([^"]*)"', s)[1], plain(re.search('PASSWORD ' + text, s, re.S)[1]))

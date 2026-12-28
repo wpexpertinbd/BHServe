@@ -76,6 +76,26 @@ bh_files(){
 }
 # The same for a command that has nothing else to do: true = done. A refusal ends it.
 bh_did(){ local rc=0; bh_files "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
+# Databases: the new engine does all of it and prints the answer. 64 = the old code does it.
+# The password goes through the environment, never on a command line.
+bh_db(){
+  local rc=0 mongo="" key; [ -x "$bh_new" ] || return 64
+  case "$*" in list*|*" mongo"|*" mongodb")
+    if svc_installed mongodb && mongo_up && key="$(mongo_php)"; then mongo="$(php_cli "$key")
+$(php_confd "$key")
+$(engine_file mongo-admin.php)"; fi ;;
+  esac
+  ( export BHSERVE_DB_PASSWORD="$DB_PASSWORD"; bh_db_ask --user "$USER_NAME" --mysql "$(MYSQL_CLI)" --psql "$(PSQL_CLI)" --createdb "$(PG_BIN createdb)" \
+      --dropdb "$(PG_BIN dropdb)" --mongo "$mongo" --by "$$" "${bh_db_more[@]}" -- "$@" ) || rc=$?
+  case "$rc" in
+    0|1) return "$rc" ;;
+    64|126|127) return 64 ;;
+    *) no "the new engine ended unexpectedly ($rc) — run: bhserve doctor"; return 1 ;;
+  esac
+}
+bh_db_more=(--sudo "")   # Linux: how to become the administrator
+bh_db_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _db "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
+bh_db_did(){ local rc=0; bh_db "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
 # A site file under the site's own name (domain, then the words of bh_files site). 64 = the old code writes it.
 bh_put(){ local domain="$1"; shift; [ "$domain" = "$2.$(jget tld test)" ] || return 64; bh_files site "$@"; }
 bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
@@ -1817,8 +1837,13 @@ db_ready_rootblank(){
     local i; for i in $(seq 1 15); do [ -S /tmp/mysql.sock ] && break; sleep 1; done
   fi
   [ -S /tmp/mysql.sock ] || return 1
-  mysql_run -e "ALTER USER 'root'@'localhost' IDENTIFIED BY ''; FLUSH PRIVILEGES;" >/dev/null 2>&1 || true
-  return 0
+  # A password somebody set stays: only a new server's root, which nobody can log in as, gets an empty one.
+  local rc=0; bh_db root-ready || rc=$?
+  if [ "$rc" = 64 ]; then
+    [ -s "$(db_root_pw_file)" ] || mysql_run -e "ALTER USER 'root'@'localhost' IDENTIFIED BY ''; FLUSH PRIVILEGES;" >/dev/null 2>&1 || true
+    rc=0
+  fi
+  return "$rc"
 }
 
 # Per-type provisioning: WordPress (DB + files + wp-config), PHP (DB), others (—).
@@ -1830,9 +1855,11 @@ site_provision(){
     warn "no DB server running — install/start MariaDB, then create DB '$db' yourself"
     return 0
   fi
+  local rc=0; bh_db site-new "$name" "$db" || rc=$?
+  if [ "$rc" != 64 ]; then :
   # Without IF NOT EXISTS it works only when the database is new. Just that one is recorded as the site's
   # own, and only that one is ever deleted with the site.
-  if mysql_run -e "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>/dev/null; then
+  elif mysql_run -e "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>/dev/null; then
     mkdir -p "$BH_HOME/sites-meta" && printf '%s\n' "$db" > "$(site_meta_db_file "$name")" || true
     ok "database '$db' ready  (user: root · password: none · host: localhost)"
   elif mysql_run -e "USE \`$db\`;" 2>/dev/null; then
@@ -1860,7 +1887,13 @@ site_install_wordpress(){
   # wp-config.php from the sample: DB=root/none/localhost + fresh salts
   if [ -f "$root/wp-config-sample.php" ] && [ ! -f "$root/wp-config.php" ]; then
     cp "$root/wp-config-sample.php" "$root/wp-config.php"
-    sedi "s/database_name_here/$db/; s/username_here/root/; s/'password_here'/''/" "$root/wp-config.php"
+    # root's password, if one was set under Databases: first as PHP writes it, then as sed reads it.
+    local pw=""; if [ -s "$(db_root_pw_file)" ]; then pw="$(sed -e 's/[\\'"'"']/\\&/g' "$(db_root_pw_file)" | sed -e 's/[\\/&]/\\&/g')"; fi
+    sedi -f /dev/stdin "$root/wp-config.php" <<SED
+s/database_name_here/$db/
+s/username_here/root/
+s/'password_here'/'$pw'/
+SED
     local salts; salts="$(curl -fsSL https://api.wordpress.org/secret-key/1.1/salt/ 2>/dev/null || true)"
     if [ -n "$salts" ]; then
       # Inject the salt block by reading it from a FILE via getline — NOT `awk -v s=...`.
@@ -1994,9 +2027,10 @@ site_rm() {
     fi
     # First what can fail: the site stays until its database and files are really gone.
     if [ -n "$plan_db" ]; then
+      bh_db_did site-drop "$name" "$plan_db" || {
       mysql_run -e "DROP DATABASE IF EXISTS \`$plan_db\`;" 2>/dev/null \
         || die "nothing was deleted: the database '$plan_db' could not be dropped (start the database server, then try again)"
-      rm -f "$(site_meta_db_file "$name")"; ok "dropped database '$plan_db'"
+      rm -f "$(site_meta_db_file "$name")"; ok "dropped database '$plan_db'"; }
     else info "database: $plan_db_why"; fi
     if [ -n "$plan_path" ]; then
       # The new engine makes the plan once more: it may have changed while the database was deleted.
@@ -2964,7 +2998,12 @@ mysql_run(){
   local c; c="$(MYSQL_CLI)"; [ -x "$c" ] || return 127
   if "$c" -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" "$@"
   elif "$c" -u root -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" -u root "$@"
-  else return 1; fi
+  else mysql_run_saved "$c" "$@"; fi
+}
+# root with the password saved by `db root-passwd`
+mysql_run_saved(){
+  local c="$1" f; shift; f="$(db_root_pw_file)"; [ -s "$f" ] || return 1
+  ( MYSQL_PWD="$(cat "$f")"; export MYSQL_PWD; "$c" -u root -N -e "SELECT 1;" >/dev/null 2>&1 && "$c" -u root "$@" )
 }
 
 # list user databases for an engine, one per line
@@ -3017,6 +3056,7 @@ cmd_db(){
 
 # Whether mysql/mariadb root@localhost has a password set. Prints set|blank|unavailable.
 db_root_status(){
+  if bh_db_did root-status; then return 0; fi
   local r
   r="$(mysql_run -N -e "SELECT IF(LENGTH(authentication_string)>0,'set','blank') FROM mysql.user WHERE user='root' AND host='localhost' LIMIT 1;" 2>/dev/null)" || true
   [ -n "$r" ] && printf '%s\n' "$r" || echo unavailable
@@ -3028,6 +3068,7 @@ db_root_passwd(){
   # A newline would be silently dropped by $(…) on the way to ALTER USER but kept in the copy saved
   # for phpMyAdmin — the two would disagree and auto-login would fail. Refuse it up front.
   case "$DB_PASSWORD" in *$'\n'*|*$'\r'*) die "the root password must not contain a line break" ;; esac
+  if bh_db_did root-passwd "$(db_socket)" "$(login_template)"; then return 0; fi
   local epw; epw="$(mysql_esc "$DB_PASSWORD")"
   mysql_run -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$epw'; FLUSH PRIVILEGES;" \
     && ok "root password $([ -n "$DB_PASSWORD" ] && echo set || echo "cleared (blank)")" \
@@ -3045,6 +3086,7 @@ db_root_passwd(){
 
 db_list(){
   local json="$1"
+  if [ "$json" = 1 ]; then if bh_db_did list --json; then return 0; fi; elif bh_db_did list; then return 0; fi
   if [ "$json" = 1 ]; then
     local out="" first=1 d users=""
     users="$(db_users_mysql)"
@@ -3084,6 +3126,8 @@ mysql_grant_user(){
 
 db_create(){
   local engine="$1" name="$2"; db_valid_name "$name"
+  case "$engine" in mongodb|mongo) mongo_ready ;; esac
+  if bh_db_did create "$name" "$engine"; then return 0; fi
   case "$engine" in
     mysql|mariadb)
       mysql_run -e "CREATE DATABASE IF NOT EXISTS \`$name\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
@@ -3112,6 +3156,8 @@ db_create(){
 db_set_password(){
   local engine="$1" name="$2"; db_valid_name "$name"
   [ -n "$DB_PASSWORD" ] || die "no password given (--password or \$BHSERVE_DB_PASSWORD)"
+  case "$engine" in mongodb|mongo) mongo_ready ;; esac
+  if bh_db_did passwd "$name" "$engine"; then return 0; fi
   case "$engine" in
     mysql|mariadb)
       mysql_grant_user "$name" && ok "password set for '$name'@localhost" || die "set password failed (is the server running?)" ;;
@@ -3127,6 +3173,8 @@ db_set_password(){
 
 db_drop(){
   local engine="$1" name="$2"; db_valid_name "$name"
+  case "$engine" in mongodb|mongo) mongo_ready ;; esac
+  if bh_db_did drop "$name" "$engine"; then return 0; fi
   case "$engine" in
     mysql|mariadb)
       mysql_run -e "DROP DATABASE IF EXISTS \`$name\`; DROP USER IF EXISTS '$(mysql_esc "$name")'@'localhost';" \
@@ -3602,6 +3650,8 @@ login_template(){ engine_file adminer-login.php; }
 pma_write_config(){
   local dir="$BH_HOME/apps/phpmyadmin"
   [ -d "$dir" ] || return 0
+  local rc=0; bh_files tool phpmyadmin "$(pma_socket)" "$(login_template)" || rc=$?
+  [ "$rc" = 64 ] || return "$rc"
   mkdir -p "$dir/tmp"
   local secret sock pw="" pwf; sock="$(pma_socket)"; pwf="$(db_root_pw_file)"
   # `|| true`: on a FRESH install there is no config yet — sed fails, and under pipefail + set -e the
@@ -3810,6 +3860,9 @@ adminer_write_login(){
   local dir="$BH_HOME/apps/adminer" tpl sock tmp="$BH_HOME/run/adminer-login.new"
   tpl="$(login_template)"
   [ -f "$tpl" ] || { warn "adminer-login.php is missing from BHServe — Adminer keeps its own login form"; return 0; }
+  local rc=0 mongo=no; if svc_installed mongodb; then mongo=mongo; fi
+  bh_files tool adminer "$(db_socket)" "$tpl" "$(adminer_pg_login)" "$mongo" || rc=$?
+  [ "$rc" = 64 ] || return "$rc"
   if [ ! -f "$dir/adminer.php" ]; then
     [ -f "$dir/index.php" ] || return 0
     mv "$dir/index.php" "$dir/adminer.php" || return 1

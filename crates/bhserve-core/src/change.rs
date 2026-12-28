@@ -4,7 +4,7 @@
 use crate::files;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{ErrorKind, Result, Write};
-use std::os::unix::fs::{symlink, OpenOptionsExt};
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// What was at a place.
@@ -25,12 +25,21 @@ pub struct Change {
 impl Change {
     /// Write a file; its folder is made if needed. A link is followed: the file it points to gets the text.
     pub fn write(&mut self, path: &Path, text: &str) -> Result<()> {
+        self.write_with(path, text, None)
+    }
+
+    /// The same for a file with a password: nobody but the user can read it, whatever it was before.
+    pub fn write_private(&mut self, path: &Path, text: &str) -> Result<()> {
+        self.write_with(path, text, Some(Permissions::from_mode(0o600)))
+    }
+
+    fn write_with(&mut self, path: &Path, text: &str, rights: Option<Permissions>) -> Result<()> {
         let path = real(path)?;
         let before = look(&path)?;
         let rights = match &before {
-            Before::File(old, _) if old == text.as_bytes() => return Ok(()),
-            Before::File(_, rights) => Some(rights.clone()),
-            _ => None,
+            Before::File(old, now) if old == text.as_bytes() && rights.as_ref().is_none_or(|r| r.mode() == now.mode() & 0o7777) => return Ok(()),
+            Before::File(_, now) => rights.or(Some(now.clone())),
+            _ => rights,
         };
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -132,6 +141,10 @@ fn put(path: &Path, text: &[u8], rights: Option<Permissions>) -> Result<()> {
 fn move_there(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{}.new", std::process::id()));
+    // In a site's folder nginx shows any other file as text to whoever asks, also a half-written one with a password.
+    if path.extension().is_some_and(|e| e == "php") {
+        name.push(".php");
+    }
     let new = PathBuf::from(name);
     let _ = fs::remove_file(&new);
     make(&new).and_then(|()| fs::rename(&new, path)).inspect_err(|_| {
@@ -143,7 +156,6 @@ fn move_there(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<()>
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bhserve-change-{name}-{}", std::process::id()));
@@ -186,6 +198,22 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "newer a");
         assert_eq!(fs::metadata(d.join("a")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(names(&d), ["a", "folder", "sub"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_private_file() {
+        let d = folder("private");
+        let (new, open) = (d.join("new"), d.join("open"));
+        fs::write(&open, "same").unwrap();
+        fs::set_permissions(&open, Permissions::from_mode(0o644)).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut c = Change::default();
+        c.write_private(&new, "x").unwrap();
+        c.write_private(&open, "same").unwrap();
+        assert_eq!((mode(&new), mode(&open)), (0o600, 0o600));
+        assert!(c.undo().is_empty());
+        assert_eq!((new.exists(), mode(&open)), (false, 0o644));
         fs::remove_dir_all(&d).unwrap();
     }
 

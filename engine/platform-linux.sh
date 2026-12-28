@@ -1037,6 +1037,9 @@ _bh_nss_dirs(){
   return 0
 }
 # The new engine never runs as root: it writes in the user's folders.
+# (runuser keeps the environment, with the password in it.)
+bh_db_ask(){ _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _db "$@" </dev/null; }
+if [ "$(id -u)" = 0 ]; then bh_db_more=(--or-old yes); else bh_db_more=(--sudo "$SUDO"); fi
 bh_files_ask(){ _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }
 _bh_as_owner(){ if [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ]; then runuser -u "$USER_NAME" -- env HOME="$HOME" "$@"; else "$@"; fi; }
 _bh_ca_trust(){
@@ -1210,7 +1213,7 @@ mysql_run(){
   if "$c" -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" "$@"
   elif $SUDO "$c" -N -e "SELECT 1;" >/dev/null 2>&1; then $SUDO "$c" "$@"
   elif "$c" -u root -N -e "SELECT 1;" >/dev/null 2>&1; then "$c" -u root "$@"
-  else return 1; fi
+  else mysql_run_saved "$c" "$@"; fi
 }
 
 # Make root@localhost a BLANK-password native account — same posture as the Mac (root has

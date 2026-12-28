@@ -1,6 +1,6 @@
 //! The file half of the commands that change something, on macOS and Linux. The old engine calls it, never a person:
 //!   bhserve-engine _files --prefix P --nginx FILE --user U --group G -- config set tld devbox
-//! It writes files and nothing else; the servers are the old engine's half (see [`crate::report`]).
+//! It writes files and nothing else; databases are in [`crate::db`], the servers are the old engine's half (see [`crate::report`]).
 
 use crate::change::Change;
 use crate::processes::{ask, everything, output_of, Listen};
@@ -9,7 +9,7 @@ use crate::site_change::Changing;
 use crate::sites::{write, Sites};
 use crate::unix::{default_php_key, ports_passed_on};
 use crate::vhost::Place;
-use crate::{settings, Ctx, Output};
+use crate::{settings, tools, Ctx, Output};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,9 +63,10 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let by = option("--by").unwrap_or_default();
     let mut change = Change::default();
     let result = match removing(ctx, &by) {
-        Some(site) if !matches!(words.as_slice(), ["site", "plan", ..]) => Err(format!("BHServe is deleting the site {site} right now. Try again when that is done")),
+        Some(site) if !matches!(words.as_slice(), ["site", "plan", ..]) => Err(being_removed(&site)),
         _ => match words.as_slice() {
             ["config", "set", key, value] => config_set(ctx, &computer, key, value, &mut change, &mut report),
+            ["tool", words @ ..] => tool(ctx, words, &mut change, &mut report)?,
             ["site", words @ ..] => site(ctx, &computer, words, &by, &mut change, &mut report)?,
             _ => return None,
         },
@@ -97,7 +98,7 @@ fn removing_file(home: &Path) -> PathBuf {
     home.join("run/removing")
 }
 /// The site another command, still running, is deleting.
-fn removing(ctx: &Ctx, by: &str) -> Option<String> {
+pub fn removing(ctx: &Ctx, by: &str) -> Option<String> {
     let marker = removing_file(&ctx.home);
     let text = crate::files::text(&marker)?;
     let (pid, site) = text.trim_end().split_once(' ')?;
@@ -117,8 +118,12 @@ fn seconds(etime: &str) -> Option<u64> {
     Some(days.parse::<u64>().ok()? * 86400 + time)
 }
 
+pub fn being_removed(site: &str) -> String {
+    format!("BHServe is deleting the site {site} right now. Try again when that is done")
+}
+
 /// Held until the file is closed, also when this program is ended.
-fn lock(ctx: &Ctx) -> std::io::Result<std::fs::File> {
+pub fn lock(ctx: &Ctx) -> std::io::Result<std::fs::File> {
     let dir = ctx.home.join("run");
     std::fs::create_dir_all(&dir)?;
     let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("files.lock"))?;
@@ -145,6 +150,19 @@ fn site(ctx: &Ctx, computer: &Computer, words: &[&str], by: &str, change: &mut C
         (None, Some(&"forget")) => change.remove(&marker).map_err(|e| format!("could not delete {}: {e}", marker.display())),
         _ => Ok(()),
     }))
+}
+
+/// The login files of a web tool.
+fn tool(ctx: &Ctx, words: &[&str], change: &mut Change, report: &mut Report) -> Option<Result<(), String>> {
+    Some(match words {
+        ["phpmyadmin", socket, template] => tools::phpmyadmin(&ctx.home, socket, template, change).map(|there| {
+            if there {
+                report.ok(format!("phpMyAdmin: automatic sign-on as root, real Log out (socket: {socket})"));
+            }
+        }),
+        ["adminer", socket, template, postgres, mongo] => tools::adminer(&ctx.home, socket, template, postgres, *mongo == "mongo", change),
+        _ => return None,
+    })
 }
 
 fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, change: &mut Change, report: &mut Report) -> Result<(), String> {

@@ -115,6 +115,23 @@ The files move now; the servers follow in steps 3, 4 and 6.
 
 Order: reading and writing site files, then `config`, then adding and changing, then the plan and deleting.
 
+## Step 3 (version 2.3): where the cut is
+
+- `bhserve-engine _db` does the whole of `db list|create|drop|passwd|root-status|root-passwd`, and makes or drops a site's
+  own database. It starts the database's own client (`mysql`, `psql`, for MongoDB PHP with `mongo-admin.php`).
+- **No password and no SQL on a command line**, where other programs can read them: SQL goes through the client's input, a
+  password through the environment. (Windows does this already.)
+- Who it logs in as: the user, `root` without a password, `root` with the password saved in `config/db-root.pw`, and on
+  Linux last `sudo` with the system's own client. Before, Linux could do nothing any more once root had a password.
+- Names are refused where a slip would hurt: a server's own databases (`mysql`, `postgres`, ...). A database named like
+  a login BHServe needs (`root`, the user) never gets, changes or drops that login.
+- The login files of phpMyAdmin and Adminer are written as one change, like site files (`_files tool ...`).
+- Adding a site no longer takes away a root password somebody set.
+- Stays where it is: downloading phpMyAdmin, Adminer and WordPress (step 5, with the other downloads); starting servers,
+  PHP's Mailpit setting and the fast database mode (step 4). The site files of all three tools moved in step 2.
+- Windows moves with step 4, as its sites do: its database commands belong to the same C# code (root password in the
+  settings, what was made for a site) and are already careful in the same way.
+
 ## Known traps to carry over
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.

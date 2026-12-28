@@ -8,7 +8,7 @@ NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo
 T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)" || exit 1; trap 'rm -rf "${T:?}"' EXIT
 mkdir "$T/old" "$T/new"
 for d in old new; do
-  cp "$ROOT/engine/platform-linux.sh" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$ROOT/engine/bhserve" > "$T/$d/lib.sh"
+  cp "$ROOT/engine/platform-linux.sh" "$ROOT/engine/adminer-login.php" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$ROOT/engine/bhserve" > "$T/$d/lib.sh"
 done
 cp "$NEW" "$T/new/bhserve-engine"
 export BHSERVE_GUI=1
@@ -40,7 +40,7 @@ same() {
       grep -rlF "$T/start/" "$HOME" | while IFS= read -r f; do LC_ALL=C sed "s#$T/start/#$D/#g" "$f" > "$D/f" && cat "$D/f" > "$f"; done
       eval "$change"
       run "$w" "$@" > "$D/said.$w"; echo "$?" > "$D/code.$w"
-      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock" "${H:?}/run/removing"   # the old engine's copy to go back to, the new one's lock
+      rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock" "${H:?}/run/removing" "${H:?}/sql.log" "${H:?}/calls.log"   # the old engine's copy to go back to, the new one's lock
       ( cd "$HOME" && find . | LC_ALL=C sort | while IFS= read -r f; do ls -ld "$f" | cut -c1-10; echo "$f"; if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then cat "$f"; fi; done ) > "$D/files.$w"
       mv "$HOME" "$D/home.$w"
     done
@@ -176,6 +176,26 @@ refused "must end in .test" subdomain add shop x.example.com
 refused "invalid subdomain" subdomain add shop -x
 refused "invalid subdomain" subdomain add shop a_b
 refused "matches canonical" subdomain add shop shop.test
+# Databases. (A password with a ' is in careful.sh: macOS' bash 3.2 made the old engine write it wrong.) (fake/mysql stands in for all of them) and the web tools' logins.
+some='for d in a_b pg-p1; do : > "$H/db/$d"; done; echo x > "$H/dbusers/a_b"; echo x > "$H/dbusers/pg-p1"'
+for a in "list" "list --json" "root-status" "create x" "create shop" "create a-b" "create" "create x --engine nothing" "create x --engine mongodb" "drop shop" "drop a_b" "drop nothing" \
+         "passwd a_b" "passwd a_b --password new" "create p2 --engine pg" "create p1 --engine pg" "drop p1 --engine pg" "drop p3 --engine postgres" "passwd p1 --engine pg --password z"; do
+  same "db $a" "$some" cmd_db $a
+done
+same "db create with a password" "$some" cmd_db create x --password "b\\c\"d ü; -- \`x\` \$HOME"
+same "a new password in PostgreSQL" "$some" cmd_db create p2 --engine pg --password "b\\c"
+for a in "list" "list --json" "root-status" "create x" "drop shop" "passwd a_b --password new" "create p2 --engine pg"; do same "the server is off: db $a" ': > "$H/dbdown"' cmd_db $a; done
+same "the server is off: root's password" ': > "$H/dbdown"' cmd_db root-passwd --password x
+pma='mkdir -p "$H/apps/phpmyadmin"; printf "%s\n" "<?php" "\$cfg['"'"'blowfish_secret'"'"'] = '"'"'0123456789abcdef0123456789abcdef'"'"';" > "$H/apps/phpmyadmin/config.inc.php"'
+same "phpMyAdmin's login" "$pma" cmd_pma _login
+same "phpMyAdmin's login with a password" "$pma; printf %s 'b\\c @@PW@@' > \"\$H/config/db-root.pw\"" cmd_pma _login
+same "no phpMyAdmin" : cmd_pma _login
+same "root gets a password" "$pma" cmd_db root-passwd --password "x\\y"
+same "root's password goes" "$pma; echo -n p > \"\$H/config/db-root.pw\"; echo -n p > \"\$H/dbroot\"" cmd_db root-passwd
+same "Adminer's login" 'mkdir -p "$H/apps/adminer"; echo adminer.org > "$H/apps/adminer/adminer.php"; echo old > "$H/apps/adminer/index.php"' cmd_adminer _login
+same "Adminer from before 2.0.1" 'mkdir -p "$H/apps/adminer"; echo adminer.org > "$H/apps/adminer/index.php"' cmd_adminer _login
+same "no Adminer" : cmd_adminer _login
+wait
 # Twenty changes at once, half of them to the settings: none is lost and every file is whole.
 K=$((K+1)); D="$T/many"; mkdir "$D"; cp -Rp "$T/start/home" "$D/home"
 ( export HOME="$D/home" BHSERVE_HOME="$D/home/.bhserve"; L=()

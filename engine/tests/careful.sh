@@ -6,7 +6,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
 T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)" || exit 1; trap 'chmod -R u+rwx "${T:?}"; rm -rf "${T:?}"' EXIT
-mkdir "$T/engine"; cp "$ROOT/engine/platform-linux.sh" "$NEW" "$T/engine/"
+mkdir "$T/engine"; cp "$ROOT"/engine/{platform-linux.sh,adminer-login.php,mongo-admin.php} "$NEW" "$T/engine/"
 sed '/^case "${1:-doctor}" in$/,$d' "$ROOT/engine/bhserve" > "$T/engine/lib.sh"
 export BHSERVE_GUI=1 ENGINE_LIB="$T/engine/lib.sh"
 b() { /bin/bash "$ROOT/engine/tests/stand-ins.sh" "$@" </dev/null 2>&1; }
@@ -52,7 +52,7 @@ t "a Node site takes over the name: the database is no longer its own" "b cmd_no
 
 # The new engine disappears after the database went: the old code must not delete by the old plan.
 t "no change of engine in the middle" "b eval 'eval \"real_\$(declare -f bh_files_ask)\"; bh_files_ask(){ case \"\$*\" in *delete-folder*) return 127 ;; esac; real_bh_files_ask \"\$@\"; }; cmd_site rm shop --purge'; [ -d \"\$W/shop\" ] && [ -f \"\$S/shop.conf\" ] && [ ! -e \"\$H/db/shop\" ]"
-t "another folder under the same name" "b eval 'eval \"real_\$(declare -f mysql_run)\"; mysql_run(){ real_mysql_run \"\$@\"; mv \"\$HOME/BHServe/www/shop\" \"\$HOME/was\"; mkdir \"\$HOME/BHServe/www/shop\"; echo x > \"\$HOME/BHServe/www/shop/mine\"; }; cmd_site rm shop --purge'; [ -f \"\$W/shop/mine\" ] && [ -f \"\$S/shop.conf\" ]"
+t "another folder under the same name" "b eval 'eval \"real_\$(declare -f bh_db)\"; bh_db(){ real_bh_db \"\$@\"; mv \"\$HOME/BHServe/www/shop\" \"\$HOME/was\"; mkdir \"\$HOME/BHServe/www/shop\"; echo x > \"\$HOME/BHServe/www/shop/mine\"; }; cmd_site rm shop --purge'; [ -f \"\$W/shop/mine\" ] && [ -f \"\$S/shop.conf\" ]"
 other='sleep 60 & P=$!; echo "$P sh.op" > "$H/run/removing"'
 t "nothing else changes while a site is deleted" "$other; b cmd_site add sh-op --type php > \"\$H/said\"; grep -q 'is deleting the site sh.op' \"\$H/said\" && [ ! -e \"\$S/sh-op.conf\" ] && [ ! -e \"\$H/db/sh_op\" ] && ! b cmd_config set http_port 81; R=\$?; kill \$P; [ \$R = 0 ]"
 t "(control) and it does when that has ended" "echo '99999999 sh.op' > \"\$H/run/removing\"; b cmd_config set http_port 81"
@@ -76,6 +76,30 @@ t "a running app keeps running when the change is refused" "b eval 'node_stop_pr
 t "a sites folder with a comma" "b cmd_config set sites_root \"\$HOME/Work, Personal\"; b cmd_site add c; [ -f \"\$HOME/Work, Personal/c/index.php\" ]"
 t "a folder's name that is no text" "! \"\$NEW\" _files --prefix p --nginx n --user u --group g -- site root shop \"\$HOME/\"\$'\\xff'"
 t "a subdomain of an app whose settings can't be read" "printf '\\377' > \"\$H/node-sites/app.json\"; ! b cmd_site subdomain add shop app.test > \"\$H/said\" && grep -q 'already used' \"\$H/said\""
+# ── databases and web tools ──
+hidden="! grep -qi 'secret' \"\$H/calls.log\""
+t "a password is on no command line" "for e in mysql pg; do BHSERVE_DB_PASSWORD=sEcret1 b cmd_db create n --engine \$e; b cmd_db passwd n --engine \$e --password sEcret2; done; BHSERVE_DB_PASSWORD=sEcret3 b cmd_db root-passwd; b cmd_site add later --type php; grep -q createdb \"\$H/calls.log\" && [ \"\$(cat \"\$H/dbusers/n\" \"\$H/dbusers/pg-n\" \"\$H/dbroot\")\" = sEcret2sEcret2sEcret3 ] && $hidden"
+t "a password with everything in it" "P=\$'\\\\'\"' \\\"\\\$\\\$; DROP DATABASE shop; -- ü\"; for e in mysql pg; do b cmd_db create n --engine \$e --password \"\$P\"; done; [ \"\$(cat \"\$H/dbusers/n\")\" = \"\$P\" ] && [ \"\$(cat \"\$H/dbusers/pg-n\")\" = \"\$P\" ] && [ -e \"\$H/db/shop\" ]"
+for n in mysql MySQL sys information_schema; do t "the server's own database $n" "! b cmd_db drop $n && ! b cmd_db create $n && ! grep -q DROP \"\$H/sql.log\""; done
+t "PostgreSQL's own database" "! b cmd_db drop postgres --engine pg && ! grep -q dropdb \"\$H/calls.log\""
+t "a database with the name of a login" "for n in root \"\$USER\"; do b cmd_db create \$n && ! b cmd_db passwd \$n --password x && ! b cmd_db create \$n --password x && b cmd_db drop \$n || exit 1; done; ! grep -q USER \"\$H/sql.log\" && [ ! -e \"\$H/db/root\" ]"
+t "a user for a_b gets no other database" "b cmd_db create a_b --password x; grep -qF 'ON \`a\\_b\`.*' \"\$H/sql.log\""
+t "the database's own words are told" ": > \"\$H/dbdown\"; b cmd_db create x > \"\$H/said\"; grep -q \"ERROR 2002\" \"\$H/said\" && grep -q 'is the server running' \"\$H/said\""
+t "root's password that could not be changed is not saved" ": > \"\$H/dbdown\"; echo -n old > \"\$H/config/db-root.pw\"; ! b cmd_db root-passwd --password new && [ \"\$(cat \"\$H/config/db-root.pw\")\" = old ]"
+t "root's password that can not be saved is not changed" "chmod 500 \"\$H/config\"; ! b cmd_db root-passwd --password new; R=\$?; chmod 700 \"\$H/config\"; [ \$R = 0 ] && [ ! -e \"\$H/dbroot\" ]"
+t "root's saved password opens the door" ": > \"\$H/dbown\"; b cmd_db root-passwd --password one && b cmd_db root-passwd --password two && b cmd_db create x && [ \"\$(b cmd_db root-status)\" = set ] && [ -e \"\$H/db/x\" ] && [ \"\$(ls -l \"\$H/config/db-root.pw\" | cut -c1-10)\" = -rw------- ]"
+t "a login that may do nothing is not taken" ": > \"\$H/dbanyone\"; b cmd_db create x && [ -e \"\$H/db/x\" ]"
+t "a site does not take root's password away" "b cmd_db root-passwd --password mine; b bh_db root-ready && b bh_db site-new n n && [ \"\$(cat \"\$H/dbroot\")\" = mine ]"
+t "a root password BHServe doesn't know stays, and is told" "echo -n theirs > \"\$H/dbroot\"; b bh_db root-ready | grep -q \"doesn't know\" && [ \"\$(cat \"\$H/dbroot\")\" = theirs ]"
+t "a new server's root gets an empty password" "echo -n invalid > \"\$H/dbroot\"; b bh_db root-ready && [ ! -s \"\$H/dbroot\" ]"
+t "a database made by hand is not a site's" "rm \"\$H/db/shop\"; b cmd_db create shop; b cmd_site rm shop --purge; [ -e \"\$H/db/shop\" ] && [ ! -e \"\$W/shop\" ]"
+t "no database is made while a site is deleted" "$other; b cmd_db create x > \"\$H/said\"; kill \$P; grep -q 'is deleting the site' \"\$H/said\" && [ ! -e \"\$H/db/x\" ]"
+t "phpMyAdmin's files are private and complete" "mkdir -p \"\$H/apps/phpmyadmin\"; b cmd_db root-passwd --password \"it's\"; D=\"\$H/apps/phpmyadmin\"; [ \"\$(ls -l \"\$D\"/*.php | grep -c '^-rw-------')\" = 3 ] && grep -qE \"blowfish_secret'\] = '[0-9a-f]{32}'\" \"\$D/config.inc.php\" && grep -qF \"= 'it\\\\'s'\" \"\$D/bhserve-signon.php\" && grep -q 'END BH-LOCAL' \"\$D/bhserve-signon.php\" && ! grep -q '@@' \"\$D\"/*.php"
+t "our login page is never taken for Adminer" "mkdir -p \"\$H/apps/adminer\"; cp \"\$ROOT/engine/adminer-login.php\" \"\$H/apps/adminer/index.php\"; ! b cmd_adminer _login && [ ! -e \"\$H/apps/adminer/adminer.php\" ]"
+mongo="svc_installed(){ :; }; mongo_up(){ :; }; mongo_php(){ echo php@8.5; }; php_cli(){ echo \"\\\$_fake/php\"; }"
+t "MongoDB" "m(){ b eval \"$mongo; cmd_db \$*\"; }; m create mo --engine mongodb --password sEcret && m create m2 --engine mongodb && m list --json | grep -q '{\"name\":\"mo\",\"engine\":\"mongodb\",\"hasUser\":true,\"user\":\"mo\"}' && m list | grep -q m2 && ! m drop admin --engine mongodb && m drop mo --engine mongodb && [ ! -e \"\$H/db/mongo-mo\" ] && $hidden"
+t "MongoDB without PHP's part" "! b eval 'svc_installed(){ :; }; mongo_up(){ :; }; mongo_php(){ return 1; }; cmd_db create mo --engine mongodb' > \"\$H/said\"; grep -q 'bhserve php mongodb' \"\$H/said\""
+t "a WordPress site gets root's password" "printf %s \"a'b\\\\c/&d\" > \"\$H/config/db-root.pw\"; mkdir \"\$H/wp\"; echo \"x database_name_here username_here 'password_here'\" > \"\$H/wp/wp-config-sample.php\"; sed -n '/^site_install_wordpress/,/^}/p' \"\$ENGINE_LIB\" > \"\$H/f\"; b eval '. \"\$BHSERVE_HOME/f\"; curl(){ :; }; unzip(){ :; }; cp(){ if [ \"\$1\" = -R ]; then :; else command cp \"\$@\"; fi; }; site_install_wordpress \"\$BHSERVE_HOME/wp\" db1'; grep -qF \"x db1 root 'a\\\\'b\\\\\\\\c/&d'\" \"\$H/wp/wp-config.php\""
 wait ${JOBS[@]+"${JOBS[@]}"}
 for i in $(seq 1 $K); do cat "$T/result$i"; grep -q '^ok ' "$T/result$i" || FAIL=1; done
 exit $FAIL

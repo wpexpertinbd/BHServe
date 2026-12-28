@@ -6,12 +6,10 @@ T_ARGS=("$@"); set --
 set -euo pipefail
 if [ "$(uname)" = Linux ]; then BREW_PREFIX=""; fi
 # stand-ins
-mysql_run(){ # databases are files
-  local q="$2" n; n="$(sed -n 's/^[^`]*`\([^`]*\)`.*/\1/p' <<<"$q")"
-  [ ! -f "$BHSERVE_HOME/dbdown" ] || return 1
-  echo "$q" >> "$BHSERVE_HOME/sql.log"; mkdir -p "$BHSERVE_HOME/db"
-  case "$q" in "CREATE DATABASE \`"*) [ ! -e "$BHSERVE_HOME/db/$n" ] && : > "$BHSERVE_HOME/db/$n" ;;
-    "CREATE DATABASE IF"*) : > "$BHSERVE_HOME/db/$n" ;; USE*) [ -e "$BHSERVE_HOME/db/$n" ] ;; DROP*) rm -f "$BHSERVE_HOME/db/$n" ;; esac; }
+# databases are files: see fake/mysql. The real ones of this computer are never reached.
+_fake="$(cd "$(dirname "$0")/fake" && pwd)"
+MYSQL_CLI(){ echo "$_fake/mysql"; }; PSQL_CLI(){ echo "$_fake/psql"; }; PG_BIN(){ echo "$_fake/$1"; }
+eval "real_$(declare -f db_ready_rootblank)"
 db_ready_rootblank(){ [ ! -f "$BHSERVE_HOME/dbdown" ]; }
 svc_installed(){ case "$1" in php@*|httpd|nginx|mailpit) return 0 ;; *) return 1 ;; esac; }
 render_fpm_pool(){ :; }; fpm_start(){ :; }; apache_start(){ :; }; apache_running(){ return 1; }; apache_reload(){ :; }
