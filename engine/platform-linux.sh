@@ -407,8 +407,9 @@ cmd_install() {
         hdr "Installing fnm (Node version manager)"
         _apt install -y unzip curl >/dev/null 2>&1 || true
         # mktemp (not a predictable /tmp/bh-fnm) — avoids a symlink/TOCTOU race on the shared /tmp.
-        local _ft; _ft="$(mktemp -d)"
-        if curl $_CURL_HTTPS -fsSL https://github.com/Schniz/fnm/releases/latest/download/fnm-linux.zip -o "$_ft/fnm.zip" \
+        local _ft _fz=fnm-linux; _ft="$(mktemp -d)"
+        case "$(uname -m)" in aarch64|arm64) _fz=fnm-arm64 ;; armv7*|armhf|arm) _fz=fnm-arm32 ;; esac
+        if curl $_CURL_HTTPS -fsSL "https://github.com/Schniz/fnm/releases/latest/download/$_fz.zip" -o "$_ft/fnm.zip" \
            && unzip -o "$_ft/fnm.zip" -d "$_ft" >/dev/null 2>&1 \
            && $SUDO install -m 0755 "$_ft/fnm" /usr/local/bin/fnm; then
           rm -rf "$_ft"; ok "fnm installed"

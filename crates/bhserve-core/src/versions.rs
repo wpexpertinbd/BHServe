@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -46,7 +46,7 @@ fn of_one(bin: &Path) -> String {
     if let Some(v) = known(|k| k.get(&stamp).cloned()) {
         return v;
     }
-    let v = version(bin);
+    let v = if other_processor(bin) { String::new() } else { version(bin) };
     // Not kept: a program that can't start because a library is missing. Repairing that does not change its file.
     let missing = ["dyld", "Library not loaded", "shared librar"].iter().any(|m| v.contains(m));
     if !missing && !bad(&v) && v.contains(|c: char| c.is_ascii_digit()) {
@@ -56,6 +56,17 @@ fn of_one(bin: &Path) -> String {
         });
     }
     v
+}
+
+/// A Linux program for another processor. The system would give it to a shell, whose complaint is no version.
+fn other_processor(bin: &Path) -> bool {
+    // the mark of such a file, and at 18 the processor
+    let head = |p: &Path| {
+        let mut b = [0; 20];
+        files::open(p).and_then(|mut f| f.read_exact(&mut b)).ok().filter(|()| b.starts_with(b"\x7fELF"))?;
+        b.get(18..).map(<[u8]>::to_vec)
+    };
+    head(bin).is_some_and(|its| std::env::current_exe().ok().and_then(|me| head(&me)) != Some(its))
 }
 
 fn version(bin: &Path) -> String {
@@ -96,9 +107,8 @@ fn bad(l: &str) -> bool {
 
 /// The first line that `wanted` accepts, from both outputs. The program is ended after it, or after 5 seconds.
 fn first_line(bin: &Path, args: &[&str], wanted: fn(&str) -> bool) -> String {
-    let mut cmd = Command::new("/bin/sh");
-    // The shell only joins the two outputs, then it becomes the program.
-    cmd.args(["-c", "exec \"$0\" \"$@\" 2>&1"]).arg(bin).args(args).stderr(Stdio::null());
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
     let read = move |r: Box<dyn Read>| {
         let mut r = BufReader::new(r.take(256 * 1024));
         let mut line = Vec::new();
@@ -142,6 +152,10 @@ mod tests {
         let maria = program(&d, "mariadb", "echo \"$0 from 13.0.2-MariaDB, client 15.2 for osx10.21 (arm64) using readline\"");
         assert_eq!(of(&[maria]).remove(0), "mariadb from 13.0.2-MariaDB, client 15.2 for o");
         assert_eq!(ask1("silent", "exit 1"), "");
+        // for another kind of computer: it can't start, and what a shell says about it is no version
+        let foreign = program(&d, "foreign", "");
+        std::fs::write(&foreign, b"\x7fELF\x02\x01\x01 not for 1 of us").unwrap();
+        assert_eq!(of(&[foreign]).remove(0), "");
 
         // asked once, until the file changes
         let again = |f: &PathBuf| of(std::slice::from_ref(f));

@@ -50,13 +50,16 @@ pub fn all_output(cmd: Command) -> (String, bool) {
 }
 
 /// Start a program and give its output to `reader`. It is ended, with everything it started itself, when the time is up
-/// or, without `to_end`, when the reader has enough. Its input is empty. (output, it ended by itself without an error)
+/// or, without `to_end`, when the reader has enough; then it also gets the error output. Its input is empty. (output, it ended by itself without an error)
 pub fn ask(mut cmd: Command, limit: Duration, to_end: bool, reader: impl FnOnce(Box<dyn Read>) -> String + Send + 'static) -> (String, bool) {
     const MOST: u64 = 16 * 1024 * 1024;
     let until = Instant::now() + limit;
     let run = || -> std::io::Result<(String, bool)> {
         let (from, to) = std::io::pipe()?;
         // Its own group: then ending it reaches the programs it started, which would keep the pipe open.
+        if !to_end {
+            cmd.stderr(to.try_clone()?);
+        }
         cmd.stdin(Stdio::null()).stdout(to).process_group(0);
         let mut child = cmd.spawn()?;
         drop(cmd); // it holds the other end of the pipe: reading would never end
@@ -192,7 +195,7 @@ mod tests {
     fn a_program_is_ended_with_its_children() {
         let start = Instant::now();
         let mut c = Command::new("/bin/sh");
-        c.args(["-c", "sleep 47 & echo hi; echo $! >&2; wait"]).stderr(Stdio::null());
+        c.args(["-c", "sleep 47 & echo hi >&2; wait"]);
         assert_eq!(ask(c, Duration::from_millis(500), false, |mut r| { let mut b = [0; 2]; let _ = r.read_exact(&mut b); String::from_utf8_lossy(&b).into() }), ("hi".into(), false));
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(100));

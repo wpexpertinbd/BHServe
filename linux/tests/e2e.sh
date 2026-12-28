@@ -99,6 +99,7 @@ t "Adminer over https" https adminer.test adminer
 L="$(dirname "$(readlink -f "$0")")/adminer-login.sh"
 t "Adminer logs in to MariaDB by itself" "$L" https://adminer.test server root
 PG="$(adm api | grep -o 'postgresql@[0-9]*' | head -1)"
+t "fnm installs and fits this computer" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; adm install fnm && /usr/local/bin/fnm --version"
 t "PostgreSQL installs ($PG)" adm install "$PG"
 t "PostgreSQL starts, no password" usr start "$PG"
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/postgresql/.s.PGSQL.5432 ] && break; sleep 0.5; done
