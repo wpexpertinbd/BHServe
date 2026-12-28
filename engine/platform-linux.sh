@@ -1865,6 +1865,11 @@ site_set_server() {
   if [ "$newsrv" = ols ]; then ols_install || die "OpenLiteSpeed install failed"; fi
   local domain root php oldsrv
   oldsrv="$(vhost_server "$conf")"
+  if bh_did site server "$name" "$newsrv"; then
+    if [ "$oldsrv" = ols ] && [ "$newsrv" != ols ]; then $SUDO rm -rf "$LSWS_ROOT/conf/vhosts/bhserve-$name" 2>/dev/null || true; fi
+    if [ "$newsrv" = ols ] || [ "$oldsrv" = ols ]; then _ols_apply; fi
+    return 0
+  fi
   domain="$(awk '/server_name/{print $2; exit}' "$conf" | tr -d ';')"
   root="$(vhost_root_read "$conf")"
   php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$conf" | head -1)"

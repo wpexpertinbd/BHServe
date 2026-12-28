@@ -75,6 +75,27 @@ same "a Node site that 2.0.2 made a plain proxy" 'run old render_nginx_proxy_sit
 same "a site under another name" 'sed "s/shop.test/other.test shop.test/" "$S/shop.conf" > "$H/x" && mv "$H/x" "$S/shop.conf"' cmd_config set tld devbox
 same "no sites" 'rm "$S"/*' cmd_config set http_port 81
 same "settings from before 2.0.3 with a zero" 'sed "s/: 80,/: 080,/" "$H/config/bhserve.json" > "$H/x" && cat "$H/x" > "$H/config/bhserve.json" && rm "$H/x"' cmd_config set https_port 8443
+
+for a in "php shop 8.5" "php ap 8.3" "php off.one php" "php none 8.4" "php Shop 8.4" \
+         "root shop /tmp" "root shop www" 'root shop /a;b' 'root shop /a"b' "root none /tmp" \
+         "server shop apache" "server ap nginx" "server off.one nginx" "server ap apache" "server shop other" "server none nginx" \
+         "enable shop" "enable off.one" "disable shop" "disable off.one" "disable app" "enable none" "disable ../x" \
+         "subdomain add shop www" "subdomain add shop WWW.shop.test" "subdomain add shop a.b.test" "subdomain add ap www" "subdomain add ap zz" "subdomain add ap aa" "subdomain add app www" "subdomain add off.one www" \
+         "subdomain add shop www.ap.test" "subdomain add shop ap.test" "subdomain add none www" "subdomain add mailpit www" \
+         "subdomain rm ap www" "subdomain rm ap API.ap.test" "subdomain rm ap no" "subdomain rm app api" "subdomain rm none x"; do
+  same "site $a" : cmd_site $a
+done
+same "a new folder with spaces" : cmd_site root shop "$T/case-new/My Sites & 'x'/ünï"
+same "a Laravel site gets another folder" : cmd_site root lara "/tmp"
+same "the same folder as before" : eval 'cmd_site root lara "$(vhost_root_read "$BH_HOME/nginx/sites/lara.conf")"'
+same "a lost folder is found again" 'sed "/^    root /d" "$S/shop.conf" > "$H/x" && mv "$H/x" "$S/shop.conf"' cmd_site php shop 8.5
+same "a lost folder that is nowhere" 'sed "/^    root /d" "$S/space.conf" > "$H/x" && mv "$H/x" "$S/space.conf"' cmd_site server space apache
+same "a subdomain in a file changed by hand" 'echo "# mine" >> "$S/shop.conf"' cmd_site subdomain add shop www
+same "a site on and off at once" 'cp "$S/shop.conf" "$S/shop.conf.disabled"; echo "# off" >> "$S/shop.conf.disabled"' cmd_site disable shop
+for s in shop ap off.one lara app front py mailpit; do
+  same "$s without its certificate" 'rm "$H/certs/"*' vhost_rerender "$s" "$s.test"
+  same "$s with a certificate" ': > "$H/certs/$s.test.pem"; : > "$H/certs/$s.test-key.pem"' vhost_rerender "$s" "$s.test"
+done
 wait ${JOBS[@]+"${JOBS[@]}"}
 # Wanted differences in the files: rights the user gave, and settings the engine does not know, stay.
 D="$T/wanted"; mkdir "$D"; cp -Rp "$T/start/home" "$D/home"; export HOME="$D/home" BHSERVE_HOME="$D/home/.bhserve"; C="$BHSERVE_HOME/config/bhserve.json"; K=$((K+1))
@@ -82,5 +103,21 @@ chmod 600 "$C"; printf '{\n  "tld": "test",\n  "of_a_newer_version": [1]\n}\n' >
 if run new cmd_config set autostart true >/dev/null && [ "$(ls -l "$C" | cut -c1-10)" = "-rw-------" ] && grep -q '"of_a_newer_version": \[1\]' "$C" && grep -q '"autostart": true' "$C"; then echo "ok    rights and unknown settings stay"; else echo "FAIL  rights and unknown settings stay"; fi > "$T/result$K"
 echo '{ "tld": "test", ' > "$C"; cp "$C" "$D/damaged"; K=$((K+1))   # the old engine wrote a new file with its own defaults
 if ! run new cmd_config set autostart true > "$D/said" && grep -q "is damaged" "$D/said" && cmp -s "$C" "$D/damaged"; then echo "ok    a damaged settings file is named and kept"; else echo "FAIL  a damaged settings file is named and kept"; fi > "$T/result$K"
+# Refused with a reason, and nothing changes. The old engine made a PHP site of a Node site, believed any PHP version, and
+# said nothing about a wrong subdomain.
+refused() { # what it says, command...
+  local says="$1"; shift; K=$((K+1)); local d="$T/refused$K"; mkdir "$d"
+  cp -Rp "$T/start/home" "$d/home"
+  if HOME="$d/home" BHSERVE_HOME="$d/home/.bhserve" run new cmd_site "$@" > "$d/said"; then echo "FAIL  site $*: not refused"
+  elif grep -qF -- "$says" "$d/said" && diff -r "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
+}
+refused "'app' is not a PHP site" php app 8.4
+refused "'app' is not a PHP site" root app /tmp
+refused "'py' is not a PHP site" server py apache
+refused "unknown PHP version" php shop 'x;y'
+refused "must end in .test" subdomain add shop x.example.com
+refused "invalid subdomain" subdomain add shop -x
+refused "invalid subdomain" subdomain add shop a_b
+refused "matches canonical" subdomain add shop shop.test
 FAIL=0; for i in $(seq 1 $K); do cat "$T/result$i"; grep -q '^ok ' "$T/result$i" || FAIL=1; done
 [ "$FAIL" = 0 ] && echo "all $K the same"; exit $FAIL

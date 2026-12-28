@@ -61,15 +61,20 @@ bh_files(){
     "ok "*) ok "${line#ok }" ;;
     "warn "*) warn "${line#warn }" ;;
     "no "*) no "${line#no }" ;;
-    "next "*) bh_next ${line#next } ;;
+    "next "*) bh_next ${line#next } </dev/null ;;   # brew and others would read the lines that are left
   esac; done <<<"$out"
   return "$rc"
 }
+# The same for a command that has nothing else to do: true = done. A refusal ends it.
+bh_did(){ local rc=0; bh_files "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
 bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
 # Only these words, and only checked names behind them.
 bh_next(){
   case "$1" in
-    reload) if [ "${2:-}" = apache ]; then apache_reload; fi ;;
+    reload) case "${2:-}" in apache) apache_reload ;; nginx) maybe_reload_nginx ;; esac ;;
+    start) if [ "${2:-}" = apache ]; then apache_start >/dev/null 2>&1 || true; fi ;;
+    php) render_fpm_pool "$2" || true; fpm_start "$2" >/dev/null 2>&1 || true ;;
+    names) site_names_changed "$2" ;;
     tld) tld_changed "$2" ;;
     ols-site) ols_site_file "$2" ;;
   esac
@@ -1521,14 +1526,24 @@ site_subdomain_apply_reload(){
     name="$(basename "${conf%.disabled}" .conf)"
     php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$conf" | head -1)"
     render_apache_vhost "$name" "$(site_canonical_domain "$conf")" "$(vhost_root_read "$conf")" "$php"
-    apache_reload
   fi
+  site_names_load "$conf"
+}
+site_names_load(){
+  local conf="$1"
+  if [ "$(vhost_server "$conf")" = apache ]; then apache_reload; fi
   if grep -q "ssl_certificate " "$conf"; then
     hosts_sync_all
     nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
   else
     maybe_reload_nginx
   fi
+}
+# A site's names changed: its certificate has to have them, and the servers.
+site_names_changed(){
+  local conf; conf="$(site_conf_path "$1")" || return 0
+  site_subdomain_reissue_if_secure "$conf" "$(site_canonical_domain "$conf")"
+  site_names_load "$conf"
 }
 site_subdomain(){
   local action="${1:-list}" site="${2:-}" raw="${3:-}" conf domain host aliases
@@ -1542,6 +1557,7 @@ site_subdomain(){
       ;;
     add)
       [ -n "$raw" ] || die "usage: bhserve site subdomain add <site> <label-or-host>"
+      if bh_did site subdomain add "$site" "$raw"; then return 0; fi
       host="$(site_alias_host "$site" "$raw")"
       vhost_aliases "$conf" "$domain" | grep -Fxq "$host" && die "$host already exists on $site"
       site_subdomain_conflict "$site" "$host" && die "$host is already used by another site"
@@ -1553,6 +1569,7 @@ site_subdomain(){
       ;;
     rm|remove)
       [ -n "$raw" ] || die "usage: bhserve site subdomain rm <site> <label-or-host>"
+      if bh_did site subdomain rm "$site" "$raw"; then return 0; fi
       host="$(site_alias_host "$site" "$raw")"
       vhost_aliases "$conf" "$domain" | grep -Fxq "$host" || die "$host is not a subdomain of $site"
       aliases="$(vhost_aliases "$conf" "$domain" | grep -Fxv "$host" || true)"
@@ -1573,6 +1590,7 @@ site_set_server() {
   [ -f "$conf" ] || die "no site '$name'"
   case "$newsrv" in nginx|apache) ;; *) die "server must be nginx or apache" ;; esac
   [ "$newsrv" != apache ] || svc_installed httpd || die "apache needs httpd — bhserve install httpd"
+  if bh_did site server "$name" "$newsrv"; then return 0; fi
   local domain root php
   domain="$(awk '/server_name/{print $2; exit}' "$conf" | tr -d ';')"
   root="$(vhost_root_read "$conf")"
@@ -1590,6 +1608,7 @@ site_toggle(){
   local name="$1" mode="$2"
   [ -n "$name" ] || die "usage: bhserve site {enable|disable} <name>"
   valid_site_name "$name"
+  if bh_did site "$(if [ "$mode" = off ]; then echo disable; else echo enable; fi)" "$name"; then return 0; fi
   local on="$BH_HOME/nginx/sites/$name.conf" off="$BH_HOME/nginx/sites/$name.conf.disabled"
   if [ "$mode" = off ]; then
     [ -f "$on" ] && mv "$on" "$off" && ok "disabled $name" || warn "$name already disabled / missing"
@@ -1612,6 +1631,7 @@ site_set_php() {
   server="$(vhost_server "$conf")"
   phpkey="$(php_key "$newphp")"
   svc_installed "$phpkey" || die "$phpkey not installed (bhserve install $phpkey)"
+  if bh_did site php "$name" "$phpkey"; then return 0; fi
   render_fpm_pool "$phpkey" || true
   fpm_start "$phpkey" >/dev/null 2>&1 || true
   render_site_vhost "$name" "$domain" "$root" "$phpkey" "$server"
@@ -1627,6 +1647,7 @@ site_set_root() {
   local conf; conf="$(vhost_file "$1")"
   [ -f "$conf" ] || die "no site '$name'"
   case "$newroot" in /*) ;; *) die "root must be an absolute path" ;; esac
+  if bh_did site root "$name" "$newroot"; then return 0; fi
   valid_site_root "$newroot"
   local domain phpkey server
   domain="$(awk '/server_name/{print $2; exit}' "$conf" | tr -d ';')"
@@ -2161,6 +2182,7 @@ _rerender_site_vhost() {
 vhost_rerender(){
   local name="$1" domain="$2" conf root php server port j a="$BH_HOME/apache/sites/$1.conf"
   conf="$(vhost_file "$name")"; [ -f "$conf" ] || return 0
+  if [ "$domain" = "$name.$(jget tld test)" ] && bh_did site rewrite "$name"; then return 0; fi
   server="$(vhost_server "$conf")"
   root="$(vhost_root_read "$conf")"
   php="$(sed -n 's/.*php=\([^[:space:]]*\).*/\1/p' "$conf" | head -1)"
@@ -3194,9 +3216,8 @@ tld_changed(){
 
 config_set(){
   [ $# -ge 2 ] || die "usage: bhserve config set <key> <value>"
-  local key="$1" val="$2" rc=0
-  bh_files config set "$key" "$val" || rc=$?
-  case "$rc" in 0) return 0 ;; 1) exit 1 ;; esac
+  local key="$1" val="$2"
+  if bh_did config set "$key" "$val"; then return 0; fi
   case "$key" in
     http_port|https_port) [[ "$val" =~ ^[0-9]{1,9}$ ]] && val=$((10#$val)) && [ "$val" -ge 1 ] && [ "$val" -le 65535 ] || die "$key must be a port number (1-65535)" ;;
     tld) [[ "$val" =~ ^[a-z][a-z0-9-]*$ ]] || die "tld must be lowercase letters/digits/hyphen" ;;

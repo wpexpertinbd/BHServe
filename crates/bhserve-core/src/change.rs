@@ -46,6 +46,14 @@ impl Change {
         fs::remove_file(path)
     }
 
+    /// Give a file another name; one that has this name already is replaced.
+    pub fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
+        let (a, b) = (look(from)?, look(to)?);
+        self.remember(from, a);
+        self.remember(to, b);
+        fs::rename(from, to)
+    }
+
     fn remember(&mut self, path: &Path, before: Before) {
         // Written twice: what counts is how it was at the start.
         if !self.before.iter().any(|(p, _)| p == path) {
@@ -157,6 +165,21 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "newer a");
         assert_eq!(fs::metadata(d.join("a")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(names(&d), ["a", "folder", "sub"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_new_name() {
+        let d = folder("rename");
+        fs::write(d.join("a"), "a").unwrap();
+        fs::write(d.join("b"), "b").unwrap();
+        for keep in [false, true] {
+            let mut c = Change::default();
+            c.rename(&d.join("a"), &d.join("b")).unwrap();
+            assert_eq!((names(&d), fs::read_to_string(d.join("b")).unwrap()), (vec!["b".to_string()], "a".to_string()));
+            if keep { c.keep() } else { drop(c) }
+        }
+        assert_eq!(names(&d), ["b"]);
         fs::remove_dir_all(&d).unwrap();
     }
 

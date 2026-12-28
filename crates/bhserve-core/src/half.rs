@@ -5,10 +5,12 @@
 use crate::change::Change;
 use crate::processes::{ask, everything, Listen};
 use crate::report::Report;
+use crate::site_change::Changing;
 use crate::sites::{write, Sites};
 use crate::unix::{default_php_key, ports_passed_on};
 use crate::vhost::Place;
 use crate::{settings, Ctx, Output};
+use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -21,6 +23,27 @@ struct Computer {
     group: String,
 }
 
+fn user_home() -> String {
+    std::env::var("HOME").unwrap_or_default()
+}
+
+impl Computer {
+    fn place(&self, ctx: &Ctx, all: &Value) -> Result<Place, String> {
+        Ok(Place {
+            home: ctx.home.to_str().ok_or("BHServe's folder has a name that can't be written into nginx's files")?.into(),
+            prefix: self.prefix.clone(),
+            http: settings::port(all, "http_port", 80),
+            https: settings::port(all, "https_port", 443),
+            ports_passed_on: ports_passed_on(&ctx.home, all),
+            user: self.user.clone(),
+            group: self.group.clone(),
+        })
+    }
+    fn sites<'a>(&self, ctx: &'a Ctx, all: &Value, place: &'a Place) -> Sites<'a> {
+        Sites { home: &ctx.home, place, folder: settings::get(all, "sites_root", &format!("{}/BHServe/www", user_home())) }
+    }
+}
+
 /// None: not a command that has moved, the old engine does all of it.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let split = args.iter().position(|a| a == "--")?;
@@ -31,6 +54,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let mut report = Report::default();
     let result = match words.as_slice() {
         ["config", "set", key, value] => config_set(ctx, &computer, key, value, &mut report),
+        ["site", words @ ..] => site(ctx, &computer, words, &mut report)?,
         _ => return None,
     };
     // What was said on the way is about files that are back to what they were now.
@@ -45,6 +69,21 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     Some(Output { code, stdout: report.into_text().into_bytes(), stderr: Vec::new() })
 }
 
+fn site(ctx: &Ctx, computer: &Computer, words: &[&str], report: &mut Report) -> Option<Result<(), String>> {
+    let read = settings::read(&ctx.home).and_then(|all| computer.place(ctx, &all).map(|place| (all, place)));
+    let (all, place) = match read {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut change = Change::default();
+    let sites = computer.sites(ctx, &all, &place);
+    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), change: &mut change, report }.run(words)?;
+    if done.is_ok() {
+        change.keep();
+    }
+    Some(done)
+}
+
 fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, report: &mut Report) -> Result<(), String> {
     let mut all = settings::read(&ctx.home)?;
     let old = settings::get(&all, "tld", "test");
@@ -56,22 +95,13 @@ fn config_set(ctx: &Ctx, computer: &Computer, key: &str, value: &str, report: &m
     };
     // Dropped without `keep` (an error below), every file is as it was before.
     let mut change = Change::default();
-    let user_home = std::env::var("HOME").unwrap_or_default();
-    write(&mut change, &settings::file(&ctx.home), &settings::text(&all, &computer.prefix, &user_home))?;
+    write(&mut change, &settings::file(&ctx.home), &settings::text(&all, &computer.prefix, &user_home()))?;
 
     if matches!(key, "http_port" | "https_port" | "tld") {
         let refused = |why: String| format!("{key} was not changed: {why}");
         let tld = settings::get(&all, "tld", "test");
-        let place = Place {
-            home: ctx.home.to_str().ok_or("BHServe's folder has a name that can't be written into nginx's files")?.into(),
-            prefix: computer.prefix.clone(),
-            http: settings::port(&all, "http_port", 80),
-            https: settings::port(&all, "https_port", 443),
-            ports_passed_on: ports_passed_on(&ctx.home, &all),
-            user: computer.user.clone(),
-            group: computer.group.clone(),
-        };
-        Sites { home: &ctx.home, place: &place }.rewrite_all(&old, &tld, &mut change, report).map_err(refused)?;
+        let place = computer.place(ctx, &all)?;
+        computer.sites(ctx, &all, &place).rewrite_all(&old, &tld, &mut change, report).map_err(refused)?;
         let main = ctx.home.join("nginx/nginx.conf");
         write(&mut change, &main, &place.nginx_main()).map_err(refused)?;
         report.ok(format!("nginx main config: {}", main.display()));

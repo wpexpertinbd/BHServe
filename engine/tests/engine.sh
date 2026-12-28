@@ -23,7 +23,10 @@ S="$BHSERVE_HOME/nginx/sites"
 b cmd_init >/dev/null
 if [ -n "${NEW:-}" ]; then
   yes "(control) the new engine does the settings" '[ "$(b bh_files config set autostart false | grep -c "set autostart = false")" = 1 ]'
-  yes "(control) it does not take what has not moved" 'b bh_files site rm x; [ $? = 64 ]'
+  yes "a program that reads its input does not take the next lines" '[ "$(b eval "maybe_reload_nginx(){ cat; echo nginx; }; apache_reload(){ cat; echo apache; }; bh_files_ask(){ printf \"next reload apache\\nnext reload nginx\\nok end\\n\"; }; bh_files x" | grep -cE "^(nginx|apache)$|end")" = 3 ]'
+  yes "a new engine that crashed is an error, and the old code does not start over" 'b eval "bh_files_ask(){ return 101; }; bh_files x" >/dev/null; [ $? = 1 ]'
+  yes "one that can not start here leaves it to the old code" 'b eval "bh_files_ask(){ return 126; }; bh_files x" >/dev/null; [ $? = 64 ]'
+  yes "(control) it does not take what has not moved" 'b bh_files site nothing x; [ $? = 64 ]'
 fi
 # ── settings ──
 b cmd_config set http_port 08088 >/dev/null; b cmd_config set https_port 8443 >/dev/null

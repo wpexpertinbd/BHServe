@@ -48,95 +48,157 @@ fn exact(path: &Path) -> Result<String, String> {
 pub struct Sites<'a> {
     pub home: &'a Path,
     pub place: &'a Place,
+    /// Where new sites go.
+    pub folder: String,
+}
+
+/// One site, read from its files.
+pub struct Found {
+    path: PathBuf,
+    text: String,
+    /// nginx, apache, ols, node, python or proxy
+    pub kind: String,
+    pub site: Site,
+    /// Where a proxy leads.
+    port: Option<u16>,
+    /// The settings file of a Node or Python app, and its text.
+    app: Option<(PathBuf, String)>,
+}
+
+impl Found {
+    /// Its new names: in the text too, for a file that is not made again.
+    pub fn rename(&mut self, names: Vec<String>) {
+        self.site.names = names;
+        let line = format!("    server_name {};", self.site.names.join(" "));
+        let is_names = |l: &str| l.trim_start().starts_with("server_name ");
+        self.text = self.text.split('\n').map(|l| if is_names(l) { line.as_str() } else { l }).collect::<Vec<_>>().join("\n");
+    }
+    /// A PHP or HTML site: only these have a folder, a PHP version and a choice of web server.
+    pub fn is_php(&self) -> bool {
+        !matches!(self.kind.as_str(), "node" | "python" | "proxy")
+    }
 }
 
 impl Sites<'_> {
     /// Write every site again, after new ports or a new domain ending (`old` → `tld`).
     pub fn rewrite_all(&self, old: &str, tld: &str, change: &mut Change, report: &mut Report) -> Result<(), String> {
         for name in names(self.home)? {
-            let path = file(self.home, &name);
-            let ours = files::text(&path).is_some_and(|t| t.lines().any(|l| l.starts_with("# BHServe site:")));
+            let ours = files::text(file(self.home, &name)).is_some_and(|t| t.lines().any(|l| l.starts_with("# BHServe site:")));
             if !ours {
                 report.warn(format!("{name}: its nginx file was not written by BHServe — change it by hand"));
                 continue;
             }
-            self.rewrite(&name, &path, old, tld, change, report)?;
+            let mut found = self.load(&name)?;
+            let domain = format!("{name}.{tld}");
+            if old != tld {
+                // The subdomains get the new ending too.
+                let ending = format!(".{old}");
+                let new = found.site.names.iter().map(|n| n.strip_suffix(&ending).map_or(n.clone(), |start| format!("{start}.{tld}")));
+                let names = std::iter::once(domain.clone()).chain(new.filter(|n| *n != domain)).collect();
+                found.rename(names);
+                if let Some((path, text)) = &mut found.app {
+                    *text = with_domain(text, &domain);
+                    write(change, path, text)?;
+                }
+            }
+            self.store(found, &domain, change, report)?;
         }
         Ok(())
     }
 
-    fn rewrite(&self, name: &str, path: &Path, old: &str, tld: &str, change: &mut Change, report: &mut Report) -> Result<(), String> {
-        let text = exact(path)?;
+    pub fn load(&self, name: &str) -> Result<Found, String> {
+        let path = file(self.home, name);
+        if !path.is_file() {
+            return Err(format!("no site '{name}'"));
+        }
+        let text = exact(&path)?;
         let now = SiteFile::parse(&text);
-        let domain = format!("{name}.{tld}");
-        // The subdomains get the new ending too.
-        let ending = format!(".{old}");
-        let others = std::iter::once(&now.domain).chain(&now.aliases).filter(|n| !n.is_empty() && *n != "_").map(|n| match n.strip_suffix(&ending) {
-            Some(start) if old != tld => format!("{start}.{tld}"),
-            _ => n.clone(),
-        });
-        let names: Vec<String> = std::iter::once(domain.clone()).chain(others.filter(|n| *n != domain)).collect();
-        let certs = self.home.join("certs");
-        let secure = certs.join(format!("{domain}.pem")).is_file() && certs.join(format!("{domain}-key.pem")).is_file();
-        let mut site = Site { name: name.into(), names, root: now.root, php: now.php, socket: String::new(), secure };
-        let mut kind = now.server;
-
+        let names = std::iter::once(now.domain).chain(now.aliases).filter(|n| !n.is_empty() && *n != "_").collect();
+        let site = Site { name: name.into(), names, root: now.root, php: now.php, socket: String::new(), secure: false };
+        let mut found = Found { port: proxy_port(&text), path, text, kind: now.server, site, app: None };
         // Up to 2.0.2 a port change turned Node, Python and Apache sites into plain proxies ("proxy"): undo that too.
-        if matches!(kind.as_str(), "node" | "python" | "proxy") {
+        if matches!(found.kind.as_str(), "node" | "python" | "proxy") {
             for (dir, kind) in [("py-sites", "python"), ("node-sites", "node")] {
                 let settings = self.home.join(dir).join(format!("{name}.json"));
                 if settings.is_file() {
-                    let mut app = exact(&settings)?;
-                    if old != tld {
-                        app = with_domain(&app, &domain);
-                        write(change, &settings, &app)?;
-                    }
-                    let new = self.app_file(&site, kind, app).map_err(|key| format!("{}: \"{key}\" is not a port", settings.display()))?;
-                    write(change, path, &new)?;
-                    report.ok(format!("node vhost: {}", path.display()));
-                    return Ok(());
+                    found.kind = kind.into();
+                    found.app = Some((settings.clone(), exact(&settings)?));
+                    return Ok(found);
                 }
             }
         }
-        let apache = self.home.join("apache/sites").join(format!("{name}.conf"));
-        let port = proxy_port(&text);
-        if kind == "proxy" && port == Some(APACHE_PORT) && apache.is_file() {
+        let apache = self.apache_file(name);
+        if found.kind == "proxy" && found.port == Some(APACHE_PORT) && apache.is_file() {
             let a = exact(&apache)?;
-            kind = "apache".into();
-            site.root = a.lines().find(|l| l.contains("DocumentRoot")).and_then(|l| l.split('"').nth(1)).unwrap_or_default().into();
-            site.php = a.lines().find_map(|l| l.rsplit_once(" php=")).and_then(|(_, v)| v.split_whitespace().next()).unwrap_or_default().into();
+            found.kind = "apache".into();
+            found.site.root = a.lines().find(|l| l.contains("DocumentRoot")).and_then(|l| l.split('"').nth(1)).unwrap_or_default().into();
+            found.site.php = a.lines().find_map(|l| l.rsplit_once(" php=")).and_then(|(_, v)| v.split_whitespace().next()).unwrap_or_default().into();
         }
+        Ok(found)
+    }
+
+    pub fn apache_file(&self, name: &str) -> PathBuf {
+        self.home.join("apache/sites").join(format!("{name}.conf"))
+    }
+
+    /// Write a site as what it is, under this main name; its other names stay.
+    pub fn store(&self, found: Found, domain: &str, change: &mut Change, report: &mut Report) -> Result<(), String> {
+        let Found { path, text, kind, mut site, port, app } = found;
+        let name = site.name.clone();
+        site.names = std::iter::once(domain.to_string()).chain(site.names.into_iter().filter(|n| n != domain)).collect();
+        let certs = self.home.join("certs");
+        site.secure = certs.join(format!("{domain}.pem")).is_file() && certs.join(format!("{domain}-key.pem")).is_file();
         site.socket = format!("{}/run/php-{}.sock", self.place.home, php_label(&site.php));
+        if let Some((settings, app)) = app {
+            let new = self.app_file(&site, &kind, app).map_err(|key| format!("{}: \"{key}\" is not a port", settings.display()))?;
+            write(change, &path, &new)?;
+            report.ok(format!("node vhost: {}", path.display()));
+            return Ok(());
+        }
         match kind.as_str() {
             "proxy" => {
                 let port = port.unwrap_or(8025);
-                write(change, path, &self.place.nginx_proxy(&site, port))?;
+                write(change, &path, &self.place.nginx_proxy(&site, port))?;
                 report.ok(format!("site vhost (proxy → :{port}): {}", path.display()));
             }
             "node" | "python" => {
-                write(change, path, &renamed(&text, &site.names, old != tld))?;
+                write(change, &path, &text)?;
                 report.warn(format!("{name}: its settings file is missing, left as it is"));
             }
             // An empty folder would make nginx refuse everything, all sites included.
             _ if site.root.trim().is_empty() => {
-                write(change, path, &renamed(&text, &site.names, old != tld))?;
+                write(change, &path, &text)?;
                 report.warn(format!("{name} has no document root, left as it is"));
             }
             "apache" => {
+                let apache = self.apache_file(&name);
                 write(change, &apache, &self.place.apache(&site))?;
                 report.ok(format!("site vhost (apache): {}", apache.display()));
-                write(change, path, &self.place.nginx_before_apache(&site))?;
+                write(change, &path, &self.place.nginx_before_apache(&site))?;
                 report.ok(format!("site vhost (nginx→apache): {}", path.display()));
             }
             "ols" | "openlitespeed" => {
-                write(change, path, &self.place.nginx_before_ols(&site))?;
+                write(change, &path, &self.place.nginx_before_ols(&site))?;
                 report.ok(format!("site vhost (nginx→OpenLiteSpeed): {}", path.display()));
                 report.next(format!("ols-site {name}")); // its own file belongs to root
             }
             _ => {
-                write(change, path, &self.place.nginx_php(&site))?;
+                write(change, &path, &self.place.nginx_php(&site))?;
                 report.ok(format!("site vhost (nginx): {}", path.display()));
             }
+        }
+        Ok(())
+    }
+
+    /// Only the names in its nginx file change, whatever else the user has in there; Apache has to know them too.
+    pub fn store_names(&self, mut found: Found, names: Vec<String>, change: &mut Change, report: &mut Report) -> Result<(), String> {
+        found.rename(names);
+        write(change, &found.path, &found.text)?;
+        if found.kind == "apache" {
+            let (apache, mut site) = (self.apache_file(&found.site.name), found.site);
+            site.socket = format!("{}/run/php-{}.sock", self.place.home, php_label(&site.php));
+            write(change, &apache, &self.place.apache(&site))?;
+            report.ok(format!("site vhost (apache): {}", apache.display()));
         }
         Ok(())
     }
@@ -156,13 +218,6 @@ impl Sites<'_> {
 
 pub fn write(change: &mut Change, path: &Path, text: &str) -> Result<(), String> {
     change.write(path, text).map_err(|e| format!("could not write {}: {e}", path.display()))
-}
-
-/// A site that can't be made again still gets its new names.
-fn renamed(text: &str, names: &[String], new: bool) -> String {
-    let is_names = |l: &str| new && l.trim_start().starts_with("server_name ");
-    let lines = text.split('\n').map(|l| if is_names(l) { format!("    server_name {};", names.join(" ")) } else { l.into() });
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn with_domain(settings: &str, domain: &str) -> String {

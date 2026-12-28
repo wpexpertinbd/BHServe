@@ -1,6 +1,6 @@
 //! The BHServe engine in Rust. One area at a time moves here from `engine/bhserve` (bash, macOS and Linux) and
 //! `windows/src` (C#); see docs/PHASE2-RUST-ENGINE.md. Moved so far: reading the status and the logs, saving
-//! the settings.
+//! the settings, changing a site.
 //!
 //! Rules of this crate:
 //! - Reading changes nothing: no file is written, no server started.
@@ -18,6 +18,8 @@ mod report;
 #[cfg(unix)]
 mod settings;
 mod site;
+#[cfg(unix)]
+mod site_change;
 #[cfg(unix)]
 mod sites;
 #[cfg(unix)]
