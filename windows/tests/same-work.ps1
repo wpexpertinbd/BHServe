@@ -7,6 +7,8 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 if (-not $Side) {
+    # The jobs start in another folder.
+    $Cli, $Engine, $Bin = $Cli, $Engine, $Bin | ForEach-Object { Convert-Path $_ }; $Work = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Work)
     # Only a folder an earlier run made is emptied.
     if (Test-Path $Work) {
         if (-not (Test-Path "$Work\bhserve-same-work.txt")) { throw "$Work is there already and was not made by this test - choose another -Work" }
