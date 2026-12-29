@@ -54,3 +54,4 @@ try {
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($script:bad) { throw "$script:bad failed" }
+exit 0   # the last command of the test was refused on purpose
