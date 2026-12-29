@@ -15,7 +15,7 @@ $slash = $www.Replace("\", "/")
 try {
     Check "a setting" ((Run config set sites_root $www) -eq 0)
     Check "a site" ((Run site add shop "" "" nginx others keep) -eq 0)
-    Check "(control) its own folder goes with it" ((Plan shop) -contains "plan_path $www\shop")
+    Check "(control) its own folder goes with it" ((Plan shop) -match "^plan_path .:.*\\www\\shop$")   # TEMP can be a short name (RUNNER~1)
 
     # Folders of others.
     Site "docs" "server { server_name docs.test; location /d/ { alias `"$slash/shop/docs/`"; } }"
