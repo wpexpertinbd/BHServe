@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 to 4 are out (versions 2.1 to 2.4, 2026-12-29); step 5 (version 2.5) is next.**
+Status: **approved 2026-12-28. Steps 0 to 5 are out (versions 2.1 to 2.5, 2026-12-30); steps 6 and 7 (version 3.0) are next, with Homebrew and apt.**
 
 ## Why
 
