@@ -11,6 +11,7 @@ use crate::win_processes::{ask, port_open, prepare, quiet, remove, wait_for, Mac
 use crate::win_rules::{is_name, node_site, php_port, python_site, with_port, Settings, Vhost};
 use crate::win_text::{crlf, slashes, Place, APACHE_PORT};
 use crate::windows::{read, settings};
+use crate::win_servers::ENGINES;
 use crate::{files, Ctx, Output};
 use serde_json::{json, Value};
 use std::fs::File;
@@ -65,6 +66,10 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
 impl Run {
     pub fn new(ctx: &Ctx) -> Run {
         prepare();
+        Run::only_look(ctx)
+    }
+    /// For the app itself, which goes on afterwards: nothing is started with it.
+    pub fn only_look(ctx: &Ctx) -> Run {
         Run { m: Machine::new(ctx), set: settings(&ctx.home), report: Report::default(), lock: None, asked_certificates: false }
     }
     pub fn lock(&mut self) -> Result<(), String> {
@@ -101,7 +106,8 @@ impl Run {
             ["tunnel", "start", name] => self.tunnel_start(name),
             ["tunnel", _, name] => self.tunnel_stop(name),
             [engine @ ("mariadb" | "mysql"), "start"] => self.database_start(engine),
-            ["mariadb" | "mysql" | "database", _] => self.database_stop(),
+            ["database", _] => self.database_stop(&ENGINES),
+            [engine @ ("mariadb" | "mysql"), _] => self.database_stop(&[engine]),
             ["postgresql", "start"] => self.postgres_start(),
             ["postgresql", _] => self.postgres_stop(),
             ["mongodb", "start"] => self.mongo_start(),

@@ -121,7 +121,11 @@ impl Work<'_> {
     pub fn stop_one(&mut self, key: &str) -> Done {
         match self.what(key) {
             Some(What::Old(_) | What::Tool | What::All) | None => Ok(()),
-            Some(what) => self.stop(key, &what),
+            Some(what) => {
+                self.stop(key, &what)?;
+                // Homebrew says "stopped" before the server is.
+                if self.wait_until_stopped(&what) { Ok(()) } else { Err(Failed) }
+            }
         }
     }
 
@@ -132,13 +136,12 @@ impl Work<'_> {
                 return self.run.refuse(format!("unknown PHP version: {key}"));
             }
         }
-        let stopped = if verb == "start" { Ok(()) } else { self.stop(name, &what) };
+        let mut stopped = if verb == "start" { Ok(()) } else { self.stop(name, &what) };
         if verb == "stop" {
             return stopped;
         }
         if verb == "restart" && !self.wait_until_stopped(&what) {
-            self.run.report.no(format!("{name} did not stop: it still runs as before"));
-            return Err(Failed);
+            stopped = self.run.refuse(match what { What::All => "not all of it stopped: some still run as before".into(), _ => format!("{name} did not stop: it still runs as before") });
         }
         // What of everything could not be stopped does not keep the rest from coming back. One alone would be "started" as
         // the one it was.
@@ -515,7 +518,7 @@ impl Work<'_> {
         };
         let gone = until(Duration::from_secs(20), || !keys.iter().any(|k| self.state.service_runs(k)));
         self.state.processes = Processes::now();
-        gone || matches!(what, What::All)
+        gone
     }
 
     // ── what "start all" starts ─────────────────────────────────────────────

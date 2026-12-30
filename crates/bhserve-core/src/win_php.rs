@@ -62,7 +62,11 @@ impl Run {
         }
         // The mark some editors put before UTF-8: PHP takes it for a part of the first line.
         let text = win_ini::raw(&text);
-        Ok((ini, text.strip_prefix("\u{ef}\u{bb}\u{bf}").map(str::to_string).unwrap_or(text)))
+        if let Some(rest) = text.strip_prefix("\u{ef}\u{bb}\u{bf}") {
+            save(&ini, rest)?;
+            return Ok((ini, rest.to_string()));
+        }
+        Ok((ini, text))
     }
 
     /// Before every start. Only a missing runtime stops it: PHP also runs without the rest.
@@ -252,7 +256,14 @@ impl Run {
         let library = exe.with_file_name("ext").join("php_mongodb.dll");
         let (ini, text) = self.read_ini(version)?;
         let done = format!("PHP {version} can use MongoDB");
-        if library.is_file() && win_ini::has_extension(&text, "mongodb") {
+        // Asked, not only read: the line can name a file that is gone.
+        let loaded = || {
+            let mut c = quiet(&exe.with_file_name("php.exe"));
+            c.arg("-m");
+            let said = ask(c, "", Duration::from_secs(60));
+            if said.good && said.out.lines().any(|l| l.trim().eq_ignore_ascii_case("mongodb")) { Ok(()) } else { Err(said.text().chars().take(500).collect::<String>()) }
+        };
+        if library.is_file() && win_ini::has_extension(&text, "mongodb") && loaded().is_ok() {
             return Ok(done);
         }
         let (_, file, sum) = MONGODB.iter().find(|(v, ..)| *v == version).ok_or_else(|| format!("PHP's MongoDB extension needs PHP 8.1 or newer (this is {version})"))?;
@@ -261,14 +272,13 @@ impl Run {
         }
         self.lock()?;
         let (_, text) = self.read_ini(version)?;
-        save(&ini, &win_ini::with_extension(&text, "mongodb"))?;
-        let mut c = quiet(&exe.with_file_name("php.exe"));
-        c.arg("-m");
-        let said = ask(c, "", Duration::from_secs(60));
-        if !said.good || !said.out.lines().any(|l| l.trim().eq_ignore_ascii_case("mongodb")) {
+        if !win_ini::has_extension(&text, "mongodb") {
+            save(&ini, &win_ini::with_extension(&text, "mongodb"))?;
+        }
+        if let Err(why) = loaded() {
             // Never leave a PHP that complains at every start.
             save(&ini, &text)?;
-            return Err(format!("PHP {version} can't load the MongoDB extension:\n{}", said.text().chars().take(500).collect::<String>()));
+            return Err(format!("PHP {version} can't load the MongoDB extension (see its line in {}):\n{why}", ini.display()));
         }
         self.report.ok(&done);
         self.php_again(version)?;

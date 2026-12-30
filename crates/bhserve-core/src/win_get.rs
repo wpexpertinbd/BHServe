@@ -83,9 +83,15 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
     let old = Machine::new(ctx).find(&folder.to_string_lossy(), exe);
     let installed = old.is_some();
     let update = installed || place.dir.is_dir();
+    // The version there is, or that last had the databases.
+    let was = match key {
+        "mysql" => mysql_version(old.as_deref(), &home.join("data"))?,
+        "mariadb" => old.as_deref().and_then(|o| version_in(o, key)),
+        _ => None,
+    };
     let series = match key {
         "postgresql" => postgresql_series(&home.join("pgdata"))?,
-        "mysql" => mysql_series(old.as_deref(), &home.join("data"))?,
+        "mysql" => was.as_ref().and_then(|v| v.first()).map(u32::to_string),
         _ => None,
     };
     let work = Work::new(home, name)?;
@@ -103,6 +109,12 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
             Err(e) => why.push(e),
         }
     };
+    // A database server that is older than its databases does not start.
+    if let (Some(was), Some(now)) = (was, version_in(&new, key)) {
+        if now < was {
+            return Err(format!("your {key} databases are from a newer version than the one to download, nothing was changed"));
+        }
+    }
     if update {
         let mut c = quiet(&new);
         c.arg(shows);
@@ -110,16 +122,14 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
         if !said.good {
             return Err(format!("the new {exe} does not run, the installed one stays: {}", said.text()));
         }
-        // A database server that is older than its databases does not start.
-        if let (Some(was), Some(now)) = (old.as_deref().and_then(|o| version_in(o, key)), version_in(&new, key)) {
-            if matches!(key, "mysql" | "mariadb") && now < was {
-                return Err(format!("the installed {key} is newer than the one to download, nothing was changed"));
-            }
-        }
         ready()?;
     }
     // Nothing starts it from the old files between its stop and the new ones.
     let _servers = files::lock(home, "programs.lock").map_err(|e| format!("a start or stop can't be waited for: {e}"))?;
+    let server = !matches!(key, "python" | "cloudflared" | "mkcert" | "fnm");
+    if update && server && !Machine::new(ctx).running(&folder.to_string_lossy(), &[exe]).is_empty() {
+        return Err(format!("{key} was started again in the meantime, the installed one stays. Stop it, then update again"));
+    }
     place.swap(&place.fresh)
 }
 /// `...\mysql-9.7.1-winx64\bin\mysqld.exe`: 9, 7, 1
@@ -137,18 +147,18 @@ fn postgresql_series(data: &Path) -> Result<Option<String>, String> {
     let series = files::text(data.join("PG_VERSION")).map(|v| v.trim().to_string()).filter(|v| fetch::is_version(v));
     series.map(Some).ok_or_else(|| format!("{} doesn't say which PostgreSQL its databases need, nothing was changed", data.display()))
 }
-/// The first number of the MySQL that is there ("9"), or that last had these databases. None: there are no databases.
-fn mysql_series(server: Option<&Path>, data: &Path) -> Result<Option<String>, String> {
+/// The version of the MySQL that is there, or that last had these databases. None: there are no databases.
+fn mysql_version(server: Option<&Path>, data: &Path) -> Result<Option<Vec<u32>>, String> {
     if let Some(v) = server.and_then(|e| version_in(e, "mysql")) {
-        return Ok(v.first().map(u32::to_string));
+        return Ok(Some(v));
     }
     if list(data)?.is_empty() {
         return Ok(None);
     }
     // Since 8.4 a list of all versions, before that only the last one.
-    let number = |text: &str| {
-        let number: String = text.chars().take_while(char::is_ascii_digit).collect();
-        (!number.is_empty() && text.get(number.len()..)?.starts_with('.')).then_some(number)
+    let number = |text: &str| -> Option<Vec<u32>> {
+        let version = text.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+        version.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>().filter(|v| v.len() > 1)
     };
     let history = files::text(data.join("mysql_upgrade_history")).and_then(|t| number(t.replace(' ', "").rsplit_once("\"version\":\"")?.1));
     let last = || files::text(data.join("mysql_upgrade_info")).and_then(|t| number(t.trim()));

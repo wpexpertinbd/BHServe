@@ -16,6 +16,7 @@ pub const MYSQL: i64 = 3306;
 pub const POSTGRES: i64 = 5432;
 pub const MONGO: i64 = 27017;
 
+pub const ENGINES: [&str; 2] = ["mariadb", "mysql"];
 const SERVERS: [&str; 2] = ["mysqld.exe", "mariadbd.exe"];
 /// Shared with macOS and Linux.
 const MONGO_ADMIN: &str = include_str!("../../../engine/mongo-admin.php");
@@ -181,15 +182,15 @@ impl Run {
         all.concat().into_iter().find_map(|(tool, program)| self.m.find(tool, program))
     }
 
-    /// Asked politely first (it has files to close), then ended.
-    pub fn database_stop(&mut self) -> Done {
-        let left = || SERVERS.iter().any(|s| ["mariadb", "mysql"].iter().any(|e| !self.m.running(e, &[s]).is_empty()));
+    /// Asked politely first (it has files to close), then ended. Only these: the other one can be about to start or stop.
+    pub fn database_stop(&mut self, engines: &[&str]) -> Done {
+        let left = || engines.iter().any(|e| !self.m.running(e, &SERVERS).is_empty());
         // This needs no password, but only a server of this login hears it.
-        let pids = |r: &Self| (["mariadb", "mysql"]).map(|e| r.m.running(e, &SERVERS)).concat();
-        if pids(self).into_iter().filter(|p| ask_mysql_to_stop(*p)).count() > 0 {
+        let pids: Vec<u32> = engines.iter().flat_map(|e| self.m.running(e, &SERVERS)).collect();
+        if pids.into_iter().filter(|p| ask_mysql_to_stop(*p)).count() > 0 {
             wait_for(seconds(30), || !left());
         }
-        let client = self.mysql_engine().and_then(|e| self.mysql_client(e));
+        let client = self.mysql_engine().filter(|e| engines.contains(e)).and_then(|e| self.mysql_client(e));
         let admin = client.and_then(|c| ["mysqladmin.exe", "mariadb-admin.exe"].iter().map(|f| c.with_file_name(f)).find(|f| f.is_file()));
         if let Some(admin) = admin {
             let mut c = quiet(&admin);
@@ -201,11 +202,12 @@ impl Run {
                 wait_for(seconds(10), || !left());
             }
         }
-        let gone = ["mariadb", "mysql"].map(|e| self.m.end_all(e, &SERVERS));
-        if gone.contains(&false) {
+        if engines.iter().filter(|e| !self.m.end_all(e, &SERVERS)).count() > 0 {
             return Err("the database server could not be stopped".into());
         }
-        remove(&self.m.run_file("mysqld.json"));
+        if ENGINES.iter().all(|e| self.m.running(e, &SERVERS).is_empty()) {
+            remove(&self.m.run_file("mysqld.json"));
+        }
         Ok("database stopped".into())
     }
 

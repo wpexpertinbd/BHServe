@@ -6,8 +6,9 @@
 
 use crate::change::Change;
 use crate::win_get::say;
-use crate::win_processes::{end_group, process_list, wait_for, Machine};
+use crate::win_processes::{end_group, process_list, wait_for};
 use crate::win_rules::{is_php_key, php_key, sites};
+use crate::win_servers::ENGINES;
 use crate::win_run::{make_folder, Done, Run};
 use crate::windows::{read, settings};
 use crate::{files, Ctx};
@@ -25,13 +26,14 @@ const TOOLS: [&str; 5] = ["python", "python3", "fnm", "node", "mkcert"];
 /// None: not a command that has moved, bhserve.exe does it.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.strip_prefix(&["_do".to_string(), "--".to_string()])?.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["init" | "session-ends"] | ["start" | "stop" | "restart" | "enable" | "disable", _] | ["php", "status" | "heal" | "ioncube"]
+    let known = matches!(words.as_slice(), ["init"] | ["session-ends", "really" | "cancelled"] | ["start" | "stop" | "restart" | "enable" | "disable", _] | ["php", "status" | "heal" | "ioncube"]
         | ["php", "ini" | "reload" | "ioncube" | "mongodb", _]);
     if !known {
         return None;
     }
-    if words == ["session-ends"] {
-        session_ends(ctx, &|| true); // what the app does, for the tests
+    if let ["session-ends", how] = words.as_slice() {
+        // What the app does, for the tests.
+        session_ends(ctx, &|| *how == "really").iter().for_each(|c| say(&format!("info {}", c.join(" "))));
         return Some(0);
     }
     let mut r = Run::new(ctx);
@@ -164,7 +166,7 @@ impl Run {
         }
         let runs = |r: &Self, tool: &str, programs: &[&str]| !r.m.running(tool, programs).is_empty();
         if ["mariadb", "mysql"].iter().any(|e| runs(self, e, &["mysqld.exe", "mariadbd.exe"])) {
-            self.part("database", &mut failed, |r| r.database_stop());
+            self.part("database", &mut failed, |r| r.database_stop(&ENGINES));
         }
         if runs(self, "postgresql", &["postgres.exe"]) {
             self.part("PostgreSQL", &mut failed, |r| r.postgres_stop());
@@ -181,6 +183,22 @@ impl Run {
             self.part("Apache", &mut failed, |r| r.apache_stop());
         }
         if failed.is_empty() { Ok("all services stopped".into()) } else { Err(format!("not everything stopped: {}", failed.join(", "))) }
+    }
+
+    /// `start nginx`, `nodesite start shop`, in the order they have to be started.
+    fn commands_for_all_that_runs(&self) -> Vec<Vec<String>> {
+        let all = process_list();
+        let runs = |tool: &str, programs: &[&str]| !self.m.ours_in(&all, tool, programs).is_empty();
+        let servers: [(&str, &[&str]); 9] = [
+            ("apache", &["httpd.exe"]), ("nginx", &["nginx.exe"]), ("mariadb", &["mysqld.exe", "mariadbd.exe"]), ("mysql", &["mysqld.exe"]),
+            ("postgresql", &["postgres.exe"]), ("mongodb", &["mongod.exe"]), ("redis", &["redis-server.exe"]), ("memcached", &["memcached.exe"]), ("mailpit", &["mailpit.exe"]),
+        ];
+        let servers = servers.iter().filter(|(tool, programs)| runs(tool, programs)).map(|(tool, _)| tool.to_string());
+        let php = self.php_versions().into_iter().filter(|v| runs(&format!("php/{v}"), &["php-cgi.exe"])).map(|v| format!("php@{v}"));
+        let mut v: Vec<Vec<String>> = servers.chain(php).map(|s| vec!["start".into(), s]).collect();
+        // What is open to the internet comes last.
+        v.extend(self.apps().into_iter().rev().map(|(kind, name)| vec![match kind { "node-app" => "nodesite", "python-app" => "pysite", _ => "tunnel" }.into(), "start".into(), name]));
+        v
     }
 
     /// The tunnels and apps that run: what they are, and the name.
@@ -339,9 +357,12 @@ impl Run {
 
 /// Windows gives us about five seconds and then names what still runs, with a button to end it. The databases are asked to
 /// close their files, everything else has nothing to lose. No other program is started for it: Windows would refuse.
-/// `ends`: false when the user kept Windows running after all. True: something was stopped.
-pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> bool {
-    let m = Machine::new(ctx);
+/// `ends`: false when the user kept Windows running after all. The answer is what brings back everything that ran: the words
+/// for bhserve.exe, one command each.
+pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> Vec<Vec<String>> {
+    let r = Run::only_look(ctx);
+    let ran = r.commands_for_all_that_runs();
+    let m = &r.m;
     // A start that is under way sees itself that Windows ends.
     let databases = || -> Vec<u32> {
         let all = process_list();
@@ -363,15 +384,16 @@ pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> bool {
     let apps = || -> Vec<u32> { std::fs::read_dir(m.home.join("run")).into_iter().flatten().flatten().filter_map(|f| m.started_by(&f.file_name().to_string_lossy())).collect() };
     end_group(&apps().into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>(), &|p| apps().contains(&p));
     let ours = || -> Vec<u32> { process_list().iter().filter(|p| !p.name.starts_with("bhserve") && m.any_of_ours(p.pid)).map(|p| p.pid).collect() };
-    let now = ours();
-    let ran = !now.is_empty();
-    end_group(&now.into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>(), &|p| m.any_of_ours(p));
+    end_group(&ours().into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>(), &|p| m.any_of_ours(p));
     if !asked.is_empty() {
         wait_for(Duration::from_secs(3), || databases().is_empty() || !ends());
     }
     // What is left, and what somebody started in the meantime.
     if ends() {
         end_group(&ours(), &|p| m.any_of_ours(p));
+    } else {
+        // They were asked and will go: starting them before that would find them "already running".
+        wait_for(Duration::from_secs(60), || databases().is_empty());
     }
     ran
 }

@@ -72,12 +72,19 @@ try {
     Check "stop" ((Run stop all) -eq 0 -and -not (Ours) -and -not (Up 3306))
     Check "nothing to stop" ((Run stop all) -eq 0 -and $script:said -eq "ok all services stopped")
 
+    # The user cancels it: what ran comes back, nothing else.
+    Run start all | Out-Null; Run stop redis | Out-Null; $before = (Ours | ForEach-Object Name | Sort-Object -Unique) -join " "
+    Run session-ends cancelled | Out-Null; $again = $script:said -split "`n" | ForEach-Object { $_ -replace "^info ", "" }
+    Check "cancelled: the databases are gone before it goes on" (-not (Ours) -and $again -contains "start mariadb" -and $again -contains "start php@$Php" -and $again -notcontains "start redis")
+    foreach ($c in $again) { $w = $c -split " "; Run @w | Out-Null }
+    Check "and all of it comes back" (((Ours | ForEach-Object Name | Sort-Object -Unique) -join " ") -eq $before -and (Up 3306))
+
     # Windows ends the session.
     Run start all | Out-Null; $before = (Ours).Count
     function Closed { ([regex]::Matches(((Get-ChildItem "$h\data-mariadb" -Filter *.err | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"), ": Shutdown complete")).Count }
     $closed = Closed; $more = @{ postgresql = "database system is shut down"; mongodb = "shutdown complete|Now exiting" }
     foreach ($t in @($more.Keys)) { if ($tools -contains $t) { Check "$t runs" (Up $(if ($t -eq "mongodb") { 27017 } else { 5432 })); $more[$t] = @($more[$t], (Get-Item "$h\logs\$t.log").Length) } }
-    $time = Measure-Command { $code = Run session-ends }
+    $time = Measure-Command { $code = Run session-ends really }
     Check "the end of the session: all $before programs in $([int]$time.TotalMilliseconds) ms" ($before -gt 10 -and $time.TotalSeconds -lt 5 -and -not (Ours))
     Check "the database closed its files" ((Closed) -eq $closed + 1)
     foreach ($t in @($more.Keys)) { if ($tools -contains $t) { $script:said = [IO.File]::ReadAllText("$h\logs\$t.log").Substring($more[$t][1]); Check "$t closed its files" ($said -match $more[$t][0]) } }

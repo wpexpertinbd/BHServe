@@ -41,8 +41,8 @@ fn run_hidden(verb: &str, limit: Duration) {
     }
 }
 
-/// The shutdown stop, started once when Windows first asks (WM_QUERYENDSESSION).
-static SHUTDOWN_STOP: std::sync::Mutex<Option<std::thread::JoinHandle<bool>>> = std::sync::Mutex::new(None);
+/// The shutdown stop, started once when Windows first asks (WM_QUERYENDSESSION). It answers with what brings back all that ran.
+static SHUTDOWN_STOP: std::sync::Mutex<Option<std::thread::JoinHandle<Vec<Vec<String>>>>> = std::sync::Mutex::new(None);
 /// False: the user, or another program, kept Windows running after all.
 static ENDING: AtomicBool = AtomicBool::new(false);
 
@@ -90,7 +90,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             ENDING.store(true, SeqCst);
             if let Ok(mut g) = SHUTDOWN_STOP.lock() {
                 if g.is_none() {
-                    *g = std::thread::Builder::new().spawn(|| bhserve_core::Ctx::detect().is_some_and(|c| bhserve_core::session_ends(&c, &|| ENDING.load(SeqCst)))).ok();
+                    *g = std::thread::Builder::new().spawn(|| bhserve_core::Ctx::detect().map(|c| bhserve_core::session_ends(&c, &|| ENDING.load(SeqCst))).unwrap_or_default()).ok();
                 }
             }
             1 // never block shutdown
@@ -110,8 +110,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ENDING.store(false, SeqCst);
                 if let Some(stop) = g.take() {
                     std::thread::spawn(move || {
-                        if stop.join().unwrap_or(false) && !ENDING.load(SeqCst) {
-                            run_hidden("start all", Duration::from_secs(180));
+                        for words in stop.join().unwrap_or_default() {
+                            if ENDING.load(SeqCst) {
+                                return;
+                            }
+                            run_hidden(&words.join(" "), Duration::from_secs(60));
                         }
                     });
                 }

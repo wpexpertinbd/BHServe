@@ -242,6 +242,8 @@ Still open, all of it like before 2.6:
 - Two commands that change the domain ending at the same moment on Windows, one of which then fails.
 - A package that was updated but did not start again is a warning, not an error (macOS).
 - `start all` on Linux doesn't say when OpenLiteSpeed did not start (with its real test, 2.7).
+- An engine that crashed in the middle and then can't even be asked who it is: the old code does the command again.
+- A Node backend that puts itself in the background is not stopped when the frontend fails to start.
 
 Tests: `engine/tests/commands.sh` and `windows/tests/commands.ps1` (needs BHServe's ports free).
 

@@ -195,7 +195,7 @@ pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
 /// The user signs out or turns the computer off: stop all servers, in the few seconds there are. For the app itself: Windows
 /// lets it start no other program then.
 #[cfg(windows)]
-pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> bool {
+pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> Vec<Vec<String>> {
     win_all::session_ends(ctx, ends)
 }
 

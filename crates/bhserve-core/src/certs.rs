@@ -90,7 +90,9 @@ impl Certs<'_> {
         }
         // A file that had to stay as it is (its settings are gone, or it has no folder).
         for f in names(self.sites.home)?.into_iter().filter_map(|n| crate::files::text(self.sites.home.join("nginx/sites").join(format!("{n}.conf")))) {
-            if files.iter().any(|c| c.file_name().is_some_and(|c| f.contains(&format!("/certs/{}", c.to_string_lossy())))) {
+            let on = || f.lines().map(str::trim_start).filter(|l| !l.starts_with('#'));
+            let end = |c: &Path| c.file_name().map(|c| format!("/certs/{}", c.to_string_lossy())).unwrap_or_default();
+            if files.iter().map(|c| end(c)).any(|c| on().any(|l| l.split(['"', '\'', ';', ' ', '\t']).any(|w| w.ends_with(&c)))) {
                 return Err(format!("{domain} still has HTTPS: its site file names the certificate and could not be changed"));
             }
         }
