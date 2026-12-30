@@ -88,6 +88,12 @@ impl Certs<'_> {
         if self.rewrite(self.site_of(domain)?, domain).map_err(|why| format!("{domain} still has HTTPS: {why}"))? {
             self.report.next("restart nginx");
         }
+        // A file that had to stay as it is (its settings are gone, or it has no folder).
+        for f in names(self.sites.home)?.into_iter().filter_map(|n| crate::files::text(self.sites.home.join("nginx/sites").join(format!("{n}.conf")))) {
+            if files.iter().any(|c| c.file_name().is_some_and(|c| f.contains(&format!("/certs/{}", c.to_string_lossy())))) {
+                return Err(format!("{domain} still has HTTPS: its site file names the certificate and could not be changed"));
+            }
+        }
         Ok(())
     }
 
@@ -107,8 +113,13 @@ impl Certs<'_> {
         let (cert, key) = made?;
         let [cert_file, key_file] = self.files(domain);
         let failed = |f: &Path, e: std::io::Error| format!("could not write {}: {e}", f.display());
+        let old = crate::files::text(&key_file);
         self.change.write_private(&key_file, &key).map_err(|e| failed(&key_file, e))?;
-        self.change.write(&cert_file, &cert).map_err(|e| failed(&cert_file, e))
+        self.change.write(&cert_file, &cert).map_err(|e| {
+            // The two belong together: with one of each nginx does not start.
+            let _ = old.map(|old| self.change.write_private(&key_file, &old));
+            failed(&cert_file, e)
+        })
     }
 
     fn made(&self, folder: &Path, names: &[String]) -> Result<(String, String), String> {

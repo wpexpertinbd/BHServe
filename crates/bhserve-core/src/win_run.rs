@@ -31,6 +31,11 @@ pub struct Run {
 
 const ENDING: &str = "Windows is shutting down";
 
+/// Also asked by one that waited for another command, or that comes after others in "start all".
+pub fn may_start() -> Result<(), String> {
+    if windows_is_ending() { Err(ENDING.into()) } else { Ok(()) }
+}
+
 /// What to tell the user, or why it did not work.
 pub type Done = Result<String, String>;
 
@@ -75,8 +80,8 @@ impl Run {
 
     pub fn command(&mut self, words: &[&str]) -> Done {
         // Also for one that waited for another command until now.
-        if !words.contains(&"stop") && windows_is_ending() {
-            return Err(ENDING.into());
+        if !words.contains(&"stop") {
+            may_start()?;
         }
         match words {
             ["nginx", "test"] => self.nginx_files().and_then(|()| self.nginx_test()).map(|()| "nginx accepts its settings".into()),
@@ -130,9 +135,7 @@ impl Run {
     }
     /// Start a program that stays, and write down which one it is. One that can't be found again could never be stopped.
     pub fn launch(&self, mut c: Command, what: &str, name: &str, note: impl Fn(u32) -> String) -> Result<Child, String> {
-        if windows_is_ending() {
-            return Err(ENDING.into());
-        }
+        may_start()?;
         let mut child = c.spawn().map_err(|e| format!("{what} could not be started: {e}"))?;
         if let Err(why) = self.note(name, &note(child.id())) {
             let _ = child.kill();
@@ -196,6 +199,7 @@ impl Run {
     }
 
     pub fn nginx_start(&mut self) -> Done {
+        may_start()?;
         self.nginx_files()?;
         let exe = self.m.find("nginx", "nginx.exe").ok_or("nginx not installed — run: bhserve install nginx")?;
         if self.nginx_running() {
@@ -294,6 +298,7 @@ impl Run {
     }
 
     pub fn apache_start(&mut self) -> Done {
+        may_start()?;
         let exe = self.m.find("apache", "httpd.exe").ok_or("Apache not installed (no httpd.exe)")?;
         self.apache_files(&exe)?;
         let healed = self.apache_heal();
@@ -381,10 +386,14 @@ impl Run {
             json!({ "Version": version, "Port": port, "Pid": pid }).to_string()
         })?;
         // Until it answers, or a site added now would show an error at first.
-        wait_for(Duration::from_secs(5), || port_open(port.into()) || !matches!(child.try_wait(), Ok(None)));
+        // Right after a login that takes a while.
+        let up = wait_for(Duration::from_secs(20), || port_open(port.into()) || !matches!(child.try_wait(), Ok(None)));
         if !matches!(child.try_wait(), Ok(None)) {
             remove(&self.m.run_file(&format!("php-{version}.json")));
             return Err(format!("php {version}: php-cgi stopped right after starting"));
+        }
+        if !up {
+            return Err(format!("php {version} was started, but does not answer on port {port} yet"));
         }
         Ok(format!("php-cgi {version} on :{port}"))
     }

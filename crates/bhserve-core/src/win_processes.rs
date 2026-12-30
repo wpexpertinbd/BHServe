@@ -88,11 +88,12 @@ pub fn process_list() -> Vec<Process> {
     v
 }
 
-/// End these and everything they started, all at the same moment, and give them a second to go.
-pub fn end_group(pids: &[u32]) {
+/// End these and everything they started, all at the same moment, and give them a second to go. `still` is asked while the
+/// number can't go to another program any more.
+pub fn end_group(pids: &[u32], still: &dyn Fn(u32) -> bool) {
     let all = process_list();
     let rights = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
-    let mut tree: Vec<(u32, Handle)> = pids.iter().filter_map(|p| Some((*p, open(*p, rights)?))).collect();
+    let mut tree: Vec<(u32, Handle)> = pids.iter().filter_map(|p| Some((*p, open(*p, rights)?))).filter(|(p, _)| still(*p)).collect();
     let mut next = 0;
     while let Some(parent) = tree.get(next).map(|(p, _)| *p) {
         next += 1;
@@ -213,10 +214,10 @@ impl Machine {
             is_under(&path, &dir.to_string_lossy()) || dir.canonicalize().is_ok_and(|d| is_under(&path, &d.to_string_lossy()))
         })
     }
-    /// Does it run from BHServe's own folder, or from the programs that came with the app?
+    /// Is it one of BHServe's own programs (not one of the user's, in whatever folder)?
     pub fn any_of_ours(&self, pid: u32) -> bool {
         let Some(path) = program_of(pid) else { return false };
-        self.bins.iter().chain([&self.home]).any(|d| is_under(&path, &d.to_string_lossy()) || d.canonicalize().is_ok_and(|d| is_under(&path, &d.to_string_lossy())))
+        self.bins.iter().any(|d| is_under(&path, &d.to_string_lossy()) || d.canonicalize().is_ok_and(|d| is_under(&path, &d.to_string_lossy())))
     }
     /// The app of the user, or the tunnel, a run file was written for.
     pub fn started_by(&self, file: &str) -> Option<u32> {
@@ -229,6 +230,11 @@ impl Machine {
     /// Our running copies of a tool, asked now.
     pub fn running(&self, tool: &str, programs: &[&str]) -> Vec<u32> {
         self.ours_in(&process_list(), tool, programs)
+    }
+    /// Is it ours that answers on this port? One of ours can run while another program has the port. When Windows does not
+    /// say who has it, it does not count as ours: what follows can change databases.
+    pub fn has_port(&self, port: i64, tool: &str, programs: &[&str]) -> bool {
+        port_open(port) && port_owner(port).is_some_and(|p| self.running(tool, programs).contains(&p))
     }
     /// End every running copy of ours. False: one of them is still there.
     pub fn end_all(&self, tool: &str, programs: &[&str]) -> bool {

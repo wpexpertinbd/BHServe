@@ -60,9 +60,36 @@ public static class DbServer
     /// <summary>The engine ACTUALLY running on :3306, told by the program folder it runs from, or null.</summary>
     public static string? ActiveEngine()
     {
-        if (!CacheProc.PortOpen(Port)) return null;
+        // Ours can run while another one has the port.
+        if (!CacheProc.PortOpen(Port) || PortOwner(Port) is not { } owner) return null;
         foreach (var engine in new[] { "mariadb", "mysql" })
-            if (Proc.Find(engine, "mysqld", "mariadbd").Count > 0) return engine;
+            if (Proc.Find(engine, "mysqld", "mariadbd").Contains(owner)) return engine;
+        return null;
+    }
+
+    [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable([System.Runtime.InteropServices.Out] uint[] table, ref int size, bool sorted, int family, int kind, uint reserved);
+
+    /// <summary>The program that gets a connection to 127.0.0.1 on this port; null = Windows does not say.</summary>
+    private static int? PortOwner(int port)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var size = 0;
+        for (var i = 0; i < 5; i++)
+        {
+            var table = new uint[size / 4 + 64];
+            size = table.Length * 4;
+            if (GetExtendedTcpTable(table, ref size, false, 2 /* IPv4 */, 3 /* listeners, with their program */, 0) != 0) continue;
+            int? any = null;
+            for (var row = 1; row + 5 < table.Length && (row - 1) / 6 < table[0]; row += 6)
+            {
+                // State, address, port (both as on the network), the other side's two, the program.
+                if (((table[row + 2] & 0xff) << 8 | table[row + 2] >> 8 & 0xff) != port) continue;
+                if (table[row + 1] == 0x0100007f) return (int)table[row + 5];
+                if (table[row + 1] == 0) any = (int)table[row + 5];
+            }
+            return any;
+        }
         return null;
     }
 

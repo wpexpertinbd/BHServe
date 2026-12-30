@@ -195,8 +195,8 @@ pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
 /// The user signs out or turns the computer off: stop all servers, in the few seconds there are. For the app itself: Windows
 /// lets it start no other program then.
 #[cfg(windows)]
-pub fn session_ends(ctx: &Ctx) {
-    win_all::session_ends(ctx);
+pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> bool {
+    win_all::session_ends(ctx, ends)
 }
 
 /// Answer a reading command, or None: the old engine has to do it.

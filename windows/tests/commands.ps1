@@ -1,6 +1,6 @@
 # Whole commands of the new Windows engine: start and stop everything, what starts by itself, PHP's settings and ionCube,
 # the end of the session. A home of its own with copies of an installed BHServe's programs; needs its ports to be free
-# (3306, 6379, 8025, 11211 and PHP's), so BHServe must be stopped on this computer.
+# (3306, 5432, 6379, 8025, 11211, 27017 and PHP's), so BHServe must be stopped on this computer.
 #   windows\tests\commands.ps1 -Engine <bhserve-engine.exe> -Bin <...\BHServe\bin> -Php 8.4
 param([string]$Engine, [string]$Bin, [string]$Php = "8.4", [string]$Work = "$env:USERPROFILE\bhserve commands $PID")
 $ErrorActionPreference = "Stop"
@@ -8,13 +8,13 @@ $ErrorActionPreference = "Stop"
 if (Test-Path $Work) { throw "$Work is there already" }
 $h = "$Work\home"; $env:BHSERVE_HOME = $h; $script:bad = 0; $phpPort = 9100 + 10 * $Php.Split(".")[0] + $Php.Split(".")[1]
 function Up($port) { $c = [Net.Sockets.TcpClient]::new(); try { $c.ConnectAsync("127.0.0.1", $port).Wait(500) -and $c.Connected } catch { $false } finally { $c.Dispose() } }
-foreach ($p in 3306, 6379, 8025, 11211, $phpPort) { if (Up $p) { throw "port $p is in use: stop BHServe first" } }
+foreach ($p in 3306, 5432, 6379, 8025, 11211, 27017, $phpPort) { if (Up $p) { throw "port $p is in use: stop BHServe first" } }
 function Run { $ErrorActionPreference = "Continue"; $script:said = (& $Engine _do "--" @args 2>&1 | ForEach-Object { "$_" }) -join "`n"; $LASTEXITCODE }
 function Check($what, $good) { if ($good) { "ok    $what" } else { "FAIL  $what`n$script:said"; $script:bad++ } }
 function Ours { @(Get-Process | Where-Object { $_.Path -like "*\$(Split-Path $Work -Leaf)\*" }) }
 try {
     New-Item -ItemType Directory -Force "$h\bin\php" | Out-Null
-    $tools = @("nginx", "mariadb", "redis", "memcached", "mailpit") | Where-Object { Test-Path "$Bin\$_" }
+    $tools = @("nginx", "mariadb", "redis", "memcached", "mailpit", "postgresql", "mongodb") | Where-Object { Test-Path "$Bin\$_" }
     foreach ($t in $tools) { Copy-Item "$Bin\$t" "$h\bin\$t" -Recurse }
     Copy-Item "$Bin\php\$Php" "$h\bin\php\$Php" -Recurse
     Remove-Item "$h\bin\php\$Php\php.ini"
@@ -32,7 +32,7 @@ try {
     Run enable mariadb | Out-Null; Run disable memcached | Out-Null; $list = Get-Content "$h\config\enabled"
     Check "and back, and one less" ($list -contains "mariadb" -and $list -notcontains "mysql" -and $list -notcontains "memcached")
     Check "an unknown one" ((Run enable apache2) -eq 1 -and (Run start nothing) -eq 1 -and (Run start "php@../x") -eq 1)
-    Run enable memcached | Out-Null; Run enable mailpit | Out-Null
+    foreach ($t in "memcached", "mailpit", "postgresql", "mongodb") { Run enable $t | Out-Null }
 
     # Everything. One that can't start does not hold up the others.
     # Another process has the port: the servers would take over an open one of ours.
@@ -75,10 +75,12 @@ try {
     # Windows ends the session.
     Run start all | Out-Null; $before = (Ours).Count
     function Closed { ([regex]::Matches(((Get-ChildItem "$h\data-mariadb" -Filter *.err | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"), ": Shutdown complete")).Count }
-    $closed = Closed
+    $closed = Closed; $more = @{ postgresql = "database system is shut down"; mongodb = "shutdown complete|Now exiting" }
+    foreach ($t in @($more.Keys)) { if ($tools -contains $t) { Check "$t runs" (Up $(if ($t -eq "mongodb") { 27017 } else { 5432 })); $more[$t] = @($more[$t], (Get-Item "$h\logs\$t.log").Length) } }
     $time = Measure-Command { $code = Run session-ends }
     Check "the end of the session: all $before programs in $([int]$time.TotalMilliseconds) ms" ($before -gt 10 -and $time.TotalSeconds -lt 5 -and -not (Ours))
     Check "the database closed its files" ((Closed) -eq $closed + 1)
+    foreach ($t in @($more.Keys)) { if ($tools -contains $t) { $script:said = [IO.File]::ReadAllText("$h\logs\$t.log").Substring($more[$t][1]); Check "$t closed its files" ($said -match $more[$t][0]) } }
 } finally {
     & $Engine _do "--" stop all | Out-Null
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue

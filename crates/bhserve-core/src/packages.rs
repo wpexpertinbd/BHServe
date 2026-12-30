@@ -232,7 +232,11 @@ impl Work<'_> {
             let formula = self.state.formula(key);
             self.run.report.title(&format!("Uninstalling {key}  (brew uninstall {formula})"));
             self.show();
-            let _ = self.stop_one(key);
+            if self.stop_one(key).is_err() {
+                self.run.report.no(format!("{key} was not uninstalled: it could not be stopped"));
+                good = false;
+                continue;
+            }
             if self.brew_shown(&["uninstall", &formula]) {
                 self.run.report.ok(format!("{key} uninstalled"));
             } else {
@@ -434,6 +438,7 @@ impl Work<'_> {
             l.flatten().filter_map(|f| f.file_name().into_string().ok()?.strip_prefix("ioncube_loader_mac_")?.strip_suffix(".so").map(str::to_string)).filter(|v| !v.contains("_ts")).collect()
         }).unwrap_or_default();
         there.sort();
+        let mut any = false;
         for key in self.php_rows() {
             if !(target == "all" || target == key || target == php_label(&key)) {
                 continue;
@@ -448,9 +453,12 @@ impl Work<'_> {
             let file = self.php_folder(&key).join("00-ioncube.ini");
             let mut change = Change::default();
             match write(&mut change, &file, &format!("zend_extension=\"{}\"\n", loader.display())) {
-                Ok(()) => { change.keep(); self.run.report.ok(format!("ionCube configured for {key} (PHP {version})")); }
+                Ok(()) => { change.keep(); any = true; self.run.report.ok(format!("ionCube configured for {key} (PHP {version})")); }
                 Err(why) => self.run.report.warn(format!("{key}: {why}")),
             }
+        }
+        if !any {
+            return self.run.refuse("ionCube was not switched on for any PHP");
         }
         self.run.report.info("restart PHP-FPM to load it: bhserve restart all  (verify: bhserve php status)");
         Ok(())

@@ -44,6 +44,8 @@ yes "another program with the old number is left alone" 'b nodesite_start shop; 
 app gone "$W/none" "sleep 305" "" ""
 app wrong "$W/a b" "exit 3" "" ""
 yes "one that ends at once is told" '! b nodesite_start wrong > "$T/said" && grep "ended right after its start" "$T/said" && [ ! -e "$H/run/node-wrong-fe.pid" ]'
+app half "$W/a b" "exit 3" "$W/a b" "sleep 307"
+yes "and what was started for it goes too" '! b nodesite_start half && ! up node-half-be && [ ! -e "$H/run/node-half-be.pid" ]'
 yes "a missing folder is told" '! b nodesite_start gone > "$T/said" && grep "dir not found" "$T/said"'
 yes "a name that leads out of the folder" '! b nodesite_start ../x && ! b nodesite_start ""'
 mkdir -p "$W/py/.venv/bin"; printf '#!/bin/sh\necho "own python $PORT"; exec sleep 306\n' > "$W/py/.venv/bin/python"; chmod +x "$W/py/.venv/bin/python"

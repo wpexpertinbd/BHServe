@@ -80,11 +80,12 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
     let folder = if version.is_empty() { PathBuf::from(key) } else { Path::new(key).join(version) };
     let place = Place::new(&home.join("bin").join(&folder));
     place.mend()?;
-    let installed = Machine::new(ctx).find(&folder.to_string_lossy(), exe).is_some();
+    let old = Machine::new(ctx).find(&folder.to_string_lossy(), exe);
+    let installed = old.is_some();
     let update = installed || place.dir.is_dir();
     let series = match key {
         "postgresql" => postgresql_series(&home.join("pgdata"))?,
-        "mysql" => mysql_series(Machine::new(ctx).find(key, exe).as_deref(), &home.join("data")),
+        "mysql" => mysql_series(old.as_deref(), &home.join("data"))?,
         _ => None,
     };
     let work = Work::new(home, name)?;
@@ -109,9 +110,24 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
         if !said.good {
             return Err(format!("the new {exe} does not run, the installed one stays: {}", said.text()));
         }
+        // A database server that is older than its databases does not start.
+        if let (Some(was), Some(now)) = (old.as_deref().and_then(|o| version_in(o, key)), version_in(&new, key)) {
+            if matches!(key, "mysql" | "mariadb") && now < was {
+                return Err(format!("the installed {key} is newer than the one to download, nothing was changed"));
+            }
+        }
         ready()?;
     }
+    // Nothing starts it from the old files between its stop and the new ones.
+    let _servers = files::lock(home, "programs.lock").map_err(|e| format!("a start or stop can't be waited for: {e}"))?;
     place.swap(&place.fresh)
+}
+/// `...\mysql-9.7.1-winx64\bin\mysqld.exe`: 9, 7, 1
+fn version_in(file: &Path, key: &str) -> Option<Vec<u32>> {
+    let text = file.to_string_lossy().into_owned();
+    let rest = text.rsplit_once(&format!("\\{key}-"))?.1;
+    let version = rest.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+    version.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>().filter(|v| v.len() > 1)
 }
 /// The databases that are there say which PostgreSQL can open them. None: there are none.
 fn postgresql_series(data: &Path) -> Result<Option<String>, String> {
@@ -121,15 +137,22 @@ fn postgresql_series(data: &Path) -> Result<Option<String>, String> {
     let series = files::text(data.join("PG_VERSION")).map(|v| v.trim().to_string()).filter(|v| fetch::is_version(v));
     series.map(Some).ok_or_else(|| format!("{} doesn't say which PostgreSQL its databases need, nothing was changed", data.display()))
 }
-/// The first number of the MySQL that is there ("9"), or that last had these databases. None: it doesn't matter yet.
-fn mysql_series(server: Option<&Path>, data: &Path) -> Option<String> {
-    let of = |text: &str, before: &str| {
-        let rest = text.rsplit_once(before)?.1;
-        let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        (!number.is_empty() && rest.get(number.len()..)?.starts_with('.')).then_some(number)
+/// The first number of the MySQL that is there ("9"), or that last had these databases. None: there are no databases.
+fn mysql_series(server: Option<&Path>, data: &Path) -> Result<Option<String>, String> {
+    if let Some(v) = server.and_then(|e| version_in(e, "mysql")) {
+        return Ok(v.first().map(u32::to_string));
+    }
+    if list(data)?.is_empty() {
+        return Ok(None);
+    }
+    // Since 8.4 a list of all versions, before that only the last one.
+    let number = |text: &str| {
+        let number: String = text.chars().take_while(char::is_ascii_digit).collect();
+        (!number.is_empty() && text.get(number.len()..)?.starts_with('.')).then_some(number)
     };
-    let folder = server.and_then(|e| of(&e.to_string_lossy(), "\\mysql-"));
-    folder.or_else(|| of(&files::text(data.join("mysql_upgrade_history"))?.replace(' ', ""), "\"version\":\""))
+    let history = files::text(data.join("mysql_upgrade_history")).and_then(|t| number(t.replace(' ', "").rsplit_once("\"version\":\"")?.1));
+    let last = || files::text(data.join("mysql_upgrade_info")).and_then(|t| number(t.trim()));
+    history.or_else(last).map(Some).ok_or_else(|| format!("{} doesn't say which MySQL its databases need, nothing was changed", data.display()))
 }
 /// What is in a folder; nothing when it is not there. What can't be read is an error: it would be lost without a word.
 fn list(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {

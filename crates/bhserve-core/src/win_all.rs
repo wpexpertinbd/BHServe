@@ -6,14 +6,13 @@
 
 use crate::change::Change;
 use crate::win_get::say;
-use crate::win_processes::{end_group, port_open, process_list, wait_for, Machine};
+use crate::win_processes::{end_group, process_list, wait_for, Machine};
 use crate::win_rules::{is_php_key, php_key, sites};
 use crate::win_run::{make_folder, Done, Run};
 use crate::windows::{read, settings};
 use crate::{files, Ctx};
 use serde_json::json;
 use std::io::{Read, Write};
-use std::path::Path;
 use std::time::Duration;
 use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
@@ -32,7 +31,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
         return None;
     }
     if words == ["session-ends"] {
-        session_ends(ctx); // what the app does, for the tests
+        session_ends(ctx, &|| true); // what the app does, for the tests
         return Some(0);
     }
     let mut r = Run::new(ctx);
@@ -214,12 +213,15 @@ impl Run {
         if !KEYS.contains(&name) {
             return Err(format!("don't know how to {verb} '{name}'"));
         }
-        if let (false, "mysql" | "mariadb", Some(active)) = (start, name, self.mysql_engine()) {
-            if active != name {
-                return Ok(format!("{name} is not running ({active} is)"));
+        self.alone(|r| {
+            // Asked here: until now another command could still be starting one. Stopping ends whichever runs.
+            let other = match name { "mysql" => "mariadb", "mariadb" => "mysql", _ => "" };
+            let runs = |e: &str| !r.m.running(e, &["mysqld.exe", "mariadbd.exe"]).is_empty();
+            if !start && !other.is_empty() && !runs(name) && runs(other) {
+                return Ok(format!("{name} is not running ({other} is)"));
             }
-        }
-        self.alone(|r| r.command(&[name, verb]))
+            r.command(&[name, verb])
+        })
     }
 
     /// "8.4", "php8.4", "php@8.4", and "php" or "default" for the default one → "8.4".
@@ -337,37 +339,51 @@ impl Run {
 
 /// Windows gives us about five seconds and then names what still runs, with a button to end it. The databases are asked to
 /// close their files, everything else has nothing to lose. No other program is started for it: Windows would refuse.
-pub fn session_ends(ctx: &Ctx) {
+/// `ends`: false when the user kept Windows running after all. True: something was stopped.
+pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> bool {
     let m = Machine::new(ctx);
     // A start that is under way sees itself that Windows ends.
     let databases = || -> Vec<u32> {
         let all = process_list();
-        [("mariadb", &["mysqld.exe", "mariadbd.exe"][..]), ("mysql", &["mysqld.exe"]), ("postgresql", &["postgres.exe"])]
+        [("mariadb", &["mysqld.exe", "mariadbd.exe"][..]), ("mysql", &["mysqld.exe"]), ("postgresql", &["postgres.exe"]), ("mongodb", &["mongod.exe"])]
             .iter()
             .flat_map(|(tool, programs)| m.ours_in(&all, tool, programs))
             .collect()
     };
     let asked = databases();
     for pid in &asked {
-        ask_mysql_to_stop(*pid);
+        // Each hears only its own.
+        let _ = ask_mysql_to_stop(*pid) || tell(&format!("Global\\Mongo_{pid}"));
     }
-    ask_postgres_to_stop(&m.home.join("pgdata"));
+    let postgres = read(m.home.join("pgdata/postmaster.pid")).and_then(|t| t.lines().next()?.trim().parse::<u32>().ok());
+    if let Some(pid) = postgres.filter(|p| m.ours(*p, "postgresql")) {
+        ask_postgres_to_stop(pid);
+    }
 
-    let apps: Vec<u32> = std::fs::read_dir(m.home.join("run")).into_iter().flatten().flatten().filter_map(|f| m.started_by(&f.file_name().to_string_lossy())).collect();
-    end_group(&apps.into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>());
+    let apps = || -> Vec<u32> { std::fs::read_dir(m.home.join("run")).into_iter().flatten().flatten().filter_map(|f| m.started_by(&f.file_name().to_string_lossy())).collect() };
+    end_group(&apps().into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>(), &|p| apps().contains(&p));
     let ours = || -> Vec<u32> { process_list().iter().filter(|p| !p.name.starts_with("bhserve") && m.any_of_ours(p.pid)).map(|p| p.pid).collect() };
-    end_group(&ours().into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>());
+    let now = ours();
+    let ran = !now.is_empty();
+    end_group(&now.into_iter().filter(|p| !asked.contains(p)).collect::<Vec<_>>(), &|p| m.any_of_ours(p));
     if !asked.is_empty() {
-        wait_for(Duration::from_secs(3), || databases().is_empty());
+        wait_for(Duration::from_secs(3), || databases().is_empty() || !ends());
     }
     // What is left, and what somebody started in the meantime.
-    end_group(&ours());
+    if ends() {
+        end_group(&ours(), &|p| m.any_of_ours(p));
+    }
+    ran
 }
 
 /// MariaDB and MySQL wait for this event, as `mysqladmin shutdown` and Windows' services do. Another session's server does
 /// not hear it. True: it was told.
 pub fn ask_mysql_to_stop(pid: u32) -> bool {
-    let name: Vec<u16> = format!("MySQLShutdown{pid}").encode_utf16().chain([0]).collect();
+    tell(&format!("MySQLShutdown{pid}"))
+}
+/// Set an event another program waits for. False: nobody waits for it.
+fn tell(event: &str) -> bool {
+    let name: Vec<u16> = event.encode_utf16().chain([0]).collect();
     // SAFETY: an ended string; the handle is checked and closed once.
     unsafe {
         let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
@@ -380,9 +396,11 @@ pub fn ask_mysql_to_stop(pid: u32) -> bool {
     }
 }
 /// What `pg_ctl stop -m fast` does: signal 2 through the server's own pipe.
-fn ask_postgres_to_stop(data: &Path) {
-    let pid = read(data.join("postmaster.pid")).and_then(|t| t.lines().next()?.trim().parse::<u32>().ok());
-    let Some(pid) = pid.filter(|_| port_open(5432)) else { return };
-    let pipe = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\pgsignal_{pid}"));
-    let _ = pipe.and_then(|mut p| p.write_all(&[2]).and_then(|()| p.read_exact(&mut [0])));
+fn ask_postgres_to_stop(pid: u32) {
+    let ask = std::thread::Builder::new().spawn(move || {
+        let pipe = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\pgsignal_{pid}"));
+        let _ = pipe.and_then(|mut p| p.write_all(&[2]).and_then(|()| p.read_exact(&mut [0])));
+    });
+    // One that does not answer holds up nothing.
+    wait_for(Duration::from_millis(700), || ask.as_ref().map_or(true, |t| t.is_finished()));
 }

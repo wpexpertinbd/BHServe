@@ -17,7 +17,12 @@ esac
 [ "$EUID" = 0 ] || [ -n "${BHSERVE_OLD:-}" ] || case "${1:-}" in start|stop|restart|enable|disable|install|update|uninstall|php|tunnel|helper|loginitem)
   if [ -x "$bh_new" ]; then
     bh_code=0; "$bh_new" "$@" || bh_code=$?
-    case "$bh_code" in 0|1) exit "$bh_code" ;; esac
+    # 64 is an answer: not its command. Anything else but 0 and 1 is a crash, and some of the work can be done already: the
+    # code below must not do it again. Only when it can't even answer does it not run on this computer at all.
+    case "$bh_code" in 0|1) exit "$bh_code" ;; 64|126|127) ;; *)
+      bh_code2=0; "$bh_new" _ >/dev/null 2>&1 || bh_code2=$?
+      if [ "$bh_code2" = 64 ]; then echo "  ✗ the new engine ended unexpectedly ($bh_code) — run: bhserve doctor"; exit 1; fi ;;
+    esac
   fi ;;
 esac
 

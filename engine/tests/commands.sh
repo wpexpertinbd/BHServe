@@ -11,6 +11,8 @@ MAC=no; [ "$(uname)" = Darwin ] && MAC=yes
 P="$T/prefix"; export HOME="$T/home" BHSERVE_HOME="$T/home/.bhserve" BHSERVE_GUI=1 BHSERVE_TEST_PREFIX="$P" BH_T="$T"
 H="$BHSERVE_HOME"; W="$HOME/BHServe/www"
 mkdir -p "$T/engine" "$P/fake" "$P/bin" "$P/etc" "$P/usr/sbin" "$P/usr/bin" "$P/usr/local/bin" "$W/shop"; touch "$T/running" "$T/asked" "$T/old"
+# A release build would work with the real Homebrew of this computer.
+grep -q BHSERVE_TEST_PREFIX "$NEW" || { echo "$NEW is not a development build"; exit 1; }
 cp "$NEW" "$T/engine/bhserve-engine" || exit 1; cp "$ROOT/engine/adminer-login.php" "$T/engine/"
 end() { for f in "$H"/run/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; sleep 0.5; rm -rf "${T:?}"; }
 trap end EXIT
@@ -103,6 +105,15 @@ yes "PHP starts and stops, with and without the @" 'n start php$V | grep "php-fp
 yes "a version that is none" '! n start php@../x > "$T/said" && grep "unknown PHP version" "$T/said"'
 yes "a tool is no server" 'n start fnm | grep "is a tool"'
 yes "an unknown one is refused" '! n start nothing > "$T/said" && grep "unknown target nothing" "$T/said"'
+touch "$T/running"; n start redis >/dev/null; touch "$T/fails-$REDIS"
+yes "one that did not stop is not called restarted" '! n restart redis > "$T/said" && ! grep "redis start$" "$T/said" && runs $REDIS'
+rm "$T/fails-$REDIS"; n stop redis >/dev/null
+
+# ── the script asks the new engine first ──
+mkdir -p "$T/crash"; cp "$ROOT/engine/bhserve" "$ROOT/engine/platform-linux.sh" "$T/crash/"; printf '#!/bin/bash\n[ "$1" = _ ] && exit 64\necho half done; exit 101\n' > "$T/crash/bhserve-engine"; chmod +x "$T/crash/bhserve-engine"
+yes "after a crash the old code does not do it again" '! bash "$T/crash/bhserve" enable nothing-at-all > "$T/said" 2>&1; R=$?; cat "$T/said"; [ $R = 0 ] && grep "ended unexpectedly (101)" "$T/said" && ! grep "unknown service" "$T/said"'
+printf '#!/bin/bash\nexit 101\n' > "$T/crash/bhserve-engine"
+yes "an engine that does not run at all: the old code does it" '! bash "$T/crash/bhserve" enable nothing-at-all > "$T/said" 2>&1; cat "$T/said"; grep "unknown" "$T/said"'
 fresh
 yes "the names are left to the old script" 'n start dnsmasq; grep -x "start dnsmasq" "$T/old" && touch "$T/old-fails" && ! n stop dnsmasq; R=$?; rm -f "$T/old-fails"; [ $R = 0 ]'
 yes "two at once don't get in each other's way" 'n start all > "$T/one" & n start all > "$T/two"; R=$?; wait $! && [ $R = 0 ] && [ "$(get)" = "php says 42" ] && [ "$(pgrep -f "nginx: master.* $H/nginx/nginx.conf" | wc -l | tr -d " ")" = 1 ]'
@@ -130,6 +141,7 @@ if [ $MAC = yes ]; then
   yes "one that was broken before is not touched" 'echo rust > "$T/broken"; fresh; n update mailpit; ! grep reinstall "$T/asked"; R=$?; rm "$T/broken"; [ $R = 0 ]'
   yes "one that can not be repaired is told once" 'echo rust > "$T/hurts"; touch "$T/stays"; n update mailpit > "$T/said"; rm -f "$T/stays" "$T/broken"; [ "$(grep -c "couldn.t repair rust" "$T/said")" = 1 ]'
   yes "update all goes through every one" 'fresh; n update all > "$T/said"; cat "$T/said"; for s in mailpit mkcert fnm redis; do grep -x "upgrade $s" "$T/asked" || exit 1; done; grep "all services updated" "$T/said"'
+  yes "one that does not stop is not removed" 'n start mailpit; touch "$T/fails-mailpit"; fresh; ! n uninstall mailpit > "$T/said"; R=$?; rm "$T/fails-mailpit"; cat "$T/said"; [ $R = 0 ] && ! grep "^uninstall" "$T/asked" && [ -e "$P/bin/mailpit" ]'
   yes "removed: stopped first" 'n start mailpit; fresh; n uninstall mailpit | grep "mailpit uninstalled" && [ "$(sed -n 1p "$T/asked")" = "services stop mailpit" ] && ! runs mailpit && [ ! -e "$P/bin/mailpit" ]'
 fi
 yes "more words than it knows are not its" 'n start nginx extra; [ $? = 64 ]'

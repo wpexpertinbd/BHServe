@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 /// PHP can't be loaded without it, and Windows only says so in a window for every single try.
@@ -57,7 +57,12 @@ impl Run {
     fn read_ini(&self, version: &str) -> Result<(PathBuf, String), String> {
         let ini = self.php_ini(version)?;
         let text = files::bytes(&ini).map_err(|e| format!("could not read {}: {e}", ini.display()))?;
-        Ok((ini, win_ini::raw(&text)))
+        if text.starts_with(&[0xff, 0xfe]) || text.starts_with(&[0xfe, 0xff]) {
+            return Err(format!("{} is saved as UTF-16, which PHP can't read. Save it as UTF-8", ini.display()));
+        }
+        // The mark some editors put before UTF-8: PHP takes it for a part of the first line.
+        let text = win_ini::raw(&text);
+        Ok((ini, text.strip_prefix("\u{ef}\u{bb}\u{bf}").map(str::to_string).unwrap_or(text)))
     }
 
     /// Before every start. Only a missing runtime stops it: PHP also runs without the rest.
@@ -203,6 +208,7 @@ impl Run {
                 if let Err(e) = self.ioncube(&version) {
                     self.heal_log(&format!("php {version}: {e}"));
                 }
+                self.unlock();
             }
             let mut good = self.has_ioncube(&version);
             for _ in 0..tries {
@@ -251,7 +257,7 @@ impl Run {
         }
         let (_, file, sum) = MONGODB.iter().find(|(v, ..)| *v == version).ok_or_else(|| format!("PHP's MongoDB extension needs PHP 8.1 or newer (this is {version})"))?;
         if !library.is_file() {
-            win_get::php_mongodb(&self.m.home, file, sum, &library, "php-mongodb")?;
+            win_get::php_mongodb(&self.m.home, file, sum, &library, &format!("php-mongodb-{version}"))?;
         }
         self.lock()?;
         let (_, text) = self.read_ini(version)?;
@@ -302,7 +308,9 @@ fn page_of(port: u16, page: &Path) -> Option<String> {
     s.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
     s.write_all(&[record(1, &[0, 1, 0, 0, 0, 0, 0, 0]), record(4, &names), record(4, &[]), record(5, &[])].concat()).ok()?;
     let mut said = Vec::new();
-    loop {
+    let until = Instant::now() + Duration::from_secs(15);
+    // The answer is four letters: whatever sends without end is not our page.
+    while said.len() < 100_000 && Instant::now() < until {
         let mut head = [0; 8];
         if s.read_exact(&mut head).is_err() {
             break;

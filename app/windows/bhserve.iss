@@ -94,8 +94,8 @@ begin
   Result := '';
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BHServe.App.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
   for i := 1 to 240 do begin
-    // find ends with 0 when one is in the list.
-    if not Exec(ExpandConstant('{sys}\cmd.exe'), '/c tasklist /NH /FI "IMAGENAME eq bhserve-engine.exe" | find /I "bhserve-engine.exe"', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then Break;
+    // findstr ends with 0 when one is in the list. bhserve.exe too: it works between two calls of the engine.
+    if not Exec(ExpandConstant('{sys}\cmd.exe'), '/c tasklist /NH /FI "IMAGENAME eq bhserve*" | findstr /I /B "bhserve.exe bhserve-engine.exe"', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then Break;
     Sleep(500);
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve.exe',     '', SW_HIDE, ewWaitUntilTerminated, rc);

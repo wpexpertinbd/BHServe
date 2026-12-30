@@ -229,7 +229,19 @@ More careful than before:
 - The Windows installer waits up to two minutes for a running command. A domain ending is only set back when no other
   command changed it meanwhile. A Node or Python app that fails at once is reported (macOS and Linux).
 
-Still open: between asking and deleting, a site's folder is compared by its path, not by what it is.
+Codex reviewed all of it (`gpt-6.3-astra`, High, 2026-12-31): 39 findings. The confirmed ones were fixed, among them:
+databases (also MongoDB) close their files when Windows ends, and what was stopped comes back when the user cancels that;
+ports are checked by their owner for all four databases, in the C# code too; a crashed command is not done a second time by the old code;
+HTTPS is only removed when the site's file can really be changed; certificate and key never get mixed; a server that did
+not stop is not called restarted, and not uninstalled.
+
+Still open, all of it like before 2.6:
+
+- Between asking and deleting, a site's folder is compared by its path, not by what it is.
+- A `php.ini` the user made without BHServe's mark gets BHServe's values at the first start.
+- Two commands that change the domain ending at the same moment on Windows, one of which then fails.
+- A package that was updated but did not start again is a warning, not an error (macOS).
+- `start all` on Linux doesn't say when OpenLiteSpeed did not start (with its real test, 2.7).
 
 Tests: `engine/tests/commands.sh` and `windows/tests/commands.ps1` (needs BHServe's ports free).
 

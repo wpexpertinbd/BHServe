@@ -204,7 +204,7 @@ public sealed class Engine
         }
         // Auto-enable ionCube so encoded apps (WHMCS, etc.) work out of the box on every PHP version.
         // Best-effort: an ionCube loader-download hiccup must never fail the PHP install itself.
-        try { if (ioncube) Php.Ioncube(ver, Out); }
+        try { if (ioncube && !NewDo("php", "ioncube", ver)) Php.Ioncube(ver, Out); }
         catch (Exception ex) { Warn($"ionCube not auto-enabled for php {ver}: {ex.Message} (run later: bhserve php ioncube {ver})"); }
         return exe;
     }

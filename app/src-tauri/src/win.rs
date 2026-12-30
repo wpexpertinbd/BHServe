@@ -9,6 +9,7 @@
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -16,9 +17,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static ENGINE_EXE: OnceLock<PathBuf> = OnceLock::new();
 
-fn spawn_hidden(verb: &str) -> Option<std::process::Child> {
+fn spawn_hidden(words: &str) -> Option<std::process::Child> {
     let exe = ENGINE_EXE.get()?;
-    Command::new(exe).arg(verb).env("BHSERVE_GUI", "1").creation_flags(CREATE_NO_WINDOW).spawn().ok()
+    Command::new(exe).args(words.split(' ')).env("BHSERVE_GUI", "1").creation_flags(CREATE_NO_WINDOW).spawn().ok()
 }
 
 /// Wait for a child at most `limit`, then end it.
@@ -41,7 +42,9 @@ fn run_hidden(verb: &str, limit: Duration) {
 }
 
 /// The shutdown stop, started once when Windows first asks (WM_QUERYENDSESSION).
-static SHUTDOWN_STOP: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+static SHUTDOWN_STOP: std::sync::Mutex<Option<std::thread::JoinHandle<bool>>> = std::sync::Mutex::new(None);
+/// False: the user, or another program, kept Windows running after all.
+static ENDING: AtomicBool = AtomicBool::new(false);
 
 /// `start_services_on_launch` from %LOCALAPPDATA%\BHServe\config\bhserve.json.
 fn starts_services_on_launch() -> bool {
@@ -62,7 +65,9 @@ pub fn init(engine: PathBuf, tray_launch: bool) {
         if starts_services_on_launch() {
             // The page starts the services; give them (and a login's boot storm) time to settle.
             std::thread::sleep(Duration::from_secs(if tray_launch { 90 } else { 20 }));
-            run_hidden("__heal-php", Duration::from_secs(180));
+            if !ENDING.load(SeqCst) {
+                run_hidden("__heal-php", Duration::from_secs(180));
+            }
         }
     });
 }
@@ -80,10 +85,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_QUERYENDSESSION => {
-            // Start stopping now, without blocking the answer.
+            // Start stopping now, without blocking the answer: once Windows ends the servers itself, no database closes its
+            // files any more.
+            ENDING.store(true, SeqCst);
             if let Ok(mut g) = SHUTDOWN_STOP.lock() {
                 if g.is_none() {
-                    *g = std::thread::Builder::new().spawn(|| drop(bhserve_core::Ctx::detect().map(|c| bhserve_core::session_ends(&c)))).ok();
+                    *g = std::thread::Builder::new().spawn(|| bhserve_core::Ctx::detect().is_some_and(|c| bhserve_core::session_ends(&c, &|| ENDING.load(SeqCst)))).ok();
                 }
             }
             1 // never block shutdown
@@ -92,14 +99,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Windows ends the process soon after this returns: give the stop a short, bounded
             // wait (well inside the shutdown budget).
             if wparam != 0 {
-                if let Ok(mut g) = SHUTDOWN_STOP.lock() {
+                if let Ok(g) = SHUTDOWN_STOP.lock() {
                     let start = std::time::Instant::now();
                     while g.as_ref().is_some_and(|t| !t.is_finished()) && start.elapsed() < Duration::from_millis(4500) {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             } else if let Ok(mut g) = SHUTDOWN_STOP.lock() {
-                *g = None; // shutdown was cancelled; a later one may stop again
+                // Cancelled: what was stopped comes back, and a later end may stop it again.
+                ENDING.store(false, SeqCst);
+                if let Some(stop) = g.take() {
+                    std::thread::spawn(move || {
+                        if stop.join().unwrap_or(false) && !ENDING.load(SeqCst) {
+                            run_hidden("start all", Duration::from_secs(180));
+                        }
+                    });
+                }
             }
             0
         }

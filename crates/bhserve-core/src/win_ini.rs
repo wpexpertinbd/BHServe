@@ -52,6 +52,10 @@ fn setting(line: &str) -> Option<(bool, &str, &str)> {
     (!key.is_empty() && !key.contains(BLANK)).then_some((on.is_some(), key, value))
 }
 fn plain(value: &str) -> &str {
+    // Behind a `;` is a comment, but not in a "C:/a;b".
+    if let Some((inside, _)) = value.trim_start_matches(BLANK).strip_prefix('"').and_then(|v| v.split_once('"')) {
+        return inside.trim_matches(BLANK);
+    }
     value.split(';').next().unwrap_or_default().trim_matches(BLANK).trim_matches('"').trim_matches(BLANK)
 }
 /// The value PHP uses: the last line that is on.
@@ -127,7 +131,7 @@ pub fn prepared(text: &str, has: &dyn Fn(&str) -> bool, folders: &[(&str, String
     // Filled in when there is none, or one that is not there (another computer, a Linux /tmp).
     let certificates = certificates.map(|c| ["curl.cainfo", "openssl.cafile"].map(|k| (k, c.to_string()))).into_iter().flatten();
     for (key, path) in folders.iter().cloned().chain(certificates) {
-        let bad = get(&text, key).is_none_or(|v| v.is_empty() || (is_path(v) && !exists(&path_of(v))));
+        let bad = get(&text, key).is_none_or(|v| v.is_empty() || (is_path(v) && String::from_utf8(bytes(v)).is_ok_and(|p| !exists(&p))));
         if bad {
             text = set(&text, key, &format!("\"{}\"", raw(path.replace('\\', "/").as_bytes())));
         }
@@ -144,22 +148,26 @@ fn is_path(v: &str) -> bool {
 
 /// The files the ionCube lines name.
 pub fn loaders(text: &str) -> Vec<String> {
-    let on = text.lines().filter_map(setting).filter(|(off, k, v)| !off && k.eq_ignore_ascii_case("zend_extension") && v.to_ascii_lowercase().contains("ioncube"));
+    let on = text.lines().filter_map(setting).filter(|(off, k, v)| !off && k.eq_ignore_ascii_case("zend_extension") && plain(v).to_ascii_lowercase().contains("ioncube"));
     on.map(|(_, _, v)| path_of(plain(v))).collect()
 }
 /// The loader has to come before OPcache, or it refuses to work. So its line goes into PHP's own file: a file in `conf.d`
 /// is always read after it.
 pub fn with_loader(text: &str, loader: &str) -> String {
-    let value = |l: &str| setting(l).filter(|(off, k, _)| !off && k.eq_ignore_ascii_case("zend_extension")).map(|(_, _, v)| v.to_ascii_lowercase());
+    let value = |l: &str| setting(l).filter(|(off, k, _)| !off && k.eq_ignore_ascii_case("zend_extension")).map(|(_, _, v)| plain(v).to_ascii_lowercase());
     let mut lines: Vec<&str> = text.split_inclusive('\n').filter(|l| value(l).is_none_or(|v| !v.contains("ioncube_loader"))).collect();
     let at = lines.iter().position(|l| value(l).is_some_and(|v| v.contains("opcache"))).unwrap_or(0);
     let line = format!("zend_extension=\"{}\"{}", raw(loader.replace('\\', "/").as_bytes()), if text.contains("\r\n") { "\r\n" } else { "\n" });
     lines.insert(at, &line);
     lines.concat()
 }
-/// Switched on, exactly as BHServe writes it.
+/// Switched on, however it is written: `extension=mongodb`, `extension = "C:/x/ext/php_mongodb.dll" ; mine`.
 pub fn has_extension(text: &str, name: &str) -> bool {
-    text.lines().any(|l| l.trim_end_matches('\r') == format!("extension={name}"))
+    text.lines().filter_map(setting).filter(|(off, k, _)| !off && k.eq_ignore_ascii_case("extension")).any(|(_, _, v)| {
+        let file = plain(v).rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+        let file = file.strip_prefix("php_").unwrap_or(&file);
+        file.strip_suffix(".dll").unwrap_or(file) == name
+    })
 }
 pub fn with_extension(text: &str, name: &str) -> String {
     add_line(text, &format!("extension={name}"))
@@ -271,5 +279,22 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&for_new_build(old.as_bytes(), &has)), new);
         let odd = b"error_log = C:\\Jos\xe9\nextension=x\xe9\n";
         assert_eq!(for_new_build(odd, &has), odd);
+    }
+
+    #[test]
+    fn as_the_user_writes_it() {
+        let one = |t: &str| prepared(&format!("{MARKER}\r\n{t}\r\n"), &|_| true, &[], Some(r"C:\ca.pem"), &|p| p == "D:/CA;Team/b.pem");
+        assert!(one("curl.cainfo = \"D:/CA;Team/b.pem\"").contains("curl.cainfo = \"D:/CA;Team/b.pem\""), "a ; in a folder's name");
+        assert!(one(&format!("curl.cainfo = {}", raw(b"\"D:/Gr\xfcn/b.pem\""))).contains(&raw(b"Gr\xfcn")), "an old code page: we can't look there");
+        assert!(one("curl.cainfo = \"D:/gone/b.pem\"").contains("curl.cainfo = \"C:/ca.pem\""));
+
+        for on in ["extension=mongodb", " extension = \"mongodb\" ; mine", "extension=php_mongodb.dll", "Extension=\"C:\\php\\ext\\php_mongodb.dll\""] {
+            assert!(has_extension(on, "mongodb"), "{on}");
+        }
+        for off in [";extension=mongodb", "extension=mysqli ; not mongodb", "extension=mongodb2", ""] {
+            assert!(!has_extension(off, "mongodb"), "{off}");
+        }
+        let other = "zend_extension=xdebug ; before ioncube_loader_win\r\n";
+        assert!(loaders(other).is_empty() && with_loader(other, r"C:\i\ioncube_loader_win_8.4.dll").contains(other));
     }
 }

@@ -136,10 +136,16 @@ impl Work<'_> {
         if verb == "stop" {
             return stopped;
         }
-        if verb == "restart" {
-            self.wait_until_stopped(&what);
+        if verb == "restart" && !self.wait_until_stopped(&what) {
+            self.run.report.no(format!("{name} did not stop: it still runs as before"));
+            return Err(Failed);
         }
-        self.start(name, &what)
+        // What of everything could not be stopped does not keep the rest from coming back. One alone would be "started" as
+        // the one it was.
+        if stopped.is_err() && !matches!(what, What::All) {
+            return stopped;
+        }
+        self.start(name, &what).and(stopped)
     }
 
     fn start(&mut self, name: &str, what: &What) -> Done {
@@ -370,6 +376,8 @@ impl Work<'_> {
             own_files(&self.ctx.home);
         }
         let _one = half::lock(self.ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
+        // They can have changed while we waited.
+        self.state.config = settings::read(&self.ctx.home)?;
         let place = self.state.place(&self.run.computer)?;
         let mut change = Change::default();
         setup::nginx_main(self.ctx, &place, &mut change, &mut self.run.report)?;
@@ -398,7 +406,7 @@ impl Work<'_> {
 
     fn apache_start(&mut self) -> Done {
         // Up to 1.7.13 asking for Apache's version could start one with Homebrew's settings, on our port.
-        succeeds("pkill", &["-U", &user_id(), "-f", "httpd --version"]);
+        succeeds("pkill", &["-U", &user_id(), "-f", &format!("^{}/.*httpd --version", self.run.computer.prefix)]);
         if let Err(why) = self.apache_files() {
             self.run.report.warn(why);
         }
@@ -409,6 +417,8 @@ impl Work<'_> {
     /// site's subdomains.
     fn apache_files(&mut self) -> Result<(), String> {
         let _one = half::lock(self.ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
+        // They can have changed while we waited.
+        self.state.config = settings::read(&self.ctx.home)?;
         let place = self.state.place(&self.run.computer)?;
         let sites = Sites { home: &self.ctx.home, place: &place, folder: String::new() };
         for name in names_in(&self.ctx.home.join("apache/sites"), "", ".conf") {
@@ -497,14 +507,15 @@ impl Work<'_> {
     }
 
     /// Homebrew says "stopped" before the server is. One that still runs would make the start do nothing.
-    fn wait_until_stopped(&mut self, what: &What) {
+    fn wait_until_stopped(&mut self, what: &What) -> bool {
         let keys: Vec<String> = match what {
             What::All => self.state.installed_rows().into_iter().filter(|(_, r)| matches!(*r, "db" | "cache" | "mail")).map(|(k, _)| k).collect(),
             What::Service(key) => vec![key.clone()],
-            _ => return,
+            _ => return true,
         };
-        until(Duration::from_secs(20), || !keys.iter().any(|k| self.state.service_runs(k)));
+        let gone = until(Duration::from_secs(20), || !keys.iter().any(|k| self.state.service_runs(k)));
         self.state.processes = Processes::now();
+        gone || matches!(what, What::All)
     }
 
     // ── what "start all" starts ─────────────────────────────────────────────
@@ -589,11 +600,11 @@ fn own_files(home: &Path) {
                 from.seek(SeekFrom::Start(size.saturating_sub(20_000_000)))?;
                 std::io::copy(&mut from, &mut std::fs::File::create(&new)?)
             });
-            if copied.is_ok() {
-                let _ = std::fs::rename(&new, file);
-            } else {
-                let _ = std::fs::remove_file(&new);
-                let _ = std::fs::remove_file(file);
+            match copied {
+                Ok(_) => drop(std::fs::rename(&new, file)),
+                // nginx could not write it either, and would not start.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => drop(std::fs::remove_file(file)),
+                Err(_) => drop(std::fs::remove_file(&new)),
             }
         }
     }

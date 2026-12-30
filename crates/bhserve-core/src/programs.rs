@@ -160,18 +160,29 @@ impl Run<'_> {
         let php = php.strip_prefix("php@").unwrap_or(&php);
         let path = format!("{}/bin:{prefix}/opt/php@{php}/bin:{prefix}/bin:/usr/bin:/bin:/usr/sbin:/sbin", self.home_text);
         let authority = self.certificate_authority();
+        let mut begun = Vec::new();
         // The backend first: the frontend may ask it at once.
         for part in ["be", "fe"] {
             let field = |k: &str| get(&format!("{part}_{k}"));
-            self.start_app(&App {
+            let file = format!("node-{name}-{part}");
+            let ran = Processes::now().app(&self.pid_file(&file));
+            let done = self.start_app(&App {
                 title: format!("{name} {part}"),
-                file: format!("node-{name}-{part}"),
+                file: file.clone(),
                 folder: field("dir"),
                 command: field("cmd"),
                 port: field("port"),
                 path: path.clone(),
                 more: vec![("NODE_EXTRA_CA_CERTS", authority.clone())],
-            })?;
+            });
+            if done.is_err() {
+                // Half a site only holds a port.
+                begun.iter().for_each(|f: &String| self.stop_app(f));
+                return done;
+            }
+            if !ran {
+                begun.push(file);
+            }
         }
         self.report.next("web");
         self.report.ok(format!("node site {name} → https://{}  (first request compiles; give it a few seconds)", get("domain")));

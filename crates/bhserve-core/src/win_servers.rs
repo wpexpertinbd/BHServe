@@ -2,10 +2,10 @@
 //! Only on this computer (127.0.0.1), with their data in folders of BHServe's own.
 
 use crate::change::Change;
-use crate::files;
+use crate::{files, win_ini};
 use crate::win_all::ask_mysql_to_stop;
-use crate::win_processes::{age, ask, port_open, port_owner, quiet, remove, wait_for, Said};
-use crate::win_run::{make_folder, with_pid, Done, Run};
+use crate::win_processes::{age, ask, port_open, quiet, remove, wait_for, Said};
+use crate::win_run::{make_folder, may_start, with_pid, Done, Run};
 use crate::windows::read;
 use serde_json::json;
 use std::io::{Read, Seek, SeekFrom};
@@ -45,15 +45,7 @@ impl Run {
     /// The one of ours that answers. Another MySQL on this computer (XAMPP, a Windows service) is never listed, changed
     /// or stopped.
     pub fn mysql_engine(&self) -> Option<&'static str> {
-        if !port_open(MYSQL) {
-            return None;
-        }
-        // Ours can run while another one has the port.
-        let owner = port_owner(MYSQL);
-        ["mariadb", "mysql"].into_iter().find(|e| {
-            let ours = self.m.running(e, &SERVERS);
-            !ours.is_empty() && owner.is_none_or(|p| ours.contains(&p))
-        })
+        ["mariadb", "mysql"].into_iter().find(|e| self.m.has_port(MYSQL, e, &SERVERS))
     }
     pub fn mysql_folder(&self, engine: &str) -> PathBuf {
         self.home(if engine == "mariadb" { "data-mariadb" } else { "data" })
@@ -111,6 +103,7 @@ impl Run {
         done
     }
     fn mysql_start(&self, engine: &str) -> Done {
+        may_start()?;
         match self.mysql_engine() {
             Some(e) if e == engine => {
                 self.choose(engine);
@@ -219,9 +212,10 @@ impl Run {
     // ── PostgreSQL ──────────────────────────────────────────────────────────
 
     pub fn postgres_running(&self) -> bool {
-        port_open(POSTGRES) && !self.m.running("postgresql", &["postgres.exe"]).is_empty()
+        self.m.has_port(POSTGRES, "postgresql", &["postgres.exe"])
     }
     pub fn postgres_start(&mut self) -> Done {
+        may_start()?;
         if self.postgres_running() {
             return Ok("PostgreSQL already running".into());
         }
@@ -264,7 +258,7 @@ impl Run {
     // ── MongoDB ─────────────────────────────────────────────────────────────
 
     pub fn mongo_running(&self) -> bool {
-        port_open(MONGO) && !self.m.running("mongodb", &["mongod.exe"]).is_empty()
+        self.m.has_port(MONGO, "mongodb", &["mongod.exe"])
     }
     pub fn mongo_start(&mut self) -> Done {
         if self.mongo_running() {
@@ -316,7 +310,7 @@ impl Run {
         ["", "8.5", "8.4", "8.3", "8.2", "8.1", "7.4"].iter().find_map(|v| {
             let exe = self.m.find(&format!("php/{}", if v.is_empty() { &default } else { *v }), "php.exe")?;
             let dir = exe.parent()?;
-            let on = read(dir.join("php.ini")).is_some_and(|t| t.lines().any(|l| l == "extension=mongodb"));
+            let on = files::bytes(&dir.join("php.ini")).is_ok_and(|t| win_ini::has_extension(&win_ini::raw(&t), "mongodb"));
             (on && dir.join("ext").join("php_mongodb.dll").is_file()).then_some(exe)
         })
     }
