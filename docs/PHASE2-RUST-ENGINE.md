@@ -249,7 +249,7 @@ Tests: `engine/tests/commands.sh` and `windows/tests/commands.ps1` (needs BHServ
 
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
-Status: **approved 2026-12-31; 2.6 is being made.** It replaces "3.0 = steps 6 + 7" in the tables above.
+Status: **approved 2026-12-31; 2.6.0 released 2026-12-31, next is 2.7.** It replaces "3.0 = steps 6 + 7" in the tables above.
 
 ### What is left
 
