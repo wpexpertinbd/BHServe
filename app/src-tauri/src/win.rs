@@ -9,7 +9,7 @@
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -45,6 +45,32 @@ fn run_hidden(verb: &str, limit: Duration) {
 static SHUTDOWN_STOP: std::sync::Mutex<Option<std::thread::JoinHandle<Vec<Vec<String>>>>> = std::sync::Mutex::new(None);
 /// False: the user, or another program, kept Windows running after all.
 static ENDING: AtomicBool = AtomicBool::new(false);
+/// How often Windows asked. Whoever brings back what ran stops when it asks again.
+static ASKED: AtomicU32 = AtomicU32::new(0);
+/// What still has to come back, in this order.
+static BACK: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
+
+/// The end was cancelled: start what ran, and what an earlier cancelled end had not got to yet.
+fn bring_back(ran: Vec<Vec<String>>, asked: u32) {
+    let again = || ASKED.load(SeqCst) != asked;
+    if let Ok(mut back) = BACK.lock() {
+        let earlier: Vec<_> = back.drain(..).filter(|w| !ran.contains(w)).collect();
+        *back = ran.into_iter().chain(earlier).collect();
+    }
+    while let Some(words) = BACK.lock().ok().and_then(|b| b.first().cloned()) {
+        if again() {
+            return;
+        }
+        run_hidden(&words.join(" "), Duration::from_secs(60));
+        if let Ok(mut back) = BACK.lock() {
+            // Asked in the meantime: Windows may have ended it again.
+            if again() {
+                return;
+            }
+            back.retain(|w| *w != words);
+        }
+    }
+}
 
 /// `start_services_on_launch` from %LOCALAPPDATA%\BHServe\config\bhserve.json.
 fn starts_services_on_launch() -> bool {
@@ -88,6 +114,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Start stopping now, without blocking the answer: once Windows ends the servers itself, no database closes its
             // files any more.
             ENDING.store(true, SeqCst);
+            ASKED.fetch_add(1, SeqCst);
             if let Ok(mut g) = SHUTDOWN_STOP.lock() {
                 if g.is_none() {
                     *g = std::thread::Builder::new().spawn(|| bhserve_core::Ctx::detect().map(|c| bhserve_core::session_ends(&c, &|| ENDING.load(SeqCst))).unwrap_or_default()).ok();
@@ -109,14 +136,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // Cancelled: what was stopped comes back, and a later end may stop it again.
                 ENDING.store(false, SeqCst);
                 if let Some(stop) = g.take() {
-                    std::thread::spawn(move || {
-                        for words in stop.join().unwrap_or_default() {
-                            if ENDING.load(SeqCst) {
-                                return;
-                            }
-                            run_hidden(&words.join(" "), Duration::from_secs(60));
-                        }
-                    });
+                    let asked = ASKED.load(SeqCst);
+                    std::thread::spawn(move || bring_back(stop.join().unwrap_or_default(), asked));
                 }
             }
             0

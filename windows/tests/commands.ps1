@@ -46,6 +46,8 @@ try {
     Check "its file" ((Run php ini $Php) -eq 0 -and $script:said -match "php\.ini$")
     [IO.File]::WriteAllText($ini, $text.Replace("memory_limit = 1024M", "memory_limit = 3G"))
     Check "the user's value stays" ((Run php reload $Php) -eq 0 -and (Get-Content $ini -Raw) -match "(?m)^memory_limit = 3G\r?$")
+    [IO.File]::WriteAllText($ini, [IO.File]::ReadAllText($ini), [Text.UTF8Encoding]::new($true))
+    Check "an editor's mark at its start goes, the rest stays" ((Run php reload $Php) -eq 0 -and [IO.File]::ReadAllBytes($ini)[0] -ne 0xEF -and (Get-Content $ini -Raw) -match "(?m)^memory_limit = 3G\r?$")
     Check "the versions" ((Run php status) -eq 0 -and $script:said -match "^ok $([regex]::Escape($Php)) +running +ionCube: no$")
 
     # ionCube. Not every new PHP has one yet.
@@ -74,7 +76,9 @@ try {
 
     # The user cancels it: what ran comes back, nothing else.
     Run start all | Out-Null; Run stop redis | Out-Null; $before = (Ours | ForEach-Object Name | Sort-Object -Unique) -join " "
-    Run session-ends cancelled | Out-Null; $again = $script:said -split "`n" | ForEach-Object { $_ -replace "^info ", "" }
+    Set-Content "$h\run\tunnel-gone.pid" 999999
+    Run session-ends cancelled | Out-Null; Check "a tunnel that had ended is not opened again" ($script:said -match "start mariadb" -and $script:said -notmatch "tunnel")
+    Remove-Item "$h\run\tunnel-gone.pid" -ErrorAction SilentlyContinue; $again = $script:said -split "`n" | ForEach-Object { $_ -replace "^info ", "" }
     Check "cancelled: the databases are gone before it goes on" (-not (Ours) -and $again -contains "start mariadb" -and $again -contains "start php@$Php" -and $again -notcontains "start redis")
     foreach ($c in $again) { $w = $c -split " "; Run @w | Out-Null }
     Check "and all of it comes back" (((Ours | ForEach-Object Name | Sort-Object -Unique) -join " ") -eq $before -and (Up 3306))

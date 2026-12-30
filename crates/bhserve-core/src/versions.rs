@@ -131,9 +131,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
-        let f = dir.join(name);
-        std::fs::write(&f, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Put there by another program: a test next to this one that starts something would hold a file written here open for
+        // a moment, and Linux starts no program that is open for writing.
+        let (f, new) = (dir.join(name), dir.join("new"));
+        std::fs::write(&new, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Command::new("cp").args([&new, &f]).status().unwrap().success());
         f
     }
 

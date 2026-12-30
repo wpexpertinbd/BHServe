@@ -15,6 +15,8 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 /// PHP can't be loaded without it, and Windows only says so in a window for every single try.
 const RUNTIME: &str = "vcruntime140.dll";
+/// UTF-8's mark, as the raw text has it.
+const MARK: &str = "\u{ef}\u{bb}\u{bf}";
 
 /// The makers' builds of the MongoDB extension for our PHP (NTS, x64).
 const MONGODB: &[(&str, &str, &str)] = &[
@@ -60,13 +62,14 @@ impl Run {
         if text.starts_with(&[0xff, 0xfe]) || text.starts_with(&[0xfe, 0xff]) {
             return Err(format!("{} is saved as UTF-16, which PHP can't read. Save it as UTF-8", ini.display()));
         }
-        // The mark some editors put before UTF-8: PHP takes it for a part of the first line.
+        // Only read here: not everybody who asks has the lock.
         let text = win_ini::raw(&text);
-        if let Some(rest) = text.strip_prefix("\u{ef}\u{bb}\u{bf}") {
-            save(&ini, rest)?;
-            return Ok((ini, rest.to_string()));
-        }
-        Ok((ini, text))
+        Ok((ini, text.strip_prefix(MARK).map(str::to_string).unwrap_or(text)))
+    }
+    /// Under the lock. The mark some editors put before UTF-8 goes: PHP takes it for a part of the first line.
+    fn save_ini(&self, ini: &Path, was: &str, new: &str) -> Result<(), String> {
+        let marked = files::bytes(ini).is_ok_and(|b| win_ini::raw(&b).starts_with(MARK));
+        if new == was && !marked { Ok(()) } else { save(ini, new) }
     }
 
     /// Before every start. Only a missing runtime stops it: PHP also runs without the rest.
@@ -86,7 +89,7 @@ impl Run {
             let folders = [("session.save_path", path(&sessions)), ("upload_tmp_dir", path(&tmp)), ("sys_temp_dir", path(&tmp))];
             let has = |name: &str| ["php_", ""].iter().any(|p| folder.join("ext").join(format!("{p}{name}.dll")).is_file());
             let new = win_ini::prepared(&text, &has, &folders, certificates.map(|c| path(&c)).as_deref(), &|p| Path::new(p).exists());
-            if new == text { Ok(()) } else { save(&ini, &new) }
+            self.save_ini(&ini, &text, &new)
         });
         if let Err(why) = done {
             self.report.warn(format!("php {version}: {why}"));
@@ -272,12 +275,13 @@ impl Run {
         }
         self.lock()?;
         let (_, text) = self.read_ini(version)?;
-        if !win_ini::has_extension(&text, "mongodb") {
-            save(&ini, &win_ini::with_extension(&text, "mongodb"))?;
-        }
+        let new = if win_ini::has_extension(&text, "mongodb") { text.clone() } else { win_ini::with_extension(&text, "mongodb") };
+        self.save_ini(&ini, &text, &new)?;
         if let Err(why) = loaded() {
-            // Never leave a PHP that complains at every start.
-            save(&ini, &text)?;
+            // Never leave a PHP that complains at every start. What the user wrote in the meantime stays.
+            if new != text && files::bytes(&ini).is_ok_and(|b| b == win_ini::bytes(&new)) {
+                save(&ini, &text)?;
+            }
             return Err(format!("PHP {version} can't load the MongoDB extension (see its line in {}):\n{why}", ini.display()));
         }
         self.report.ok(&done);

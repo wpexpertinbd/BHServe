@@ -196,8 +196,9 @@ impl Run {
         let servers = servers.iter().filter(|(tool, programs)| runs(tool, programs)).map(|(tool, _)| tool.to_string());
         let php = self.php_versions().into_iter().filter(|v| runs(&format!("php/{v}"), &["php-cgi.exe"])).map(|v| format!("php@{v}"));
         let mut v: Vec<Vec<String>> = servers.chain(php).map(|s| vec!["start".into(), s]).collect();
-        // What is open to the internet comes last.
-        v.extend(self.apps().into_iter().rev().map(|(kind, name)| vec![match kind { "node-app" => "nodesite", "python-app" => "pysite", _ => "tunnel" }.into(), "start".into(), name]));
+        // What is open to the internet comes last, and only when it was: a tunnel that ended by itself left its file.
+        let open = |kind: &str, name: &str| kind != "tunnel" || self.m.started_by(&format!("tunnel-{name}.pid")).is_some();
+        v.extend(self.apps().into_iter().rev().filter(|(kind, name)| open(kind, name)).map(|(kind, name)| vec![match kind { "node-app" => "nodesite", "python-app" => "pysite", _ => "tunnel" }.into(), "start".into(), name]));
         v
     }
 
