@@ -87,10 +87,18 @@ pub fn sources(key: &str, version: &str, installed: bool) -> Result<Vec<Source>,
                 None => vec![known],
             }
         }
-        "mysql" => newest(end_of_life("mysql", ""), "9.7.1", &|v| {
-            let series: Vec<&str> = v.split('.').take(2).collect();
-            Source::new(format!("https://dev.mysql.com/get/Downloads/MySQL-{}/mysql-{v}-winx64.zip", series.join(".")))
-        })?,
+        "mysql" => {
+            let address = |v: &str| {
+                let series: Vec<&str> = v.split('.').take(2).collect();
+                Source::new(format!("https://dev.mysql.com/get/Downloads/MySQL-{}/mysql-{v}-winx64.zip", series.join(".")))
+            };
+            if version.is_empty() {
+                newest(end_of_life("mysql", ""), "9.7.1", &address)?
+            } else {
+                // MySQL can't always open the databases of an earlier first number, and never goes back.
+                vec![address(&end_of_life("mysql", version).ok_or_else(|| format!("the newest MySQL {version} is unknown (no connection?)"))?)]
+            }
+        }
         // The number behind the version is the maker's build; 1 is the usual one.
         "postgresql" => {
             let address = |v: &str| Source::new(format!("https://get.enterprisedb.com/postgresql/postgresql-{v}-1-windows-x64-binaries.zip"));

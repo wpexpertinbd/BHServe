@@ -54,6 +54,11 @@ impl Report {
     pub fn no(&mut self, text: impl AsRef<str>) {
         self.line("no", text.as_ref());
     }
+    /// One of several things did not work; the others go on.
+    #[cfg(windows)]
+    pub fn failed(&mut self, text: impl AsRef<str>) {
+        self.line("failed", text.as_ref());
+    }
     /// One part of the answer to "what would be deleted?".
     pub fn plan(&mut self, part: &str, text: &str) {
         self.line(&format!("plan_{part}"), text);

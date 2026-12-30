@@ -87,11 +87,17 @@ Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN BHServeIonRestart"; 
 // Force-close BHServe before installing. The GUI hides-to-tray on close (so the Restart Manager
 // can't reliably close it), so we kill it outright here, just before files are copied. The servers
 // (nginx/php/mariadb/...) run as separate processes and keep your sites up; the GUI relaunches via [Run].
+// A command that is still working (a download, a database backup) gets two minutes to end by itself.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var rc: Integer;
+var rc, i: Integer;
 begin
   Result := '';
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BHServe.App.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  for i := 1 to 240 do begin
+    // find ends with 0 when one is in the list.
+    if not Exec(ExpandConstant('{sys}\cmd.exe'), '/c tasklist /NH /FI "IMAGENAME eq bhserve-engine.exe" | find /I "bhserve-engine.exe"', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then Break;
+    Sleep(500);
+  end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve.exe',     '', SW_HIDE, ewWaitUntilTerminated, rc);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve-engine.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
   Sleep(700);   // let the file handles release before the copy

@@ -70,6 +70,14 @@ pub fn json(url: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&text(url)?).map_err(|e| format!("{url} gave no usable answer: {e}"))
 }
 
+/// Something a start can do without: it must not hold it up for long.
+#[cfg(windows)]
+pub fn text_soon(url: &str) -> Result<String, String> {
+    let mut c = curl(url, As::BHServe)?;
+    c.args(["--connect-timeout", "5", "--max-time", "20", "--retry", "0", "--max-filesize", "4194304"]).arg(url);
+    output(c, "curl").map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// A file, however long it takes, as long as something still comes. Nothing is left when it fails.
 pub fn file(url: &str, to: &Path, who: As) -> Result<(), String> {
     make_folder(to.parent())?;

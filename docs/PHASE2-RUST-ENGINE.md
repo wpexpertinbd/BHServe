@@ -206,6 +206,33 @@ More careful than before:
 Tests: `engine/tests/downloads.sh` (real downloads by both engines, and downloads that go wrong), the live address test
 (`cargo test -p bhserve-core every_address -- --ignored`), and the real installs on Windows in CI.
 
+## Step 6, first part (version 2.6): where the cut is
+
+Whole commands move, not only the parts of them. The old engine asks the new one first; exit code 64 still means "not mine".
+
+- macOS and Linux (`commands.rs`, `packages.rs`, `setup.rs`): `start`, `stop`, `restart`, `enable`, `disable` for one or
+  all, the first setup, `nginx.conf` (now under the lock), certificates of sites, php.ini, ionCube on macOS, the list of
+  tunnels, opening at login, and on macOS `brew` for install, update and uninstall.
+- Windows (`win_all.rs`, `win_php.rs`, `win_ini.rs`; `bhserve-engine _do -- WORDS`): the same, with PHP's repair, its
+  MongoDB extension, and the stop when Windows ends the session.
+- Stays in the old engine until 2.7: everything with the administrator (apt, systemd, names, ports, trust), OpenLiteSpeed,
+  `bootstrap`, `mailpit setup`, the setup of MongoDB's login and of the web tools, `db fast`, and the tunnel's download on Linux.
+
+More careful than before:
+
+- When one program can't start or stop, the others go on, and the command says which one it was and fails.
+- Windows shuts down: the app itself asks the databases to close their files and ends the rest. Before, it started
+  `bhserve.exe` for this, which Windows may refuse at that moment. Nothing new is started while Windows ends.
+- MySQL on Windows is updated inside its first number (9.x): it can't always open older databases, and never goes back.
+- Installing PHP's MongoDB extension and updating the same PHP wait for each other.
+- A database port on Windows counts as ours only when our program has it, not another MySQL (XAMPP, a Windows service).
+- The Windows installer waits up to two minutes for a running command. A domain ending is only set back when no other
+  command changed it meanwhile. A Node or Python app that fails at once is reported (macOS and Linux).
+
+Still open: between asking and deleting, a site's folder is compared by its path, not by what it is.
+
+Tests: `engine/tests/commands.sh` and `windows/tests/commands.ps1` (needs BHServe's ports free).
+
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
 Status: **approved 2026-12-31; 2.6 is being made.** It replaces "3.0 = steps 6 + 7" in the tables above.

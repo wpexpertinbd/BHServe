@@ -32,7 +32,7 @@ public sealed class EngineAnswer
 
 /// <summary>
 /// The new engine (Rust, crates/bhserve-core), beside this program. The commands that have moved are done by it; what needs
-/// the administrator, downloads and the order of "Start all" stay here (docs/PHASE2-RUST-ENGINE.md).
+/// the administrator stays here (docs/PHASE2-RUST-ENGINE.md).
 /// Every call can answer null: it is not there, can't run here, or does not know the command. Then nothing has happened
 /// and the code of before does it.
 /// </summary>
@@ -58,11 +58,16 @@ public static class NewEngine
         (false, var why) => throw new BhException(why),
     };
 
+    /// <summary>A whole command. Every line is said when it comes: "Start all" takes a while. Null = the old code has to do it.</summary>
+    public static EngineAnswer? Do(Action<string, string> say, params string[] words) => Follow("_do", null, null, say, words);
+
     /// <summary>Downloads and installs, as long as it takes. When the new files are made and tried out, <paramref name="ready"/>
     /// ends what still uses the old ones; if that fails, nothing is changed.</summary>
-    public static EngineAnswer? Get(Action? ready, Action<double>? progress, params string[] words)
+    public static EngineAnswer? Get(Action? ready, Action<double>? progress, params string[] words) => Follow("_get", ready, progress, null, words);
+
+    private static EngineAnswer? Follow(string door, Action? ready, Action<double>? progress, Action<string, string>? say, string[] words)
     {
-        if (Prepared("_get", "", words) is not { } psi) return null;
+        if (Prepared(door, "", words) is not { } psi) return null;
         psi.CreateNoWindow = true;
         psi.RedirectStandardInput = psi.RedirectStandardOutput = psi.RedirectStandardError = true;
         Process? p;
@@ -83,7 +88,11 @@ public static class NewEngine
                     p.StandardInput.Close();   // without "go" it gives up
                 }
                 else if (line.StartsWith("pct ")) { if (double.TryParse(line[4..], CultureInfo.InvariantCulture, out var n)) progress?.Invoke(n); }
-                else said.Append(line).Append('\n');
+                else
+                {
+                    said.Append(line).Append('\n');
+                    if (line.Split(' ', 2) is [var kind, var text]) say?.Invoke(kind, text);
+                }
             }
             p.WaitForExit();
             if (stopped is not null) throw stopped;

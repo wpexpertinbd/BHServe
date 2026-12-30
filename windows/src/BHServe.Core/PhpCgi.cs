@@ -392,6 +392,12 @@ public static class PhpCgi
         // restart. Killing is not the problem; racing the kill with a respawn is.
         if (ShutdownGuard.IsShuttingDown) return false;
 
+        if (NewEngine.Start("php", "start", version) is { } done)
+        {
+            if (!done.ok) Heal(done.msg);
+            return done.ok;
+        }
+
         // Refuse to launch when the Microsoft VC runtime is missing. php-cgi.exe would fail in the
         // OS loader and Windows pops a modal "VCRUNTIME140.dll was not found" error — once per spawn,
         // so the heal loop turns it into a dialog storm — while every site 502s with no clue why.
@@ -405,12 +411,6 @@ public static class PhpCgi
         // BHServe's php.ini defaults (uploads, OPcache, realpath cache), once per file: see PhpIni.
         EnsureCaBundle();
         PhpIni.Prepare(Path.GetDirectoryName(exe)!, CaBundlePath);
-        if (NewEngine.Start("php", "start", version) is { } done)
-        {
-            if (!done.ok) Heal(done.msg);
-            return done.ok;
-        }
-
         var port = PortFor(version);
         // A php-cgi of ours that we lost track of still has the port: the new one could not start.
         if (Listening(port)) Stop(version);

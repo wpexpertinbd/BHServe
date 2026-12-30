@@ -88,6 +88,37 @@ pub fn process_list() -> Vec<Process> {
     v
 }
 
+/// End these and everything they started, all at the same moment, and give them a second to go.
+pub fn end_group(pids: &[u32]) {
+    let all = process_list();
+    let rights = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+    let mut tree: Vec<(u32, Handle)> = pids.iter().filter_map(|p| Some((*p, open(*p, rights)?))).collect();
+    let mut next = 0;
+    while let Some(parent) = tree.get(next).map(|(p, _)| *p) {
+        next += 1;
+        add_children(&all, parent, rights, &mut tree);
+    }
+    for (_, h) in &tree {
+        // SAFETY: a valid handle with the right to end the process.
+        unsafe { TerminateProcess(h.0, 1) };
+    }
+    let until = Instant::now() + Duration::from_secs(1);
+    for (_, h) in &tree {
+        let left = until.saturating_duration_since(Instant::now()).as_millis() as u32;
+        // SAFETY: a valid handle with the right to wait for the process.
+        unsafe { WaitForSingleObject(h.0, left) };
+    }
+}
+/// One that began before its "parent" got the number of an earlier program.
+fn add_children(all: &[Process], parent: u32, rights: u32, tree: &mut Vec<(u32, Handle)>) {
+    let born = start_of(parent);
+    for p in all.iter().filter(|p| p.parent == parent && p.pid != 0) {
+        if tree.iter().all(|(t, _)| *t != p.pid) && start_of(p.pid) >= born {
+            tree.extend(open(p.pid, rights).map(|h| (p.pid, h)));
+        }
+    }
+}
+
 /// End a program with everything it started, and wait until it is gone. `still` is asked once more while the number can't
 /// go to another program any more.
 fn end(pid: u32, still: impl Fn(u32) -> bool) -> bool {
@@ -96,18 +127,13 @@ fn end(pid: u32, still: impl Fn(u32) -> bool) -> bool {
     if !still(pid) {
         return true;
     }
-    // Its children, theirs, and so on. One that began before its "parent" got the number of an earlier program.
+    // Its children, theirs, and so on.
     let all = process_list();
     let mut tree = vec![(pid, first)];
     let mut next = 0;
     while let Some(parent) = tree.get(next).map(|(p, _)| *p) {
         next += 1;
-        let born = start_of(parent);
-        for p in all.iter().filter(|p| p.parent == parent && p.pid != 0) {
-            if tree.iter().all(|(t, _)| *t != p.pid) && start_of(p.pid) >= born {
-                tree.extend(open(p.pid, rights).map(|h| (p.pid, h)));
-            }
-        }
+        add_children(&all, parent, rights, &mut tree);
     }
     for (_, h) in &tree {
         // SAFETY: a valid handle with the right to end the process.
@@ -125,6 +151,29 @@ pub fn port_open(port: i64) -> bool {
     u16::try_from(port).ok().filter(|p| *p > 0).is_some_and(|p| {
         TcpStream::connect_timeout(&([127, 0, 0, 1], p).into(), Duration::from_millis(400)).is_ok()
     })
+}
+/// The program that gets a connection to 127.0.0.1 on this port. None: Windows does not say.
+pub fn port_owner(port: i64) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER};
+    const IPV4: u32 = 2;
+    let port = u16::try_from(port).ok()?;
+    let mut size: u32 = 0;
+    let mut table: Vec<u32> = Vec::new();
+    for _ in 0..5 {
+        // It can have grown since it was asked for its size.
+        table = vec![0; (size as usize / 4) + 64];
+        size = u32::try_from(table.len() * 4).ok()?;
+        // SAFETY: the buffer is as long as `size` says, and aligned for the numbers the table is made of.
+        match unsafe { GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, IPV4, TCP_TABLE_OWNER_PID_LISTENER, 0) } {
+            0 => break,
+            _ => table.clear(),
+        }
+    }
+    let count = *table.first()? as usize;
+    let rows = || table.get(1..).unwrap_or_default().as_chunks::<6>().0.iter().take(count);
+    // State, address, port (both as on the network), the other side's two, the program.
+    let at = |address: u32| rows().find_map(|[_, a, p, _, _, pid]| (*a == address && u16::from_be(*p as u16) == port).then_some(*pid));
+    at(u32::from_ne_bytes([127, 0, 0, 1])).or_else(|| at(0))
 }
 pub fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + limit;
@@ -163,6 +212,16 @@ impl Machine {
         self.bins.iter().map(|b| b.join(tool)).any(|dir| {
             is_under(&path, &dir.to_string_lossy()) || dir.canonicalize().is_ok_and(|d| is_under(&path, &d.to_string_lossy()))
         })
+    }
+    /// Does it run from BHServe's own folder, or from the programs that came with the app?
+    pub fn any_of_ours(&self, pid: u32) -> bool {
+        let Some(path) = program_of(pid) else { return false };
+        self.bins.iter().chain([&self.home]).any(|d| is_under(&path, &d.to_string_lossy()) || d.canonicalize().is_ok_and(|d| is_under(&path, &d.to_string_lossy())))
+    }
+    /// The app of the user, or the tunnel, a run file was written for.
+    pub fn started_by(&self, file: &str) -> Option<u32> {
+        let kind = ["nodesite-", "pysite-"].iter().any(|k| file.starts_with(k)) && file.ends_with(".json");
+        if kind { self.app(file) } else if file.starts_with("tunnel-") && file.ends_with(".pid") { self.started(file, |t| t.trim().parse().ok()) } else { None }
     }
     pub fn ours_in(&self, all: &[Process], tool: &str, programs: &[&str]) -> Vec<u32> {
         all.iter().filter(|p| programs.contains(&p.name.as_str()) && self.ours(p.pid, tool)).map(|p| p.pid).collect()

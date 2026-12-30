@@ -77,6 +77,11 @@ public static class MongoPhp
     public static void Ensure(string version, Action<string> log)
     {
         if (Has(version)) return;
+        if (NewEngine.Do((kind, text) => { if (kind == "ok") log(text); }, "php", "mongodb", version) is { } a)
+        {
+            if (!a.Ok) throw new BhException(a.Why);
+            return;
+        }
         if (PathsFor(version) is not { } p) throw new BhException($"php {version} is not installed");
         if (!Builds.TryGetValue(version, out var b)) throw new BhException($"PHP's MongoDB extension needs PHP 8.1 or newer (this is {version})");
         if (!File.Exists(p.dll)) Downloader.InstallMongoExtension(b.file, b.sha, p.dll).GetAwaiter().GetResult();

@@ -42,6 +42,8 @@ yes "one that does not listen is ended too" 'b nodesite_start deaf; sleep 0.3; P
 sleep 304 & OTHER=$!
 yes "another program with the old number is left alone" 'b nodesite_start shop; b nodesite_stop shop; echo $OTHER > "$H/run/node-shop-fe.pid"; echo "Mon Dec  8 21:00:00 2025" > "$H/run/node-shop-fe.pid.at"; b nodesite_stop shop; ps -p $OTHER'
 app gone "$W/none" "sleep 305" "" ""
+app wrong "$W/a b" "exit 3" "" ""
+yes "one that ends at once is told" '! b nodesite_start wrong > "$T/said" && grep "ended right after its start" "$T/said" && [ ! -e "$H/run/node-wrong-fe.pid" ]'
 yes "a missing folder is told" '! b nodesite_start gone > "$T/said" && grep "dir not found" "$T/said"'
 yes "a name that leads out of the folder" '! b nodesite_start ../x && ! b nodesite_start ""'
 mkdir -p "$W/py/.venv/bin"; printf '#!/bin/sh\necho "own python $PORT"; exec sleep 306\n' > "$W/py/.venv/bin/python"; chmod +x "$W/py/.venv/bin/python"

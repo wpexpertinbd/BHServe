@@ -3,7 +3,8 @@
 //!   otherwise php-cgi.exe workers hold up shutdown with "this app is preventing shutdown";
 //! - after a launch that starts services, one ionCube verify-and-heal pass;
 //! - the idempotent "localhost → 127.0.0.1" DB-host repair for imported sites.
-//! All of it runs the engine's own hidden verbs (`__shutdown-stop`, `__heal-php`, `__dbhost-fix`).
+//! The first is done right here: Windows lets no new program start while it shuts down. The others are hidden verbs of the
+//! engine (`__heal-php`, `__dbhost-fix`).
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -20,8 +21,8 @@ fn spawn_hidden(verb: &str) -> Option<std::process::Child> {
     Command::new(exe).arg(verb).env("BHSERVE_GUI", "1").creation_flags(CREATE_NO_WINDOW).spawn().ok()
 }
 
-/// Wait for a child at most `limit`; `kill` it after that if asked.
-fn wait_for(child: &mut std::process::Child, limit: Duration, kill: bool) {
+/// Wait for a child at most `limit`, then end it.
+fn wait_for(child: &mut std::process::Child, limit: Duration) {
     let start = std::time::Instant::now();
     while start.elapsed() < limit {
         if let Ok(Some(_)) = child.try_wait() {
@@ -29,20 +30,18 @@ fn wait_for(child: &mut std::process::Child, limit: Duration, kill: bool) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    if kill {
-        let _ = child.kill();
-    }
+    let _ = child.kill();
 }
 
 /// Run one hidden engine verb, no console window; waits at most `limit`.
 fn run_hidden(verb: &str, limit: Duration) {
     if let Some(mut c) = spawn_hidden(verb) {
-        wait_for(&mut c, limit, true);
+        wait_for(&mut c, limit);
     }
 }
 
 /// The shutdown stop, started once when Windows first asks (WM_QUERYENDSESSION).
-static SHUTDOWN_STOP: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+static SHUTDOWN_STOP: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
 /// `start_services_on_launch` from %LOCALAPPDATA%\BHServe\config\bhserve.json.
 fn starts_services_on_launch() -> bool {
@@ -81,22 +80,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_QUERYENDSESSION => {
-            // Start stopping now, without blocking the answer (same moment the WinUI app's
-            // SessionEnding handler ran). The verb stops PHP first, then the rest.
+            // Start stopping now, without blocking the answer.
             if let Ok(mut g) = SHUTDOWN_STOP.lock() {
                 if g.is_none() {
-                    *g = spawn_hidden("__shutdown-stop");
+                    *g = std::thread::Builder::new().spawn(|| drop(bhserve_core::Ctx::detect().map(|c| bhserve_core::session_ends(&c)))).ok();
                 }
             }
             1 // never block shutdown
         }
         WM_ENDSESSION => {
             // Windows ends the process soon after this returns: give the stop a short, bounded
-            // wait (well inside the shutdown budget), and never kill it — it keeps running on its own.
+            // wait (well inside the shutdown budget).
             if wparam != 0 {
                 if let Ok(mut g) = SHUTDOWN_STOP.lock() {
-                    if let Some(c) = g.as_mut() {
-                        wait_for(c, Duration::from_secs(4), false);
+                    let start = std::time::Instant::now();
+                    while g.as_ref().is_some_and(|t| !t.is_finished()) && start.elapsed() < Duration::from_millis(4500) {
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             } else if let Ok(mut g) = SHUTDOWN_STOP.lock() {

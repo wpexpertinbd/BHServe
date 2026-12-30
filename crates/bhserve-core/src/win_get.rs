@@ -24,6 +24,12 @@ pub fn say(line: &str) {
     let _ = out.write_all(format!("{line}\n").as_bytes()).and_then(|()| out.flush());
 }
 
+/// Two that write the same folder wait for each other. A step with the servers can follow while it is held, never the other
+/// way round.
+pub fn one(home: &Path, what: &str) -> Result<fs::File, String> {
+    files::lock(home, &format!("get-{what}.lock")).map_err(|e| format!("another download of BHServe can't be waited for: {e}"))
+}
+
 /// None: not a command that has moved, bhserve.exe does all of it.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     let words: Vec<&str> = args.strip_prefix(&["--".to_string()])?.iter().map(String::as_str).collect();
@@ -39,10 +45,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     };
     prepare();
     let home = ctx.home.as_path();
-    // Two that write the same folder wait for each other.
-    let one = if what.is_empty() { Ok(None) } else { files::lock(home, &format!("get-{what}.lock")).map(Some) };
+    let one = if what.is_empty() { Ok(None) } else { one(home, &what).map(Some) };
     let done = match (one, words.as_slice()) {
-        (Err(e), _) => Err(format!("another download of BHServe can't be waited for: {e}")),
+        (Err(e), _) => Err(e),
         (_, ["install", key]) => install(ctx, key, "", &what),
         (_, ["install", key, version]) => install(ctx, key, version, &what),
         (_, ["ioncube", vc]) => ioncube(home, vc, &what),
@@ -77,7 +82,11 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
     place.mend()?;
     let installed = Machine::new(ctx).find(&folder.to_string_lossy(), exe).is_some();
     let update = installed || place.dir.is_dir();
-    let series = if key == "postgresql" { postgresql_series(&home.join("pgdata"))? } else { None };
+    let series = match key {
+        "postgresql" => postgresql_series(&home.join("pgdata"))?,
+        "mysql" => mysql_series(Machine::new(ctx).find(key, exe).as_deref(), &home.join("data")),
+        _ => None,
+    };
     let work = Work::new(home, name)?;
     let mut tries = sources(key, series.as_deref().unwrap_or(version).trim(), installed)?;
     let mut why = Vec::new();
@@ -111,6 +120,16 @@ fn postgresql_series(data: &Path) -> Result<Option<String>, String> {
     }
     let series = files::text(data.join("PG_VERSION")).map(|v| v.trim().to_string()).filter(|v| fetch::is_version(v));
     series.map(Some).ok_or_else(|| format!("{} doesn't say which PostgreSQL its databases need, nothing was changed", data.display()))
+}
+/// The first number of the MySQL that is there ("9"), or that last had these databases. None: it doesn't matter yet.
+fn mysql_series(server: Option<&Path>, data: &Path) -> Option<String> {
+    let of = |text: &str, before: &str| {
+        let rest = text.rsplit_once(before)?.1;
+        let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (!number.is_empty() && rest.get(number.len()..)?.starts_with('.')).then_some(number)
+    };
+    let folder = server.and_then(|e| of(&e.to_string_lossy(), "\\mysql-"));
+    folder.or_else(|| of(&files::text(data.join("mysql_upgrade_history"))?.replace(' ', ""), "\"version\":\""))
 }
 /// What is in a folder; nothing when it is not there. What can't be read is an error: it would be lost without a word.
 fn list(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
@@ -249,6 +268,10 @@ fn only(dir: &Path, exe: &str) {
 // ── for PHP ─────────────────────────────────────────────────────────────────
 
 /// The loaders for one compiler ("nonts": for a PHP without threads, which is what BHServe runs).
+pub fn ioncube_loaders(home: &Path, vc: &str) -> Done {
+    let _one = one(home, &format!("ioncube-{vc}"))?;
+    ioncube(home, vc, &format!("ioncube-{vc}"))
+}
 fn ioncube(home: &Path, vc: &str, name: &str) -> Done {
     let place = Place::new(&home.join("bin").join("ioncube").join(format!("nonts-{vc}")));
     let work = Work::new(home, name)?;
@@ -262,7 +285,7 @@ fn ioncube(home: &Path, vc: &str, name: &str) -> Done {
     place.swap(&place.fresh)
 }
 
-fn php_mongodb(home: &Path, file: &str, sha: &str, to: &Path, name: &str) -> Done {
+pub fn php_mongodb(home: &Path, file: &str, sha: &str, to: &Path, name: &str) -> Done {
     let work = Work::new(home, name)?;
     let (zip, dir) = (work.0.join("download"), work.0.join("files"));
     fetch::file(&format!("https://github.com/mongodb/mongo-php-driver/releases/download/{file}"), &zip, As::BHServe)?;

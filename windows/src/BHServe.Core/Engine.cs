@@ -30,6 +30,7 @@ public sealed class Engine
     public void Init()
     {
         Hdr($"Initializing BHServe at {Paths.Home}");
+        if (NewDo("init")) return;
         Paths.EnsureSkeleton();
         foreach (var d in new[] { "client_body", "proxy", "fastcgi", "uwsgi", "scgi" })
             Directory.CreateDirectory(Path.Combine(Paths.Tmp, d));
@@ -311,6 +312,7 @@ public sealed class Engine
         if (svc is "all" or "")
         {
             HealAdminerLogin(cfg);
+            if (NewDo("start", "all")) return;
             // One service that can't start must never stop the others, so each one is on its own; what
             // failed is named at the end, and the command fails.
             var failed = new List<string>();
@@ -348,6 +350,7 @@ public sealed class Engine
             if (failed.Count > 0) throw new BhException($"not everything started: {string.Join(", ", failed)}");
             return;
         }
+        if (NewDo("start", svc)) return;
         // python (and fnm/node) are TOOLS, not daemons — "active once installed", nothing to start.
         if (svc is "python" or "python3" or "fnm" or "node") { Ok($"{svc} ready (a tool — no daemon to start)"); return; }
         // Single-service start: THROW on failure (don't just print) so the GUI/notice bar reflects
@@ -372,6 +375,7 @@ public sealed class Engine
     public void Stop(string svc)
     {
         NeedInit();
+        if (NewDo("stop", svc == "" ? "all" : svc)) return;
         var cfg = Config.Load();
         if (svc is "all" or "")
         {
@@ -419,6 +423,9 @@ public sealed class Engine
 
     public void Restart(string svc)
     {
+        NeedInit();
+        if (svc is "all" or "") HealAdminerLogin(Config.Load());
+        if (NewDo("restart", svc == "" ? "all" : svc)) return;
         string? wrong = null;
         try { Stop(svc); }
         catch (BhException e) when (svc is "all" or "") { wrong = e.Message; }   // the rest has to come back up all the same
@@ -446,6 +453,7 @@ public sealed class Engine
     public void PhpHealPass()
     {
         NeedInit();
+        if (NewDo("php", "heal")) return;
         // Two triggers can fire near-simultaneously (App async scheduler + MainWindow timer) —
         // let the second one no-op instead of racing respawns.
         using var mutex = new System.Threading.Mutex(false, "BHServePhpHealPass");
@@ -545,6 +553,7 @@ public sealed class Engine
     public (bool ok, string summary) EnableIonCube(bool quiet = false)
     {
         NeedInit();
+        if (NewEngine.Do((_, _) => { }, "php", "ioncube") is { } said) return (said.Ok, said.Message);
         var cfg = Config.Load();
         var versions = ActivePhpVersions(cfg).Where(PhpCgi.HasIonCube).ToList();
         if (versions.Count == 0) return (true, "No PHP version has ionCube configured.");
@@ -582,6 +591,7 @@ public sealed class Engine
     public void Enable(string svc)
     {
         NeedInit();
+        if (NewDo("enable", svc)) return;
         if (!Services.Exists(svc)) throw new BhException($"unknown service: {svc}");
         var cfg = Config.Load();
         Services.Enable(svc, cfg);
@@ -598,6 +608,7 @@ public sealed class Engine
     public void Disable(string svc)
     {
         NeedInit();
+        if (NewDo("disable", svc)) return;
         if (!Services.Exists(svc)) throw new BhException($"unknown service: {svc}");
         Services.Disable(svc, Config.Load());
         Ok($"{svc} won't auto-start");
@@ -663,13 +674,24 @@ public sealed class Engine
 
     private void Say(EngineAnswer a)
     {
-        foreach (var (kind, text) in a.Lines)
-            switch (kind)
-            {
-                case "ok": Ok(text); break;
-                case "warn": Warn(text); break;
-                case "info": Info(text); break;
-            }
+        foreach (var (kind, text) in a.Lines) Say(kind, text);
+    }
+    private void Say(string kind, string text)
+    {
+        switch (kind)
+        {
+            case "ok": Ok(text); break;
+            case "warn": Warn(text); break;
+            case "info": Info(text); break;
+            case "failed": No(text); break;
+        }
+    }
+
+    /// <summary>A whole command of the new engine. False = it could not: the code after this does it.</summary>
+    private bool NewDo(params string[] words)
+    {
+        if (NewEngine.Do(Say, words) is not { } a) return false;
+        return a.Ok ? true : throw new BhException(a.Why);
     }
 
     private static (List<string> add, List<string> remove) HostsOf(EngineAnswer a)
@@ -1374,9 +1396,10 @@ public sealed class Engine
                  v.Kind == "apache" ? "apache" : "nginx")).ToList();
 
     // ── not-yet-on-Windows (phase 4/5) ─────────────────────────────────────────────
-    public string PhpIniPath(string version) => Php.IniPath(version);
+    public string PhpIniPath(string version) => NewEngine.Do((_, _) => { }, "php", "ini", version) is { } a ? a.Ok ? a.Message : throw new BhException(a.Why) : Php.IniPath(version);
     public void PhpIniReload(string version)
     {
+        if (NewDo("php", "reload", version)) return;
         if (Php.IniReload(version)) Ok($"php-cgi {version} reloaded");
         else Info($"php {version} not running — changes apply on next start");
     }
@@ -1414,6 +1437,7 @@ public sealed class Engine
     {
         NeedInit();
         Hdr($"Enabling ionCube for PHP {version}");
+        if (NewDo("php", "ioncube", version)) return;
         Php.Ioncube(version, Ok);
     }
 
@@ -1421,6 +1445,7 @@ public sealed class Engine
     {
         NeedInit();
         Hdr("PHP versions");
+        if (NewDo("php", "status")) return;
         foreach (var p in Php.Status())
             Out($"  ✓ {p.Version,-8} {(p.Running ? "running" : "stopped"),-8} ionCube: {p.Ioncube}");
     }
@@ -1529,6 +1554,8 @@ public sealed class Engine
                 {
                     SetHosts(remove, add.Except(missing).ToList());   // back to the old names, if some were changed
                     var left = $"the hosts file could not be updated ({string.Join(", ", missing)} missing)";
+                    // Another command can have chosen one meanwhile: that one stays.
+                    if (Config.Load().Tld != val) throw new BhException(left);
                     if (NewEngine.Files("config", "set", "tld", cfg.Tld) is { Ok: true }) throw new BhException($"nothing was changed: {left}");
                     throw new BhException($"{left}, and the old domain ending could not be set again — try: bhserve config set tld {cfg.Tld}");
                 }

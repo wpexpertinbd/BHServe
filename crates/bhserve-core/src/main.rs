@@ -5,7 +5,7 @@ use std::io::Write;
 fn main() {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // A folder's name that is no text would be changed on the way: another folder.
-    if args.first().is_some_and(|a| ["_files", "_run", "_db", "_get"].contains(&a.as_str())) && std::env::args_os().any(|a| a.to_str().is_none()) {
+    if args.first().is_some_and(|a| ["_files", "_run", "_db", "_get", "_do"].contains(&a.as_str())) && std::env::args_os().any(|a| a.to_str().is_none()) {
         println!("{}a name has characters that are not valid text (UTF-8)", if args.first().is_some_and(|a| a == "_files" || a == "_run") { "no " } else { "  " });
         std::process::exit(1);
     }

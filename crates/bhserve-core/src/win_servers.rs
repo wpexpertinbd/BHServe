@@ -3,7 +3,8 @@
 
 use crate::change::Change;
 use crate::files;
-use crate::win_processes::{age, ask, port_open, quiet, remove, wait_for, Said};
+use crate::win_all::ask_mysql_to_stop;
+use crate::win_processes::{age, ask, port_open, port_owner, quiet, remove, wait_for, Said};
 use crate::win_run::{make_folder, with_pid, Done, Run};
 use crate::windows::read;
 use serde_json::json;
@@ -47,7 +48,12 @@ impl Run {
         if !port_open(MYSQL) {
             return None;
         }
-        ["mariadb", "mysql"].into_iter().find(|e| !self.m.running(e, &SERVERS).is_empty())
+        // Ours can run while another one has the port.
+        let owner = port_owner(MYSQL);
+        ["mariadb", "mysql"].into_iter().find(|e| {
+            let ours = self.m.running(e, &SERVERS);
+            !ours.is_empty() && owner.is_none_or(|p| ours.contains(&p))
+        })
     }
     pub fn mysql_folder(&self, engine: &str) -> PathBuf {
         self.home(if engine == "mariadb" { "data-mariadb" } else { "data" })
@@ -57,7 +63,7 @@ impl Run {
         self.m.find(engine, "mysqld.exe").or_else(|| self.m.find(engine, "mariadbd.exe"))
     }
     /// The engine started last: with both installed, that is the one the databases are in.
-    fn choose(&self, engine: &str) {
+    pub fn choose(&self, engine: &str) {
         let file = self.home("config/db-engine");
         if read(&file).is_none_or(|c| c.trim() != engine) {
             let mut c = Change::default();
@@ -185,6 +191,11 @@ impl Run {
     /// Asked politely first (it has files to close), then ended.
     pub fn database_stop(&mut self) -> Done {
         let left = || SERVERS.iter().any(|s| ["mariadb", "mysql"].iter().any(|e| !self.m.running(e, &[s]).is_empty()));
+        // This needs no password, but only a server of this login hears it.
+        let pids = |r: &Self| (["mariadb", "mysql"]).map(|e| r.m.running(e, &SERVERS)).concat();
+        if pids(self).into_iter().filter(|p| ask_mysql_to_stop(*p)).count() > 0 {
+            wait_for(seconds(30), || !left());
+        }
         let client = self.mysql_engine().and_then(|e| self.mysql_client(e));
         let admin = client.and_then(|c| ["mysqladmin.exe", "mariadb-admin.exe"].iter().map(|f| c.with_file_name(f)).find(|f| f.is_file()));
         if let Some(admin) = admin {

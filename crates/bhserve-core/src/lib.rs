@@ -55,6 +55,10 @@ mod vhost;
 mod win_db;
 #[cfg(windows)]
 mod win_get;
+#[cfg(windows)]
+mod win_all;
+#[cfg(windows)]
+mod win_php;
 #[cfg(any(windows, test))]
 mod win_ini;
 #[cfg(any(windows, test))]
@@ -185,7 +189,14 @@ pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
     #[cfg(unix)]
     return if unix::is_root() { None } else { commands::run(ctx, args) };
     #[cfg(windows)]
-    return { let _ = (ctx, args); None };
+    return win_all::run(ctx, args);
+}
+
+/// The user signs out or turns the computer off: stop all servers, in the few seconds there are. For the app itself: Windows
+/// lets it start no other program then.
+#[cfg(windows)]
+pub fn session_ends(ctx: &Ctx) {
+    win_all::session_ends(ctx);
 }
 
 /// Answer a reading command, or None: the old engine has to do it.

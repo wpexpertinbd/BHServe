@@ -1,11 +1,12 @@
 //! Starting and stopping on Windows. bhserve.exe calls it and says the messages to the user (see [`crate::report`]):
 //!   bhserve-engine _run -- nginx start
 //!
-//! PHP's own preparation (Microsoft's runtime, php.ini, certificates, ionCube) stays with bhserve.exe: it downloads.
+//! What PHP needs before it starts is in win_php.rs, everything at once in win_all.rs.
 
 use crate::change::Change;
 use crate::report::Report;
 use crate::site::public_address;
+use crate::win_all::windows_is_ending;
 use crate::win_processes::{ask, port_open, prepare, quiet, remove, wait_for, Machine};
 use crate::win_rules::{is_name, node_site, php_port, python_site, with_port, Settings, Vhost};
 use crate::win_text::{crlf, slashes, Place, APACHE_PORT};
@@ -24,7 +25,11 @@ pub struct Run {
     pub report: Report,
     /// One start or stop at a time: two at once would start it twice, and the first one would be forgotten.
     lock: Option<File>,
+    /// The list of certificate authorities: not asked for again in one command.
+    pub asked_certificates: bool,
 }
+
+const ENDING: &str = "Windows is shutting down";
 
 /// What to tell the user, or why it did not work.
 pub type Done = Result<String, String>;
@@ -55,7 +60,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
 impl Run {
     pub fn new(ctx: &Ctx) -> Run {
         prepare();
-        Run { m: Machine::new(ctx), set: settings(&ctx.home), report: Report::default(), lock: None }
+        Run { m: Machine::new(ctx), set: settings(&ctx.home), report: Report::default(), lock: None, asked_certificates: false }
     }
     pub fn lock(&mut self) -> Result<(), String> {
         if self.lock.is_none() {
@@ -64,8 +69,15 @@ impl Run {
         }
         Ok(())
     }
+    pub fn unlock(&mut self) {
+        self.lock = None;
+    }
 
-    fn command(&mut self, words: &[&str]) -> Done {
+    pub fn command(&mut self, words: &[&str]) -> Done {
+        // Also for one that waited for another command until now.
+        if !words.contains(&"stop") && windows_is_ending() {
+            return Err(ENDING.into());
+        }
         match words {
             ["nginx", "test"] => self.nginx_files().and_then(|()| self.nginx_test()).map(|()| "nginx accepts its settings".into()),
             ["nginx", "start"] => self.nginx_start(),
@@ -118,6 +130,9 @@ impl Run {
     }
     /// Start a program that stays, and write down which one it is. One that can't be found again could never be stopped.
     pub fn launch(&self, mut c: Command, what: &str, name: &str, note: impl Fn(u32) -> String) -> Result<Child, String> {
+        if windows_is_ending() {
+            return Err(ENDING.into());
+        }
         let mut child = c.spawn().map_err(|e| format!("{what} could not be started: {e}"))?;
         if let Err(why) = self.note(name, &note(child.id())) {
             let _ = child.kill();
@@ -326,16 +341,17 @@ impl Run {
     pub fn php_exe(&self, version: &str) -> Option<PathBuf> {
         self.m.find(&format!("php/{version}"), "php-cgi.exe")
     }
-    fn php_running(&self, version: &str) -> bool {
+    pub fn php_running(&self, version: &str) -> bool {
         let run = read(self.m.run_file(&format!("php-{version}.json"))).and_then(|t| serde_json::from_str::<Value>(&t).ok());
         run.and_then(|v| v.get("Pid")?.as_u64()?.try_into().ok()).is_some_and(|p| self.m.ours(p, &format!("php/{version}")))
     }
-    fn php_start(&mut self, version: &str) -> Done {
+    pub fn php_start(&mut self, version: &str) -> Done {
         only_version(version)?;
         if self.php_running(version) {
             return Ok(format!("php {version} already running"));
         }
         let exe = self.php_exe(version).ok_or_else(|| format!("php {version} not installed — bhserve install php@{version}"))?;
+        self.php_prepare(version)?;
         let port = php_port(version);
         // A php-cgi of ours that we lost track of still has the port: the new one could not start.
         if port_open(port.into()) {
@@ -374,7 +390,7 @@ impl Run {
     }
     /// Every php-cgi of this version, not only the one in the run file: one left from an earlier start keeps the port, and
     /// then a "restart" changes nothing.
-    fn php_stop(&mut self, version: &str) -> Done {
+    pub fn php_stop(&mut self, version: &str) -> Done {
         only_version(version)?;
         if !self.m.end_all(&format!("php/{version}"), &["php-cgi.exe"]) {
             return Err(format!("php-cgi {version} could not be stopped"));
@@ -393,7 +409,7 @@ impl Run {
             _ => ("mailpit.exe", vec![8025, 1025], vec!["--listen", "127.0.0.1:8025", "--smtp", "127.0.0.1:1025"]),
         }
     }
-    fn small_start(&mut self, tool: &str) -> Done {
+    pub fn small_start(&mut self, tool: &str) -> Done {
         let (program, ports, args) = self.small(tool);
         let main = ports.first().copied().unwrap_or_default();
         let done = || Ok(match tool { "mailpit" => "mailpit on UI :8025 / SMTP :1025".into(), t => format!("{t} on :{main}") });
@@ -426,7 +442,7 @@ impl Run {
         dirs.sort();
         dirs.iter().find_map(|d| crate::win_rules::find_program(d, "memcached.exe")).or_else(|| self.m.find("memcached", "memcached.exe"))
     }
-    fn small_stop(&mut self, tool: &str) -> Done {
+    pub fn small_stop(&mut self, tool: &str) -> Done {
         let (program, ..) = self.small(tool);
         if !self.m.end_all(tool, &[program]) {
             return Err(format!("{tool} could not be stopped"));
@@ -577,7 +593,7 @@ impl Run {
             None => Ok(format!("tunnel up but no URL yet — check {}", of("log").display())),
         }
     }
-    fn tunnel_stop(&mut self, name: &str) -> Done {
+    pub fn tunnel_stop(&mut self, name: &str) -> Done {
         if !is_name(name) {
             return Err(format!("invalid site name '{name}'"));
         }

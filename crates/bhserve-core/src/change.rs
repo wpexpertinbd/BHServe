@@ -40,7 +40,6 @@ impl Change {
     }
 
     /// The same for a file of somebody else, whose letters can be in any encoding.
-    #[cfg(unix)]
     pub fn write_bytes(&mut self, path: &Path, text: &[u8]) -> Result<()> {
         self.write_with(path, text, None)
     }

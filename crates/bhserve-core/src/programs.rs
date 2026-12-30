@@ -244,8 +244,15 @@ impl Run<'_> {
         c.arg("-c").arg(&app.command).current_dir(&app.folder);
         c.env("PATH", &app.path).env("PORT", &app.port).envs(app.more.iter().map(|(k, v)| (k, v)));
         match self.launch(c, &pid_file, &self.home.join(&log)) {
-            Ok(child) => {
+            Ok(mut child) => {
                 let pid = child.id();
+                // A wrong command ends at once. One that ended well can have left its app running.
+                let mut end = None;
+                wait_for(Duration::from_millis(600), || { end = child.try_wait().ok().flatten(); end.is_some() });
+                if end.is_some_and(|e| !e.success()) {
+                    remove_pid_file(&pid_file);
+                    return self.refuse(format!("{} ended right after its start — see {log}", app.title));
+                }
                 self.report.ok(format!("{} started (pid {pid}, port {})  → {log}", app.title, app.port));
                 Ok(())
             }
@@ -547,7 +554,7 @@ pub(crate) fn remove_pid_file(pid_file: &Path) {
     let _ = std::fs::remove_file(pid_file);
     let _ = std::fs::remove_file(mark_file(pid_file));
 }
-pub(crate) fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
+pub(crate) fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + limit;
     loop {
         if done() {
