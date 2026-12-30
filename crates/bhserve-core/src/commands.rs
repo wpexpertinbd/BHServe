@@ -1,6 +1,6 @@
 //! Whole commands on macOS and Linux, from the first word to the exit code: `start`, `stop`, `restart`, `enable`,
-//! `disable`. They run as the user. A step that needs the administrator (or OpenLiteSpeed) is given back to the old
-//! engine, which lies beside this program; everything is printed as it happens.
+//! `disable`. They run as the user; `bhserve-admin` does what needs the administrator (see `linux.rs` and `mac.rs`).
+//! Everything is printed as it happens.
 
 use crate::change::Change;
 use crate::processes::{output_of, succeeds, Processes};
@@ -8,7 +8,7 @@ use crate::programs::{is_name, Computer, Done, Failed, Run};
 use crate::report::Report;
 use crate::sites::{write, Sites};
 use crate::unix::{app_settings, apache_sites, State};
-use crate::{db, files, half, packages, settings, setup, tools, Ctx, NOT_INITIALIZED};
+use crate::{admin, db, files, half, linux, mac, packages, settings, setup, tools, Ctx, NOT_INITIALIZED};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,23 +19,32 @@ const MAC: bool = cfg!(target_os = "macos");
 /// None: not a command that has moved, the old engine does all of it. Nothing was printed then.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["start" | "stop" | "restart"] | ["start" | "stop" | "restart" | "enable" | "disable", _]) || packages::known(&words);
+    let known = matches!(words.as_slice(), ["start" | "stop" | "restart"] | ["start" | "stop" | "restart" | "enable" | "disable", _]) || packages::known(&words) || linux::known(&words) || mac::known(&words);
     let old = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("bhserve");
     if !known || !old.is_file() || ctx.home.to_str().is_none() {
         return None;
     }
     let mut report = Report::default();
-    if !ctx.initialized() {
+    // All programs of this command know that they belong together.
+    if std::env::var_os(linux::BY).is_none() {
+        std::env::set_var(linux::BY, std::process::id().to_string());
+    }
+    if !MAC && !ctx.initialized() && words.first() == Some(&"bootstrap") {
+        old_engine(&old, ctx).arg("init").stdout(Stdio::null()).status().ok()?;
+    }
+    if !ctx.initialized() && !(!MAC && words.first().is_some_and(|w| w.starts_with("self"))) {
         report.no(NOT_INITIALIZED);
         report.show();
         return Some(1);
     }
     // Settings that can't be read: the old engine goes on with the usual ones.
-    let state = State::new(ctx, settings::read(&ctx.home).ok()?);
-    let mut work = Work { ctx, old, socket: None, run: Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer: Computer::of(&state), report, lock: None }, state };
+    let state = State::new(ctx, if ctx.initialized() { settings::read(&ctx.home).ok()? } else { serde_json::json!({}) });
+    let mut work = Work { ctx, old, socket: None, permit: linux::Asked::default(), run: Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer: Computer::of(&state), report, lock: None }, state };
     let done = match words.as_slice() {
         ["enable", key] => work.enable(key, true),
         ["disable", key] => work.enable(key, false),
+        _ if linux::known(&words) => work.linux(&words),
+        _ if mac::known(&words) => work.mac(&words),
         _ if packages::known(&words) => work.packages(&words),
         [verb] => work.all_or_one(verb, "all"),
         [verb, what] => work.all_or_one(verb, what),
@@ -53,6 +62,14 @@ pub(crate) struct Work<'a> {
     pub run: Run<'a>,
     /// Asked once.
     socket: Option<String>,
+    pub permit: linux::Asked,
+}
+
+fn old_engine(script: &Path, ctx: &Ctx) -> Command {
+    let mut c = Command::new("/bin/bash");
+    c.arg(script).env("BHSERVE_OLD", "1").env("BHSERVE_HOME", &ctx.home);
+    admin::pass_on(&mut c);
+    c
 }
 
 /// What `start` and `stop` take.
@@ -63,8 +80,8 @@ enum What {
     Php(String),
     /// A database, a cache or Mailpit.
     Service(String),
-    /// The names (`*.test`) and OpenLiteSpeed: the old engine's.
-    Old(&'static str),
+    /// The names (`*.test`) and OpenLiteSpeed.
+    Other(&'static str),
     Tool,
 }
 
@@ -82,8 +99,8 @@ impl Work<'_> {
         let text = self.run.report.show();
         debug_assert!(text.is_empty(), "a next step before another one");
         self.run.lock = None; // it waits for the same one
-        let mut c = Command::new("/bin/bash");
-        c.arg(&self.old).args(words).env("BHSERVE_OLD", "1").env("BHSERVE_HOME", &self.ctx.home);
+        let mut c = old_engine(&self.old, self.ctx);
+        c.args(words);
         if !shown {
             c.stdout(Stdio::null()).stderr(Stdio::null());
         }
@@ -107,8 +124,8 @@ impl Work<'_> {
             "all" => What::All,
             "nginx" => What::Nginx,
             "apache" | "httpd" => What::Apache,
-            "dnsmasq" => What::Old("dnsmasq"),
-            "ols" | "openlitespeed" if !MAC => What::Old("ols"),
+            "dnsmasq" => What::Other("dnsmasq"),
+            "ols" | "openlitespeed" if !MAC => What::Other("ols"),
             "python" | "fnm" => What::Tool,
             "mariadb" | "mysql" | "mongodb" | "redis" | "memcached" | "mailpit" => What::Service(name.into()),
             _ if name.starts_with("postgresql@") => What::Service(name.into()),
@@ -120,7 +137,7 @@ impl Work<'_> {
     /// Before its package goes.
     pub fn stop_one(&mut self, key: &str) -> Done {
         match self.what(key) {
-            Some(What::Old(_) | What::Tool | What::All) | None => Ok(()),
+            Some(What::Other(_) | What::Tool | What::All) | None => Ok(()),
             Some(what) => {
                 self.stop(key, &what)?;
                 // Homebrew says "stopped" before the server is.
@@ -136,6 +153,11 @@ impl Work<'_> {
                 return self.run.refuse(format!("unknown PHP version: {key}"));
             }
         }
+        let was = self.end_servers_of_root()?;
+        if verb == "start" || !matches!(what, What::All) {
+            self.start_again(&was);
+        }
+        self.permit.again = verb == "restart";
         let mut stopped = if verb == "start" { Ok(()) } else { self.stop(name, &what) };
         if verb == "stop" {
             return stopped;
@@ -158,7 +180,8 @@ impl Work<'_> {
             What::Apache => self.apache_start(),
             What::Php(key) => self.php_start(key),
             What::Service(key) => self.service_start(key),
-            What::Old(word) => if self.old(&["start", word], true) { Ok(()) } else { Err(Failed) },
+            What::Other(word) if !MAC => self.linux_other("start", word),
+            What::Other(_) => self.dns_start(),
             What::Tool => { self.run.report.ok(format!("{name} is a tool, not a daemon — it's ready once installed")); Ok(()) }
         }
     }
@@ -169,7 +192,8 @@ impl Work<'_> {
             What::Apache => self.step(|w| w.run.apache_stop()),
             What::Php(key) => self.step(|w| w.run.php_stop(key)),
             What::Service(key) => self.service_stop(key),
-            What::Old(word) => if self.old(&["stop", word], true) { Ok(()) } else { Err(Failed) },
+            What::Other(word) if !MAC => self.linux_other("stop", word),
+            What::Other(_) => self.dns_stop(),
             What::Tool => { self.run.report.ok(format!("{name} is a tool, not a daemon — nothing to stop")); Ok(()) }
         }
     }
@@ -193,28 +217,35 @@ impl Work<'_> {
                 self.kept_going(&key, &mut failed, |w| w.php_start(&key));
             }
         }
-        // The root half of a start does these two (`sudo bhserve start all`).
-        let with_root = std::env::var_os("BHSERVE_SKIP_ROOT_ROLES").is_none();
         let chosen = files::text(self.ctx.home.join("config/enabled"));
         let hidden = self.state.hide_bare_php();
+        if !MAC {
+            let on = |k: &str| self.state.enabled(k, chosen.as_deref(), &default);
+            let mut services: Vec<String> = self.state.installed_rows().into_iter().filter(|(k, r)| matches!(*r, "db" | "cache" | "mail") && on(k)).map(|(k, _)| k).collect();
+            if apache_sites(&self.ctx.home, "ols") && self.state.is_installed("openlitespeed") {
+                services.push("openlitespeed".into());
+            }
+            let nginx = on("nginx") && self.state.is_installed("nginx");
+            self.allow_start(nginx, &services);
+        }
+        // Names that were never set up are, chosen or not: without them no site opens at all.
+        let on = |k: &str| self.state.is_installed(k) && (self.state.enabled(k, chosen.as_deref(), &default) || (k == "dnsmasq" && self.dns_missing()));
+        let (nginx, dns) = (MAC && on("nginx"), MAC && on("dnsmasq"));
+        self.mac_allow(nginx, dns);
         for (key, role) in self.state.installed_rows() {
             if key == "php" && hidden {
                 let _ = self.step(|w| { let _ = w.run.php_stop("php"); w.run.report = Report::default(); Ok(()) });
                 continue;
             }
-            // Names that were never set up are, chosen or not: without them no site opens at all.
-            let no_names = || MAC && !Path::new("/etc/resolver").join(self.state.setting("tld", "test")).is_file();
-            if !(self.state.enabled(&key, chosen.as_deref(), &default) || (role == "dns" && no_names())) {
+            if !(self.state.enabled(&key, chosen.as_deref(), &default) || (role == "dns" && dns)) {
                 continue;
             }
             match role {
                 "php" => self.kept_going(&key, &mut failed, |w| w.php_start(&key)),
-                "web" if key == "nginx" && with_root => self.kept_going("nginx", &mut failed, Work::nginx_start),
+                "web" if key == "nginx" => self.kept_going("nginx", &mut failed, Work::nginx_start),
                 "web" if key == "httpd" => self.kept_going("apache", &mut failed, Work::apache_start),
                 "db" | "cache" | "mail" => self.kept_going(&key, &mut failed, |w| w.service_start(&key)),
-                "dns" if MAC && with_root && !own_names_running() && !self.old(&["start", "dnsmasq"], true) => {
-                    self.run.report.warn(format!("*.{} DNS needs a one-time admin step — click Start on dnsmasq", self.state.setting("tld", "test")));
-                }
+                "dns" if MAC && (self.dns_missing() || !self.dns_running()) => self.kept_going(&key, &mut failed, Work::dns_start),
                 _ => {}
             }
             self.show();
@@ -228,10 +259,7 @@ impl Work<'_> {
         }
         if !MAC {
             // A browser installed since last time gets the certificate authority too.
-            self.old(&["_next", "trust"], false);
-            if apache_sites(&self.ctx.home, "ols") {
-                self.old(&["start", "ols"], false);
-            }
+            let _ = self.browsers(false);
         }
         // At the start of the computer a failed one would make systemd stop everything that did start.
         if failed.is_empty() || std::env::var_os("BHSERVE_OWNER_UID").is_some() {
@@ -274,22 +302,24 @@ impl Work<'_> {
                 }
             }
         }
-        if std::env::var_os("BHSERVE_SKIP_ROOT_ROLES").is_none() {
-            good &= self.nginx_stop().is_ok();
-        }
+        good &= self.nginx_stop().is_ok();
         if self.state.is_running_now("httpd") {
             good &= self.step(|w| w.run.apache_stop()).is_ok();
         }
         for key in self.state.php_pools() {
             good &= self.step(|w| w.run.php_stop(&key)).is_ok();
         }
-        for (key, role) in self.state.installed_rows() {
-            if matches!(role, "db" | "cache" | "mail") {
+        let mut services: Vec<String> = self.state.installed_rows().into_iter().filter(|(_, r)| matches!(*r, "db" | "cache" | "mail")).map(|(k, _)| k).collect();
+        if !MAC {
+            services.push("openlitespeed".into());
+            services.retain(|k| self.state.service_runs(k));
+            self.control_all("stop", &services);
+        }
+        for key in services {
+            // Linux: they are stopped already, this only looks.
+            if MAC || self.state.service_runs(&key) {
                 good &= self.control("stop", &key).is_ok();
             }
-        }
-        if !MAC && self.state.is_running_now("openlitespeed") {
-            good &= self.old(&["stop", "ols"], false);
         }
         if !good {
             return self.run.refuse("not everything could be stopped");
@@ -355,14 +385,13 @@ impl Work<'_> {
         socket
     }
 
-    /// The ports it was made for need the administrator, and the one-time step that changes this was not done.
-    fn nginx_needs_root(&self) -> bool {
-        self.state.needs_root_ports()
-    }
-
-    fn nginx_start(&mut self) -> Done {
-        if self.nginx_needs_root() {
-            return if self.old(&["start", "nginx"], true) { Ok(()) } else { Err(Failed) };
+    pub fn nginx_start(&mut self) -> Done {
+        if !MAC {
+            if let Some(done) = self.nginx_with_admin() {
+                return done;
+            }
+        } else {
+            self.mac_ports()?;
         }
         if let Err(why) = self.nginx_files() {
             return self.run.refuse(why);
@@ -374,10 +403,8 @@ impl Work<'_> {
         Ok(())
     }
 
-    fn nginx_files(&mut self) -> Result<(), String> {
-        if MAC {
-            own_files(&self.ctx.home);
-        }
+    pub fn nginx_files(&mut self) -> Result<(), String> {
+        own_files(&self.ctx.home);
         let _one = half::lock(self.ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
         // They can have changed while we waited.
         self.state.config = settings::read(&self.ctx.home)?;
@@ -401,13 +428,13 @@ impl Work<'_> {
     }
 
     fn nginx_stop(&mut self) -> Done {
-        if self.nginx_needs_root() && self.state.is_running_now("nginx") {
-            return if self.old(&["stop", "nginx"], true) { Ok(()) } else { Err(Failed) };
+        if let Some(done) = if MAC { self.mac_stop_root() } else { None } {
+            return done;
         }
         self.step(|w| w.run.nginx_stop())
     }
 
-    fn apache_start(&mut self) -> Done {
+    pub fn apache_start(&mut self) -> Done {
         // Up to 1.7.13 asking for Apache's version could start one with Homebrew's settings, on our port.
         succeeds("pkill", &["-U", &user_id(), "-f", &format!("^{}/.*httpd --version", self.run.computer.prefix)]);
         if let Err(why) = self.apache_files() {
@@ -465,8 +492,11 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Through Homebrew on macOS, systemd on Linux: they also start it with the computer.
+    /// Through Homebrew on macOS, which also starts it with the computer, and systemd on Linux.
     fn control(&mut self, action: &str, key: &str) -> Done {
+        if !MAC {
+            return self.linux_control(action, key);
+        }
         let (said, good) = self.state.control(action, key);
         if good {
             return Ok(());
@@ -476,7 +506,7 @@ impl Work<'_> {
         if action == "stop" && until(Duration::from_secs(5), || !self.state.service_runs(key)) {
             return Ok(());
         }
-        self.run.refuse(if MAC { format!("{key} {action} failed: {why}") } else { format!("{key} {action} failed — see: journalctl -u {}", crate::unix::unit(key)) })
+        self.run.refuse(format!("{key} {action} failed: {why}"))
     }
 
     /// Root has no password at first, and Homebrew's own settings open the server to the whole network.
@@ -523,7 +553,7 @@ impl Work<'_> {
 
     // ── what "start all" starts ─────────────────────────────────────────────
 
-    fn enable(&mut self, key: &str, on: bool) -> Done {
+    pub fn enable(&mut self, key: &str, on: bool) -> Done {
         if on && !self.state.is_known(key) {
             return self.run.refuse(format!("unknown service: {key}"));
         }
@@ -547,10 +577,6 @@ impl Work<'_> {
     }
 }
 
-/// macOS: BHServe's own dnsmasq runs as the user.
-fn own_names_running() -> bool {
-    succeeds("pgrep", &["-u", &user_id(), "-x", "dnsmasq"])
-}
 pub fn user_id() -> String {
     // SAFETY: it takes nothing and can't fail.
     unsafe { libc::getuid() }.to_string()
@@ -574,11 +600,11 @@ pub fn names_in(folder: &Path, start: &str, ending: &str) -> Vec<String> {
     names
 }
 
-fn answers(port: u16) -> bool {
+pub fn answers(port: u16) -> bool {
     TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(500)).is_ok()
 }
 
-fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + limit;
     while !done() {
         if Instant::now() >= end {
@@ -589,8 +615,8 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// macOS: logs and pid files from the time when nginx ran as root. The user can't write them, but may replace them.
-fn own_files(home: &Path) {
+/// Logs and pid files from the time when nginx ran as root. The user can't write them, but may replace them.
+pub fn own_files(home: &Path) {
     let me = user_id();
     for folder in ["logs", "run"] {
         let list = output_of("find", &[&home.join(folder).to_string_lossy(), "-type", "f", "!", "-user", &me]);

@@ -3,6 +3,7 @@
 use std::io::Write;
 
 fn main() {
+    bhserve_core::begin();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // A folder's name that is no text would be changed on the way: another folder.
     if args.first().is_some_and(|a| ["_files", "_run", "_db", "_get", "_do"].contains(&a.as_str())) && std::env::args_os().any(|a| a.to_str().is_none()) {

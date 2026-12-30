@@ -6,12 +6,15 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
+# Linux has no old engine any more since 2.7: there OLD_ENGINE is the "engine" folder of version 2.6.0.
+OLD_ENGINE="${OLD_ENGINE:-$([ "$(uname)" = Linux ] || echo "$ROOT/engine")}"
+[ -n "$OLD_ENGINE" ] || { echo "SKIP  no old engine to compare with (OLD_ENGINE)"; exit 0; }
 export LC_ALL=C   # both sort names by their bytes then
 T="$(mktemp -d)" && [ -d "$T" ] && T="$(cd "$T" && pwd -P)" || { echo "no temporary folder"; exit 1; }
 PIDS=()
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null; wait 2>/dev/null; rm -rf "${T:?}"' EXIT
 # Alone in a folder: beside bhserve-engine it would ask the new engine.
-mkdir "$T/old-engine" && cp "$ROOT"/engine/{bhserve,platform-linux.sh} "$T/old-engine/" || exit 1
+mkdir "$T/old-engine" && cp "$OLD_ENGINE"/{bhserve,platform-linux.sh} "$T/old-engine/" || exit 1
 OLD() { /bin/bash "$T/old-engine/bhserve" "$@"; }
 FAIL=0; O="$T"   # O: where the two answers go
 

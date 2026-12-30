@@ -432,7 +432,7 @@ mod tests {
         set --; . "$LIB"; set -euo pipefail
         BREW_PREFIX=/opt/homebrew; USER_NAME=me; GROUP_NAME=staff; OLS_PORT=8088
         ports_ready(){ [ "$PASSED_ON" = true ]; }
-        eval "$(sed -n '/^render_nginx_ols_proxy_vhost(){/,/^  ok /p' "$LINUX"; echo '}')"
+        . "$LINUX"
         php="$ROOT_DIR"; d=test
         render_nginx_php_vhost plain plain.$d "$php" php@8.4
         render_nginx_php_vhost secure secure.$d "$php" php
@@ -479,7 +479,7 @@ mod tests {
         let old = Command::new("/bin/bash")
             .args(["-c", OLD])
             .env("LIB", dir.join("lib.sh"))
-            .env("LINUX", repo.join("platform-linux.sh"))
+            .env("LINUX", repo.join("tests/old-ols-site.sh"))
             .env("BHSERVE_HOME", &home)
             .env("ROOT_DIR", &root)
             .env("PASSED_ON", passed_on.to_string())

@@ -22,6 +22,7 @@ pub fn one(who: &Who, task: &Task) -> Done {
         Task::PortsOn(Some((http, https))) => ports_on(who, *http, *https),
         Task::PortsOff => {
             ports_away();
+            root_nginx_away(who)?;
             old_rule_away()?;
             ok("ports 80 and 443 are no longer passed on to nginx");
             Ok(())

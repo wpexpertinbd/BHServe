@@ -4,7 +4,6 @@ use crate::change::Change;
 use crate::files;
 use crate::report::Report;
 use crate::site::SiteFile;
-use crate::site_change::valid_name;
 use crate::unix::{app_settings, php_label};
 use crate::vhost::{Place, Site, APACHE_PORT};
 use std::path::{Path, PathBuf};
@@ -194,8 +193,6 @@ impl Sites<'_> {
             "ols" | "openlitespeed" => {
                 write(change, &path, &self.place.nginx_before_ols(&site))?;
                 report.ok(format!("site vhost (nginx→OpenLiteSpeed): {}", path.display()));
-                // Its own file belongs to root, who gets only a checked name.
-                if valid_name(&name).is_ok() { report.next(format!("ols-site {name}")) } else { report.warn(format!("{name}: not a site name, its OpenLiteSpeed file stays as it is")) }
             }
             _ => {
                 write(change, &path, &self.place.nginx_php(&site))?;

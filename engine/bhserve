@@ -3,18 +3,23 @@
 # Engine CLI. Manages PHP / Nginx / Apache / DBs / *.test / HTTPS over Homebrew.
 set -euo pipefail
 
-# The status and the logs are read by the new engine (crates/bhserve-core), which lies next to this file. Not as root:
-# administrator work stays here for now. 0 and 1 are its answers; with anything else (64 = "not mine", or a program that
-# does not run on this computer) it has printed nothing and the code below does the work.
+# The new engine (crates/bhserve-core) lies next to this file.
 bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"; bh_new="$(dirname "$bh_new")/bhserve-engine"
-[ "$EUID" = 0 ] || case "${1:-}" in api|status|doctor|logs)
+# Never as root for somebody else: that user does it, and only a few tasks ask for the administrator (crates/bhserve-admin).
+if [ "$EUID" = 0 ]; then case "$(uname) ${SUDO_UID:-${PKEXEC_UID:-${BHSERVE_OWNER_UID:-0}}}" in "Linux 0") ;; *)
+  for bh_admin in "${bh_new%/*}/bhserve-admin" "${bh_new%/*}/../bhserve-admin"; do if [ -x "$bh_admin" ]; then exec "$bh_admin" as-user "$@"; fi; done
+  echo "  ✗ BHServe does not run as root for another user — run it without sudo" >&2; exit 1 ;;
+esac; fi
+# It reads the status and the logs. 0 and 1 are its answers; with anything else (64 = "not mine", or a program that does
+# not run on this computer) it has printed nothing and the code below does the work.
+case "${1:-}" in api|status|doctor|logs)
   if [ -x "$bh_new" ]; then
     bh_code=0; "$bh_new" "$@" || bh_code=$?
     case "$bh_code" in 0|1) exit "$bh_code" ;; esac
   fi ;;
 esac
-# These it does from the first word to the last. For what needs the administrator it calls this script (BHSERVE_OLD).
-[ "$EUID" = 0 ] || [ -n "${BHSERVE_OLD:-}" ] || case "${1:-}" in start|stop|restart|enable|disable|install|update|uninstall|php|tunnel|helper|loginitem)
+# These it does from the first word to the last (some of them only on Linux). For single steps it calls this script (BHSERVE_OLD).
+[ -n "${BHSERVE_OLD:-}" ] || case "${1:-}" in start|stop|restart|enable|disable|install|update|uninstall|php|tunnel|helper|loginitem|dns|bootstrap|self-update|self_update|selfupdate)
   if [ -x "$bh_new" ]; then
     bh_code=0; "$bh_new" "$@" || bh_code=$?
     # 64 is an answer: not its command. Anything else but 0 and 1 is a crash, and some of the work can be done already: the
@@ -30,20 +35,13 @@ esac
 # Prepend the usual brew locations so `brew`, clients, etc. resolve either way.
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"
 
-# Reopened by the installer, or handed over from root (bh_as_user), we carry sudo's SUDO_* variables. Homebrew then
+# Reopened by the installer, or handed over from root (bhserve-admin as-user), we carry sudo's SUDO_* variables. Homebrew then
 # starts services in user/<uid> instead of gui/<uid>, which macOS refuses: no database, cache or mail would start.
 if [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ]; then unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND SUDO_HOME; fi
 
 BH_HOME="${BHSERVE_HOME:-$HOME/.bhserve}"
-if [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ]; then
-  # Homebrew's folder belongs to the user: root takes the system's own tools and does not run brew.
-  PATH="/usr/bin:/bin:/usr/sbin:/sbin"
-  BREW=""; for BREW_PREFIX in /opt/homebrew /usr/local; do if [ -x "$BREW_PREFIX/bin/brew" ]; then BREW="$BREW_PREFIX/bin/brew"; break; fi; done
-  [ -n "$BREW" ] || BREW_PREFIX=/opt/homebrew
-else
-  BREW="$(command -v brew || true)"
-  BREW_PREFIX="$([ -n "$BREW" ] && brew --prefix || echo /opt/homebrew)"
-fi
+BREW="$(command -v brew || true)"
+BREW_PREFIX="$([ -n "$BREW" ] && brew --prefix || echo /opt/homebrew)"
 TLD="test"
 USER_NAME="$(id -un)"
 GROUP_NAME="$(id -gn)"
@@ -89,23 +87,23 @@ bh_half(){ # how it is asked, words
   return "$rc"
 }
 bh_half_more=(--by "$$")   # never empty: bash 3.2 takes an empty list for an unset one
-# Starting and stopping what runs as the user (never as root: 64 then, the old code does it).
-bh_run_ask(){ [ "$EUID" != 0 ] || return 64; BHSERVE_HOME="$BH_HOME" "$bh_new" _run "$@" </dev/null; }
+# Starting and stopping servers.
+bh_run_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _run "$@" </dev/null; }
 bh_run(){ bh_half bh_run_ask "$@"; }
 bh_php(){ # start|stop|write key
-  local -a bh_half_more=(--by "$$"); [ -x "$bh_new" ] && [ "$EUID" != 0 ] || return 64
+  local -a bh_half_more=(--by "$$"); [ -x "$bh_new" ] || return 64
   if [ "$1" != stop ]; then
     bh_half_more=(--fpm "$(php_fpm_bin "$2")" --socket "$(db_socket)" --mailpit "$(if svc_installed mailpit; then echo "$BREW_PREFIX/$(svc_probe mailpit)"; fi)")
   fi
   bh_run php "$1" "$2"
 }
 bh_web(){ # apache|tunnel|nginx, start|stop|reload, site
-  [ -x "$bh_new" ] && [ "$EUID" != 0 ] || return 64
-  # A port that needs the administrator: the old code knows how to ask.
-  if [ "$1" = nginx ] && needs_root_ports; then return 64; fi
+  [ -x "$bh_new" ] || return 64
   local -a bh_half_more=(--apache "$(APACHE_BIN)" --cloudflared "$(cloudflared_bin)")
   bh_run "$@"
 }
+# A whole command of the new engine. What needs the administrator only it can ask for.
+bh_engine(){ [ -x "$bh_new" ] || { no "BHServe is not complete ($bh_new is missing) — install it again"; return 1; }; BHSERVE_HOME="$BH_HOME" "$bh_new" "$@" </dev/null; }
 # The same for a command that has nothing else to do: true = done. A refusal ends it.
 bh_did(){ local rc=0; bh_files "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
 # Databases: the new engine does all of it and prints the answer. 64 = the old code does it.
@@ -126,7 +124,7 @@ $(engine_file mongo-admin.php)"; fi ;;
   esac
 }
 bh_db_more=(--sudo "")   # Linux: how to become the administrator
-bh_db_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _db "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
+bh_db_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _db "$@" </dev/null; }
 bh_db_did(){ local rc=0; bh_db "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
 # Downloads into the user's own folders: the new engine prints its messages itself, as they come. Returns like bh_files.
 bh_get(){
@@ -138,11 +136,11 @@ bh_get(){
     *) no "the new engine ended unexpectedly ($rc) — run: bhserve doctor"; return 1 ;;
   esac
 }
-bh_get_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _get "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
+bh_get_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _get "$@" </dev/null; }
 bh_get_did(){ local rc=0; bh_get "$@" || rc=$?; if [ "$rc" = 1 ]; then exit 1; fi; [ "$rc" = 0 ]; }
 # A site file under the site's own name (domain, then the words of bh_files site). 64 = the old code writes it.
 bh_put(){ local domain="$1"; shift; [ "$domain" = "$2.$(jget tld test)" ] || return 64; bh_files site "$@"; }
-bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }   # Linux: never as root (platform-linux.sh)
+bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }
 # Only these words, and only checked names behind them.
 bh_next(){
   case "$1" in
@@ -153,14 +151,11 @@ bh_next(){
     web) { if nginx_running; then nginx_reload; else nginx_start; fi; } >/dev/null 2>&1 || true ;;
     names) site_names_changed "$2" || true ;;
     tld) tld_changed "$2" || true ;;
-    ols-site) ols_site_file "$2" ;;
     db-upgraded) db_post_upgrade ;;
     mongo-upgraded) mongo_post_upgrade ;;
     mongo-setup) mongo_setup ;;
-    trust) if [ "$(uname)" = Linux ] && [ -f "$(_bh_mkcert_root)/rootCA.pem" ]; then _bh_ca_trust >/dev/null 2>&1 || true; fi ;;
   esac
 }
-ols_site_file(){ :; }   # Linux only
 MKCERT(){ echo "$BREW_PREFIX/bin/mkcert"; }
 # HTTPS certificates: new|site|file|remove domain, names site. Returns like bh_files.
 bh_cert(){ local -a bh_half_more=(--by "$$" --mkcert "$(MKCERT)"); bh_files cert "$@"; }
@@ -1777,7 +1772,6 @@ site_set_root() {
   [ -f "$conf" ] || die "no site '$name'"
   case "$newroot" in /*) ;; *) die "root must be an absolute path" ;; esac
   # Linux, an OpenLiteSpeed site outside the user's home: only root can make the folder, and the new engine is not root.
-  if [ "$EUID" = 0 ]; then valid_site_root "$newroot"; case "$newroot" in /*) mkdir -p "$newroot" ;; esac; fi
   if bh_did site root "$name" "$newroot"; then return 0; fi
   valid_site_root "$newroot"
   local domain phpkey server
@@ -1826,7 +1820,7 @@ site_add() {
   local vhost_root="$root"
   if [ "$type" = "laravel" ]; then vhost_root="$root/public"; fi
 
-  mkdir -p "$vhost_root"
+  mkdir -p "$vhost_root" 2>/dev/null || die "the folder $vhost_root can't be made here by you — make it first: sudo install -d -o $USER_NAME '$root'"
   # Branded default landing page (identical to the Windows build). Quoted heredoc
   # so the PHP `$…` is written literally, not shell-expanded. Written to the DOCUMENT
   # ROOT ($vhost_root) — for Laravel that's $root/public, not $root.
@@ -1921,7 +1915,7 @@ site_provision(){
   [ "$type" = others ] && return 0
   local db; db="$(db_dbname "$name")"
   if ! db_ready_rootblank; then
-    warn "no DB server running — install/start MariaDB, then create DB '$db' yourself"
+    warn "no database server that BHServe can use — install or start MariaDB, then create the database '$db' yourself"
     return 0
   fi
   local rc=0; bh_db site-new "$name" "$db" || rc=$?
@@ -2153,139 +2147,11 @@ site_list() {
 # "error" state even while the root LaunchDaemon is happily serving :53).
 dnsmasq_running(){ pgrep -x dnsmasq >/dev/null 2>&1; }
 
-# Configure + (re)start dnsmasq so *.tld → 127.0.0.1. Needs root (binds :53, writes
-# /etc/resolver). Invoked privileged (osascript admin) by the app, or via `sudo bhserve dns`.
-# Idempotent: if dnsmasq is already running it just reloads; else it starts it directly.
 # ── *.tld DNS (macOS) ────────────────────────────────────────────────────────
-# dnsmasq runs as the LOGIN USER (a LaunchAgent) on 127.0.0.1:$DNS_PORT with a config BHServe owns,
-# and /etc/resolver/<tld> points macOS at that port. Root is needed only ONCE, to write the resolver
-# file. Before this, dnsmasq was a ROOT LaunchDaemon executing /opt/homebrew/sbin/dnsmasq and
-# reading /opt/homebrew/etc/dnsmasq.d — both writable by the user — so anything running as the user
-# could get root at every boot with no prompt (security finding 2026-10-12). Port 53 needs root;
-# 5353 is mDNS (Bonjour), hence 5300.
-DNS_PORT=5300
-DNSMASQ_AGENT_LABEL="com.biswashost.bhserve.dns"
-DNSMASQ_OLD_DAEMON="/Library/LaunchDaemons/com.biswashost.bhserve.dnsmasq.plist"   # v1.7.18–v1.7.22
-DNSMASQ_BREW_DAEMON="/Library/LaunchDaemons/homebrew.mxcl.dnsmasq.plist"          # `sudo brew services`
-dns_agent_plist(){ echo "$HOME/Library/LaunchAgents/$DNSMASQ_AGENT_LABEL.plist"; }
-dns_conf(){ echo "$BH_HOME/dns/bhserve-dns.conf"; }
-dns_resolver_want(){ printf 'nameserver 127.0.0.1\nport %s\n' "$DNS_PORT"; }
-dns_resolver_ok(){ [ "$(cat "/etc/resolver/$1" 2>/dev/null)" = "$(dns_resolver_want)" ]; }
-dns_legacy_present(){ [ -f "$DNSMASQ_OLD_DAEMON" ] || [ -f "$DNSMASQ_BREW_DAEMON" ]; }
-dns_agent_running(){ pgrep -u "$(id -u)" -x dnsmasq >/dev/null 2>&1; }
-
-# Wait (≤5s) for dnsmasq to come up after launchd starts it.
-dnsmasq_wait(){ local i=0; while [ "$i" -lt 10 ]; do dns_agent_running && return 0; i=$((i+1)); sleep 0.5; done; return 1; }
-
-# ROOT: one-time system part — resolver file, retire the old root daemons, hand Homebrew's dnsmasq
-# keg back to the user (`sudo brew services` chowned it root:admin +t, which breaks brew upgrade).
-dns_root_part(){
-  local tld="$1" lu="$2"
-  mkdir -p /etc/resolver
-  dns_resolver_want > "/etc/resolver/$tld"; chmod 644 "/etc/resolver/$tld"
-  ok "resolver: /etc/resolver/$tld → 127.0.0.1 port $DNS_PORT"
-  if [ -f "$DNSMASQ_OLD_DAEMON" ]; then
-    launchctl bootout system "$DNSMASQ_OLD_DAEMON" 2>/dev/null || true
-    rm -f "$DNSMASQ_OLD_DAEMON"; ok "removed the old root DNS daemon"
-  fi
-  if [ -f "$DNSMASQ_BREW_DAEMON" ]; then
-    launchctl bootout system "$DNSMASQ_BREW_DAEMON" 2>/dev/null || true
-    rm -f "$DNSMASQ_BREW_DAEMON"; ok "removed Homebrew's root dnsmasq service (BHServe runs its own as $lu)"
-  fi
-  # dnsmasq processes still running as root (from either old daemon) — ours start as the user.
-  pkill -U 0 -x dnsmasq 2>/dev/null || true
-  if [ -n "$lu" ]; then
-    local keg; keg="$(readlink -f "$BREW_PREFIX/opt/dnsmasq" 2>/dev/null)"
-    # Homebrew chowns the binary + its sbin (not the keg root), so look INSIDE for root-owned paths.
-    if [ -n "$keg" ] && [ -d "$keg" ] && [ -n "$(find "$keg" -user root -print -quit 2>/dev/null)" ]; then
-      chown -R "$lu":admin "$keg" 2>/dev/null; chmod -R -t "$keg" 2>/dev/null
-      chown -h "$lu":admin "$BREW_PREFIX/opt/dnsmasq" 2>/dev/null || true
-      ok "returned Homebrew's dnsmasq files to $lu"
-    fi
-  fi
-}
-
-# USER: write BHServe's own dnsmasq config + LaunchAgent and (re)load it in the user's gui domain.
-dns_user_part(){
-  local tld="$1" bin conf plist uid; uid="$(id -u)"
-  bin="$BREW_PREFIX/sbin/dnsmasq"; [ -x "$bin" ] || bin="$BREW_PREFIX/bin/dnsmasq"
-  conf="$(dns_conf)"; plist="$(dns_agent_plist)"
-  mkdir -p "$BH_HOME/dns" "$(dirname "$plist")"
-  local before=""; before="$(cat "$conf" "$plist" 2>/dev/null)" || true   # first run: files absent
-  # Answers *.tld only, on loopback only; no upstream (no-resolv), so it is never a usable resolver.
-  printf '# BHServe — resolve *.%s → 127.0.0.1 (generated; do not edit)\nport=%s\nlisten-address=127.0.0.1\nbind-interfaces\nno-resolv\nno-hosts\naddress=/.%s/127.0.0.1\npid-file=%s/run/dnsmasq.pid\n' \
-    "$tld" "$DNS_PORT" "$tld" "$BH_HOME" > "$conf"
-  cat > "$plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$DNSMASQ_AGENT_LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$bin</string>
-    <string>--keep-in-foreground</string>
-    <string>-C</string>
-    <string>$conf</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>$BH_HOME/logs/dnsmasq.log</string>
-</dict>
-</plist>
-PLIST
-  # Nothing changed and it's up → leave it alone (Start All would otherwise blip DNS every time).
-  if dns_agent_running && [ "$before" = "$(cat "$conf" "$plist" 2>/dev/null)" ]; then
-    ok "dnsmasq already running on 127.0.0.1:$DNS_PORT"; return 0
-  fi
-  launchctl bootout "gui/$uid" "$plist" 2>/dev/null || true
-  pkill -u "$uid" -x dnsmasq 2>/dev/null || true
-  launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null || launchctl load -w "$plist" 2>/dev/null || true
-  dnsmasq_wait && ok "dnsmasq running as $(id -un) on 127.0.0.1:$DNS_PORT — *.$tld → 127.0.0.1" \
-    || no "dnsmasq failed to start (see $BH_HOME/logs/dnsmasq.log; is something on :$DNS_PORT? lsof -i :$DNS_PORT)"
-}
-
-cmd_dns() {
-  need_init
-  local tld; tld="$(jget tld test)"
-  # tld is written (as root) into /etc/resolver/<tld> and dnsmasq config — never let a
-  # hand-edited config slip a path (/, ..) or shell-ish value into a privileged write.
-  printf '%s' "$tld" | grep -qE '^[a-z][a-z0-9-]*$' || die "invalid tld '$tld' (lowercase letters, digits, hyphens only)"
-  svc_installed dnsmasq || die "dnsmasq not installed — run: bhserve install dnsmasq"
-  if [ "$(id -u)" = 0 ]; then
-    local lu; lu="$(bh_login_user)" || lu=""
-    hdr "Configuring *.$tld DNS (one-time admin step)"
-    dns_root_part "$tld" "$lu"
-    if [ -n "$lu" ]; then bh_as_user "$lu" dns || warn "couldn't start dnsmasq as $lu"
-    else warn "no logged-in user — dnsmasq will start at next login (run: bhserve dns)"; fi
-    dscacheutil -flushcache 2>/dev/null || true
-    killall -HUP mDNSResponder 2>/dev/null || true
-    return 0
-  fi
-  if ! dns_resolver_ok "$tld" || dns_legacy_present; then
-    die "DNS setup needs admin once — use the app's dnsmasq Start (it prompts), or: sudo bhserve dns"
-  fi
-  hdr "Starting *.$tld DNS (dnsmasq)"
-  dns_user_part "$tld"
-}
-
-# Stop BHServe's dnsmasq. *.tld resolution stops until it's started again.
-dnsmasq_stop(){
-  if [ "$(uname)" != Darwin ]; then
-    [ "$(id -u)" = 0 ] || { warn "stopping dnsmasq needs admin"; return 0; }
-    pkill -x dnsmasq 2>/dev/null || true; ok "dnsmasq stopped"; return 0
-  fi
-  if [ "$(id -u)" = 0 ]; then
-    # old ROOT daemons first (KeepAlive would respawn a plain pkill), then the user's agent.
-    [ -f "$DNSMASQ_OLD_DAEMON" ] && launchctl bootout system "$DNSMASQ_OLD_DAEMON" 2>/dev/null || true
-    [ -f "$DNSMASQ_BREW_DAEMON" ] && launchctl bootout system "$DNSMASQ_BREW_DAEMON" 2>/dev/null || true
-    pkill -U 0 -x dnsmasq 2>/dev/null || true
-    local lu; if lu="$(bh_login_user)"; then bh_as_user "$lu" stop dnsmasq; return; fi
-    ok "dnsmasq stopped"; return 0
-  fi
-  launchctl bootout "gui/$(id -u)" "$(dns_agent_plist)" 2>/dev/null || true   # KeepAlive would respawn a pkill
-  pkill -u "$(id -u)" -x dnsmasq 2>/dev/null || true; ok "dnsmasq stopped"
-}
+# dnsmasq runs as the user (a LaunchAgent) on 127.0.0.1:5300 with settings BHServe owns, and /etc/resolver/<tld> points
+# macOS at that port: a task for the administrator, once (bhserve-admin: dns on). All of it is in crates/bhserve-core/src/mac.rs.
+cmd_dns(){ bh_engine dns; }
+dnsmasq_stop(){ bh_engine stop dnsmasq; }
 
 # ── HTTPS (mkcert) ──────────────────────────────────────────────────────────
 # macOS from the app: `mkcert -install` runs plain `sudo`, which has no terminal there and fails, so a
@@ -2380,18 +2246,13 @@ vhost_rerender(){
 # starts OTHER services in between = enough delay for the old master to exit). Here: stop, WAIT
 # until the master is truly gone (pgrep by config path — survives a stale pid file), then start.
 nginx_restart(){
-  # If we can't gain privilege for :80/:443 — the macOS GUI runs this verb UNPRIVILEGED and does its
-  # OWN privileged nginx restart afterwards — don't spin waiting to stop a root-owned master we can't
-  # signal. Fall back to the old fast stop→start (a no-op there) and let the caller's restart apply it.
-  if needs_root_ports && [ "$(id -u)" != 0 ] && ! sudo -n true 2>/dev/null; then
-    nginx_stop >/dev/null 2>&1 || true; nginx_start; return
-  fi
+  if needs_root_ports; then bh_engine restart nginx; return; fi
   nginx_stop >/dev/null 2>&1 || true
-  local pre="" i=0; needs_root_ports && pre="sudo"
+  local i=0
   while pgrep -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; do
     i=$((i+1))
     if [ "$i" -ge 30 ]; then   # ~3s grace, then force-kill a stuck master so start can bind
-      $pre pkill -9 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" 2>/dev/null || true
+      pkill -9 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" 2>/dev/null || true
       sleep 0.3; break
     fi
     sleep 0.1
@@ -2434,14 +2295,12 @@ cmd_resecure() {
 # macOS lets only root listen on 127.0.0.1:80/443. nginx's config and Homebrew's nginx itself can be
 # changed by any program of the user, so a root nginx (or a password-less sudo rule for it) is as good as
 # giving those programs root. Instead macOS's own firewall (pf) hands these ports, on this computer only,
-# to 20000 + the port, where nginx listens as the user. One admin approval sets it up (ports_setup).
+# to 20000 + the port, where nginx listens as the user. One admin approval sets it up (bhserve-admin: ports on).
 #   - The rules sit in Apple's own "com.apple/*" anchor, so /etc/pf.conf is not touched.
 #   - A small root daemon loads them at boot, and again within a minute if another program (a VPN, say)
 #     threw them out. It runs only /sbin/pfctl and grep, on a file only root can write.
-PORTS_ANCHOR="com.apple/250.BHServe"
 PORTS_RULES="/etc/pf.anchors/com.biswashost.bhserve"
-PORTS_LABEL="com.biswashost.bhserve.ports"
-PORTS_DAEMON="/Library/LaunchDaemons/$PORTS_LABEL.plist"
+PORTS_DAEMON="/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist"
 ports_low(){ [[ "$1" =~ ^[1-9][0-9]{0,2}$|^10[01][0-9]$|^102[0-3]$ ]]; }
 # The block rules: while nginx is stopped, another account of this Mac could listen on our port instead and
 # get what is sent to 80/443. pf asks who owns the listener and refuses anyone but the owner of this folder.
@@ -2462,93 +2321,7 @@ ports_ready(){
 # The port nginx really listens on for a public port.
 listen_port(){ if ports_low "$1" && ports_ready; then echo "$((20000+$1))"; else echo "$1"; fi; }
 ports_open(){ ( exec 3<>"/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; }
-# Loads them every time: that repairs any partial loss too, and open connections stay.
-# (No & or < in here: it also goes into the daemon's XML.)
-ports_load_cmd(){
-  printf '%s' "/sbin/pfctl -q -a $PORTS_ANCHOR -f $PORTS_RULES 2>/dev/null; /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q 'Status: Enabled' || /sbin/pfctl -q -E"
-}
-# ROOT. Undo everything ports_setup did. (pf itself stays on: something else may rely on it by now.)
-ports_remove(){
-  /bin/launchctl bootout "system/$PORTS_LABEL" 2>/dev/null || true
-  rm -f "$PORTS_DAEMON" "$PORTS_RULES"
-  /sbin/pfctl -q -a "$PORTS_ANCHOR" -F nat 2>/dev/null || true
-  /sbin/pfctl -q -a "$PORTS_ANCHOR" -F rules 2>/dev/null || true
-}
-# ROOT. Are all the rules loaded right now?
-ports_loaded(){
-  [ "$({ /sbin/pfctl -a "$PORTS_ANCHOR" -s nat; /sbin/pfctl -a "$PORTS_ANCHOR" -s rules; } 2>/dev/null | grep -cE '^(rdr|block) ')" = "$(grep -cE '^(rdr|block) ' "$PORTS_RULES")" ]
-}
-# ROOT. Does a connection to the public port really arrive at ours? A tiny listener answers there.
-# The listener runs as the user: macOS keeps a port root just used from other users for a while.
-ports_probe(){
-  local pub="$1" lu="$2" got="" np
-  if lsof -nP -iTCP:"$((20000+pub))" -sTCP:LISTEN >/dev/null 2>&1; then
-    # Our own nginx is there already (rules renewed while it runs); anything else must not get the sites.
-    pgrep -U "$lu" -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1 && ports_open "$pub"; return
-  fi
-  ( printf 'bhserve-ok\n' | /usr/bin/sudo -u "$lu" /usr/bin/nc -l 127.0.0.1 "$((20000+pub))" >/dev/null 2>&1 ) & np=$!
-  sleep 0.5
-  got="$( ( exec 3<>"/dev/tcp/127.0.0.1/$pub"; read -r -t 3 l <&3; echo "$l" ) 2>/dev/null )" || true
-  pkill -U "$lu" -f "^/usr/bin/nc -l 127.0.0.1 $((20000+pub))\$" 2>/dev/null || true; kill "$np" 2>/dev/null || true; wait "$np" 2>/dev/null || true
-  [ "$got" = bhserve-ok ]
-}
-# ROOT. Set the hand-over up, prove it works, then retire the root nginx and its sudo rule. If anything
-# fails, all is as before and the caller goes on the old way.
-ports_setup(){
-  local lu="$1" want p tmp i=0
-  [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ] || return 1
-  [ -d "$BH_HOME" ] && [ ! -L "$BH_HOME" ] && [ "$(/usr/bin/stat -f %Su "$BH_HOME")" = "$lu" ] || return 1
-  want="$(ports_want)"
-  if grep -q '^rdr ' <<<"$want" && ! { ports_ready && ports_loaded; }; then
-    # A site config that is broken by now doesn't disturb the nginx that runs, but a new one wouldn't start with it.
-    if pgrep -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; then
-      tmp="$(/usr/bin/sudo -u "$lu" -H "$(NGINX_BIN)" -t -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)" || true
-      grep -q "syntax is ok" <<<"$tmp" || { printf '%s\n' "$tmp"; warn "a site's nginx config has an error — fix it first; nginx keeps running the old way, as root"; return 1; }
-    fi
-    hdr "Letting nginx run as $lu instead of root (one-time admin step)"
-    mkdir -p /etc/pf.anchors
-    tmp="$(mktemp)"; printf '%s\n' "$want" > "$tmp"
-    install -m 0644 -o root -g wheel "$tmp" "$PORTS_RULES"
-    cat > "$tmp" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$PORTS_LABEL</string>
-  <key>ProgramArguments</key>
-  <array><string>/bin/sh</string><string>-c</string><string>$(ports_load_cmd)</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>StartInterval</key><integer>60</integer>
-</dict>
-</plist>
-PLIST
-    install -m 0644 -o root -g wheel "$tmp" "$PORTS_DAEMON"; rm -f "$tmp"
-    /bin/launchctl bootout "system/$PORTS_LABEL" 2>/dev/null || true
-    /sbin/pfctl -q -a "$PORTS_ANCHOR" -f "$PORTS_RULES" 2>/dev/null || true
-    /bin/sh -c "$(ports_load_cmd)" 2>/dev/null || true
-    /bin/launchctl bootstrap system "$PORTS_DAEMON" 2>/dev/null || true
-    for p in $(sed -n 's/^rdr .* port \([0-9]*\) -> .*/\1/p' <<<"$want"); do
-      ports_probe "$p" "$lu" && continue
-      ports_remove
-      warn "port $p can't be passed on here (another program uses port $((20000+p)), or a VPN or firewall app blocks it) — nginx keeps running the old way, as root"
-      return 1
-    done
-    /bin/launchctl print "system/$PORTS_LABEL" >/dev/null 2>&1 || { ports_remove; warn "couldn't install the port service — nginx keeps running the old way, as root"; return 1; }
-    ok "ports are passed on to nginx, which now runs as $lu"
-  fi
-  # The ports changed to ones the user may open anyway: take the old hand-over away.
-  if ! grep -q '^rdr ' <<<"$want" && [ -f "$PORTS_RULES" ]; then ports_remove; fi
-  # By signal only: root must not run nginx on the user's config, nor trust a pid file the user can write.
-  while pgrep -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; do
-    [ "$i" = 0 ] && { pkill -TERM -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" 2>/dev/null || true; }
-    [ "$i" = 50 ] && { pkill -KILL -U 0 -f "nginx: master.*$BH_HOME/nginx/nginx.conf" 2>/dev/null || true; }
-    [ "$i" -ge 80 ] && { warn "the old root nginx doesn't stop"; return 1; }
-    i=$((i+1)); sleep 0.1
-  done
-  if grep -q '^# BHServe' "$SUDOERS_FILE" 2>/dev/null; then rm -f "$SUDOERS_FILE"; ok "removed the rule that let nginx run as root without a password"; fi
-  return 0
-}
-# USER. A root nginx left logs only root can write. Their folder is ours, so put a copy of our own in place.
+# A root nginx left logs only root can write. Their folder is ours, so put a copy of our own in place.
 ports_own_files(){
   local f
   find "$BH_HOME/logs" "$BH_HOME/run" -type f ! -user "$(id -u)" 2>/dev/null | while IFS= read -r f; do
@@ -2583,13 +2356,9 @@ nginx_running(){ server_alive "$BH_HOME/run/nginx.pid"; }
 needs_root_ports(){ ports_low "$(jget http_port 80)" || ports_low "$(jget https_port 443)" || return 1; ! ports_ready; }
 
 nginx_start(){
-  local lu
-  if lu="$(bh_login_user)" && ports_setup "$lu"; then bh_as_user "$lu" start nginx; return; fi
-  # In a terminal: let the admin step above do it, rather than start a root nginx from here.
-  if [ "$(uname)" = Darwin ] && [ "$(id -u)" != 0 ] && [ -t 0 ] && ! nginx_running && needs_root_ports; then
-    sudo BHSERVE_HOME="$BH_HOME" /bin/bash "$(bh_self)" start nginx; return
-  fi
-  if ports_ready && [ "$(id -u)" != 0 ]; then ports_own_files; fi
+  # Ports that are not passed on to us yet: only the new engine asks for the administrator.
+  if needs_root_ports; then bh_engine start nginx; return; fi
+  if ports_ready; then ports_own_files; fi
   if ! bh_did nginx all; then
     render_nginx_main "$(jget http_port 80)"
     migrate_vhost_binds   # migrate any old 0.0.0.0 listen lines to 127.0.0.1 (safe, in-place — no re-render)
@@ -2598,14 +2367,11 @@ nginx_start(){
   local rc=0; bh_web nginx start || rc=$?
   if [ "$rc" != 64 ]; then [ "$rc" = 0 ] || return "$rc"; ports_wait; return 0; fi
   if nginx_running; then ok "nginx already running (pid $(cat "$BH_HOME/run/nginx.pid"))"; return; fi
-  local pre=""; needs_root_ports && pre="sudo" || true
-  # Validate SYNTAX only: `nginx -t` also tries to bind, which fails unprivileged on
-  # 127.0.0.1:80 (exit non-zero) — but it still prints "syntax is ok". The `|| true` is
-  # ESSENTIAL: without it the failing assignment trips `set -e` and aborts the whole
-  # start before we ever launch nginx (the real start below runs with sudo and binds).
+  # Only the syntax: `nginx -t` can fail over a log it may not open, but says "syntax is ok" first. The `|| true` is
+  # needed: without it `set -e` ends the start here.
   local t; t="$("$bin" -t -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)" || true
   grep -q "syntax is ok" <<<"$t" || { printf '%s\n' "$t"; die "nginx config test failed"; }
-  $pre "$bin" -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" && ok "nginx started${pre:+ (sudo)}" || { no "nginx failed to start"; return 1; }
+  "$bin" -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" && ok "nginx started" || { no "nginx failed to start"; return 1; }
   ports_wait
 }
 # macOS: does port 80 reach the nginx that runs as the user?
@@ -2624,21 +2390,19 @@ ports_wait(){
 # right here while the running master keeps serving its last-good config. Restarting blind in that
 # state is catastrophic: nginx_restart stops nginx first, and nginx_start then hits the same bad
 # config and calls `die` — so every site on the machine goes dark and the message is swallowed.
-# The fallback therefore only runs when the config is VALID and we can actually elevate, and
-# success is judged by whether nginx is really up afterwards — nginx_restart returns 0 even when
-# it did nothing (nginx_start's "already running" guard), so its exit code proves nothing.
+# The fallback therefore only runs when the config is VALID, and success is judged by whether nginx is
+# really up afterwards — nginx_restart returns 0 even when it did nothing (nginx_start's "already
+# running" guard), so its exit code proves nothing.
 #
-# Linux redefines nginx_reload (it syncs /etc/hosts first) and calls this same core, so the guards
-# live in ONE place — a guard added only to the shared copy would silently not run there.
+# Linux redefines nginx_reload and calls this same core, so the guards live in ONE place.
 _nginx_reload_core(){
   nginx_running || return 0
-  local bin pre="" rc=0; bin="$(NGINX_BIN)"
+  local bin rc=0; bin="$(NGINX_BIN)"
+  # It still runs as root, from a version up to 2.0.2, or on other ports.
+  if needs_root_ports; then bh_engine restart nginx; return; fi
   bh_web nginx reload || rc=$?; [ "$rc" = 64 ] || return "$rc"
-  # No terminal (GUI) = no one to type a password: `sudo -n` fails at once instead of erroring
-  # "a terminal is required"; in a terminal plain sudo may still prompt as before.
-  if needs_root_ports; then if [ -t 0 ]; then pre="sudo"; else pre="sudo -n"; fi; fi
   local out=""
-  if out="$($pre "$bin" -s reload -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)"; then
+  if out="$("$bin" -s reload -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>&1)"; then
     ok "nginx reloaded"; return 0
   fi
   # Syntax check before we consider touching a working server.
@@ -2646,13 +2410,6 @@ _nginx_reload_core(){
   if ! grep -q "syntax is ok" <<<"$t"; then
     printf '%s\n' "$t"
     warn "nginx config invalid — kept the running config so your sites stay up; fix the error above"
-    return 1
-  fi
-  # Config is fine, so the reload failed for another reason (usually privilege). Only restart if
-  # we can; otherwise say so and leave the running master alone.
-  if [ "$(id -u)" != 0 ] && [ -n "$pre" ] && ! sudo -n true 2>/dev/null; then
-    if [ -n "$out" ]; then printf '%s\n' "$out"; fi
-    warn "couldn't reload nginx (needs privilege) — run: bhserve restart nginx"
     return 1
   fi
   # Subshell so a `die` inside nginx_start can't terminate the caller's whole verb.
@@ -2665,45 +2422,27 @@ _nginx_reload_core(){
 nginx_reload(){ _nginx_reload_core; }
 # Auto-apply config changes
 maybe_reload_nginx(){
-  # The macOS app sets this on actions it ALWAYS follows with its own (privileged) nginx restart.
-  # Without it, a user without password-less control saw a raw "sudo: a terminal is required"
-  # line plus "run: bhserve restart nginx" in the Add-site result — for a restart the app then did.
+  # The app sets this on actions it ALWAYS follows with a restart of nginx: one is enough.
   [ "${BHSERVE_NGINX_DEFERRED:-}" = 1 ] && return 0
   nginx_running || return 0
   nginx_reload
 }
 
-# ROOT (macOS): stop our nginx, whoever runs it, by signal. Root doesn't run Homebrew's nginx for that.
-_nginx_kill(){
-  local pat="nginx: master.*$BH_HOME/nginx/nginx.conf" i=0
-  pgrep -f "$pat" >/dev/null 2>&1 || { rm -f "$BH_HOME/run/nginx.pid"; info "nginx not running"; return 0; }
-  pkill -TERM -f "$pat" 2>/dev/null || true
-  while pgrep -f "$pat" >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -lt 50 ] || { pkill -KILL -f "$pat" 2>/dev/null || true; sleep 0.3; break; }
-    sleep 0.1
-  done
-  if pgrep -f "$pat" >/dev/null 2>&1; then no "could not stop nginx"; return 1; fi
-  rm -f "$BH_HOME/run/nginx.pid"; ok "nginx stopped"
-}
 nginx_stop(){
-  local lu
-  if ports_ready && lu="$(bh_login_user)"; then bh_as_user "$lu" stop nginx; return; fi
-  if [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ]; then _nginx_kill; return; fi
-  local bin pre="" rc=0; bh_web nginx stop || rc=$?; [ "$rc" = 64 ] || return "$rc"
-  bin="$(NGINX_BIN)"; needs_root_ports && pre="sudo"
+  if needs_root_ports; then bh_engine stop nginx; return; fi
+  local bin rc=0; bh_web nginx stop || rc=$?; [ "$rc" = 64 ] || return "$rc"
+  bin="$(NGINX_BIN)"
   if nginx_running; then
-    $pre "$bin" -s stop -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>/dev/null \
-      || $pre kill "$(cat "$BH_HOME/run/nginx.pid")" 2>/dev/null || true
+    "$bin" -s stop -c "$BH_HOME/nginx/nginx.conf" -p "$BH_HOME/nginx" 2>/dev/null \
+      || kill "$(cat "$BH_HOME/run/nginx.pid")" 2>/dev/null || true
     ok "nginx stopped"
   elif pgrep -f "nginx.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; then
     # pid file stale but a BHServe nginx is still bound — kill it by config path.
     warn "stale nginx (pid file out of sync) — terminating by config match"
-    $pre pkill -f "nginx.*$BH_HOME/nginx/nginx.conf" && ok "nginx stopped" || no "could not stop stale nginx"
+    pkill -f "nginx.*$BH_HOME/nginx/nginx.conf" && ok "nginx stopped" || no "could not stop stale nginx"
   else info "nginx not running"; fi
-  # Only drop the pid file once the master is REALLY gone. Removing it after a failed stop (e.g.
-  # unprivileged, so `sudo nginx -s stop` never ran) makes nginx_running report "stopped" forever
-  # while a root-owned master still holds :80/:443 — every later start then no-ops and the GUI
-  # shows nginx down while it is quietly still serving.
+  # Only drop the pid file once the master is REALLY gone: without it nginx_running would report "stopped" forever
+  # while it is quietly still serving.
   if ! pgrep -f "nginx: master.*$BH_HOME/nginx/nginx.conf" >/dev/null 2>&1; then
     rm -f "$BH_HOME/run/nginx.pid" 2>/dev/null || true
   fi
@@ -2798,69 +2537,29 @@ brew_svc(){ # action key
 
 # Start every installed + enabled (auto-start) service. Order follows the registry
 # (PHP pools → nginx → apache → DBs), so sockets exist before nginx proxies them.
-# ── Root → login-user hand-off (macOS) ───────────────────────────────────────
-# The GUI's admin prompt runs `start|stop all` as ROOT. Only nginx (:80/:443) and DNS need that.
-# Everything else must run as the logged-in user: `brew services start` as root installs a
-# /Library/LaunchDaemons system daemon AND chowns the formula's keg/opt/bin to root ("will require
-# manual removal using sudo rm on brew upgrade") — which broke MariaDB updates for every user without
-# password-less control (GitHub #9 follow-up). PHP-FPM/Apache as root also leave root-owned files in
-# ~/.bhserve. So as root we re-run ourselves as the user (inside their launchd session, so brew
-# services lands in gui/<uid>) for the user part, then do only the root part here.
-# (BHSERVE_SELF: the installer runs its own copy as root, but the user's part needs the installed one.)
-bh_self(){ local p="${BHSERVE_SELF:-${BASH_SOURCE[0]}}"; [ "${p#/}" != "$p" ] || p="$PWD/$p"; echo "$p"; }
-bh_login_user(){
-  [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ] || return 1
-  local u; u="$(helper_target_user)"
-  case "$u" in ""|root|loginwindow|_mbsetupuser) return 1 ;; esac
-  id -u "$u" >/dev/null 2>&1 || return 1
-  echo "$u"
-}
-# Run an engine verb as the login user with the root-only roles skipped.
-bh_as_user(){
-  local u="$1"; shift
-  /bin/launchctl asuser "$(id -u "$u")" /usr/bin/sudo -u "$u" -H \
-    /usr/bin/env BHSERVE_SKIP_ROOT_ROLES=1 BHSERVE_HOME="$BH_HOME" /bin/bash "$(bh_self)" "$@"
-}
+bh_self(){ local p="${BASH_SOURCE[0]}"; [ "${p#/}" != "$p" ] || p="$PWD/$p"; echo "$p"; }
 
+# Start every installed + enabled (auto-start) service. Order follows the registry
+# (PHP pools → nginx → apache → DBs), so sockets exist before nginx proxies them.
 start_all(){
-  local lu rc=0
-  if lu="$(bh_login_user)"; then
-    bh_as_user "$lu" start all || { rc=1; warn "some services failed to start as $lu (continuing)"; }
-    hdr "Starting nginx + DNS (admin)"
-    BHSERVE_ROOT_ROLES_ONLY=1 _start_all_core || rc=1
-  else _start_all_core || rc=1; fi
-  # At boot (Linux) a failed start would make systemd stop everything that did start.
-  [ -z "${BHSERVE_OWNER_UID:-}" ] || return 0
-  return $rc
-}
-_start_all_core(){
-  local failed="" rootonly="${BHSERVE_ROOT_ROLES_ONLY:-}" skiproot="${BHSERVE_SKIP_ROOT_ROLES:-}"
-  [ -n "$rootonly" ] || hdr "Starting enabled services"
-  # ensure the default PHP pool conf exists so a fresh install has something to start
-  if [ -z "$rootonly" ]; then
+  local failed="" pk key formula probe role
+  hdr "Starting enabled services"
   pma_heal_config   # old phpMyAdmin configs showed the login form every time → auto-login
   adminer_write_login || true   # the same for Adminer, which refused every login without a password
+  # ensure the default PHP pool conf exists so a fresh install has something to start
   [ -n "$(fpm_keys)" ] || render_fpm_pool "$(php_key default)" >/dev/null 2>&1 || true
   # start every PHP version an enabled site needs (sockets must exist before nginx
   # proxies them), even if that version isn't starred for auto-start.
-  local pk
   for pk in $(site_php_keys); do
     svc_installed "$pk" || continue
     fpm_running "$pk" && continue
     ( fpm_start "$pk" ) || { failed="$failed $pk"; warn "$pk failed to start (continuing)"; }
   done
-  fi
-  local key formula probe role
   while IFS='|' read -r key formula probe role; do
     [ -n "$key" ] || continue
     svc_installed "$key" || continue
     if [ "$key" = php ] && php_bare_dup >/dev/null; then fpm_stop php >/dev/null 2>&1 || true; continue; fi
-    # DNS that was NEVER set up (no /etc/resolver/<tld>) is always configured, starred or not —
-    # an older saved enabled-list can lack dnsmasq, and without it no site resolves at all.
-    svc_enabled "$key" || { [ "$role" = dns ] && [ "$(uname)" = Darwin ] && [ ! -f "/etc/resolver/$(jget tld test)" ]; } || continue
-    # Root part = nginx + DNS only; user part = everything else (see bh_as_user).
-    if [ -n "$rootonly" ]; then { [ "$key" = nginx ] || [ "$role" = dns ]; } || continue; fi
-    if [ -n "$skiproot" ]; then { [ "$key" = nginx ] || [ "$role" = dns ]; } && continue; fi
+    svc_enabled "$key" || continue
     # Each start runs in a subshell so a failure (e.g. nginx `die` on a bad vhost)
     # can't abort the whole loop — every other service still gets started.
     case "$role" in
@@ -2868,35 +2567,15 @@ _start_all_core(){
       web) [ "$key" = nginx ] && { ( nginx_start ) || { failed="$failed nginx"; warn "nginx failed to start — check vhost configs (continuing)"; }; }
            [ "$key" = httpd ] && { ( apache_start ) || { failed="$failed apache"; warn "apache failed to start (continuing)"; }; } ;;
       db|cache|mail) ( brew_svc start "$key" ) </dev/null || { failed="$failed $key"; warn "$key failed to start (continuing)"; } ;;
-      dns) # macOS: runs as the user once /etc/resolver is set up (cmd_dns says when admin is needed).
-           # As root (hand-off root part) always run it, so the one-time setup / migration happens.
-           if [ "$(uname)" = Darwin ]; then
-             if [ "$(id -u)" = 0 ] || ! dns_agent_running; then
-               ( cmd_dns ) || warn "*.$(jget tld test) DNS needs a one-time admin step — click Start on dnsmasq"
-             fi
-           elif ! dnsmasq_running; then
-             if [ "$(id -u)" = 0 ]; then ( cmd_dns ) || warn "dnsmasq failed to start (continuing)"
-             else warn "dnsmasq not running — click Start on dnsmasq (it needs an admin prompt) so *.$(jget tld test) resolves"; fi
-           fi ;;
+      dns) dnsmasq_running || ( cmd_dns ) </dev/null || warn "dnsmasq failed to start (continuing)" ;;
     esac
   done < <(services)
   # bring Apache up if any site uses it, even when httpd isn't in the enabled set
-  if [ -z "$rootonly" ] && have_apache_sites && ! apache_running && ! ( apache_start >/dev/null 2>&1 ); then failed="$failed apache"; fi
+  if have_apache_sites && ! apache_running && ! ( apache_start >/dev/null 2>&1 ); then failed="$failed apache"; fi
   if [ -n "$failed" ]; then no "not started:$(tr ' ' '\n' <<<"$failed" | sort -u | tr '\n' ' ')"; return 1; fi
 }
 # Stop everything that's running (web + all PHP pools + DB/cache/mail daemons).
 stop_all(){
-  local lu
-  if lu="$(bh_login_user)"; then
-    # user part first (tunnels/apps/PHP/Apache/brew services), then nginx as root.
-    bh_as_user "$lu" stop all || warn "some services failed to stop as $lu (continuing)"
-    nginx_stop
-    ok "all services stopped"
-    return 0
-  fi
-  _stop_all_core
-}
-_stop_all_core(){
   hdr "Stopping all services"
   # "All" must include the long-lived processes BHServe spawns itself, not just the daemons:
   # before this a public Cloudflare tunnel (and node/python apps) kept running after Stop All.
@@ -2917,7 +2596,7 @@ _stop_all_core(){
     py_proc_running "$n" && { ( pysite_stop "$n" ) || true; }
   done
   shopt -u nullglob
-  [ -n "${BHSERVE_SKIP_ROOT_ROLES:-}" ] || nginx_stop
+  nginx_stop
   apache_running && apache_stop || true
   local k; for k in $(fpm_keys); do fpm_stop "$k"; done
   local key formula probe role
@@ -3177,7 +2856,6 @@ db_root_passwd(){
   # Keep phpMyAdmin's auto-login working with the new password (owner-only file).
   if [ -n "$DB_PASSWORD" ]; then
     mv -f "$pwf.new" "$pwf"
-    bh_give_to_login_user "$pwf"
   else
     rm -f "$pwf"
   fi
@@ -3292,41 +2970,12 @@ db_drop(){
   esac
 }
 
-# ── privileged helper (password-less nginx control + autostart) ──────────────
-# macOS: ports_setup (nginx runs as the user). Up to 2.0.2 it was a sudoers rule that let the user run
-# nginx as root; it still works until the next admin step (or update) replaces it.
+# ── password-less control ────────────────────────────────────────────────────
+# macOS: nginx runs as the user (bhserve-admin: ports on). Up to 2.0.2 it was a sudoers rule that let the user run
+# nginx as root; it still works until the next start (or update) replaces it.
 SUDOERS_FILE="/etc/sudoers.d/bhserve"
 helper_installed(){ ports_ready || [ -f "$SUDOERS_FILE" ]; }
-helper_target_user(){ echo "${SUDO_USER:-$(stat -f%Su /dev/console 2>/dev/null)}"; }
-
-cmd_helper(){
-  need_init
-  case "${1:-status}" in
-    install)   helper_install ;;
-    uninstall) helper_uninstall ;;
-    status)    helper_installed && ok "privileged helper: installed" || info "privileged helper: not installed" ;;
-    *) die "usage: bhserve helper {install|uninstall|status}" ;;
-  esac
-}
-
-helper_install(){
-  [ "$(id -u)" = 0 ] || die "needs root: sudo bhserve helper install   (or use the GUI button)"
-  local u was=0; u="$(bh_login_user)" || die "could not determine the login user"
-  if nginx_running; then was=1; fi
-  ports_setup "$u" || die "nothing was changed — see the reason above"
-  if [ "$was" = 1 ]; then bh_as_user "$u" restart nginx || true
-    local i=0; until nginx_running; do i=$((i+1)); [ "$i" -lt 30 ] || break; sleep 0.1; done   # it writes its pid a moment later
-    nginx_running || die "nginx didn't come back — press Start in BHServe, or see Logs › nginx-error.log"; fi
-  ok "nginx start/stop/reload no longer needs a password"
-  info "with this + 'Launch at login' + autostart, BHServe comes up after reboot with no prompt"
-}
-
-helper_uninstall(){
-  [ "$(id -u)" = 0 ] || die "needs root: sudo bhserve helper uninstall"
-  nginx_stop || true
-  ports_remove; rm -f "$SUDOERS_FILE" || die "remove failed"
-  ok "password-less control removed — nginx is stopped; its next Start asks for your password once and sets it up again"
-}
+cmd_helper(){ bh_engine helper "${1:-status}"; }
 
 # ── config (editable settings) ───────────────────────────────────────────────
 cmd_config(){
@@ -3417,7 +3066,7 @@ nginx_complaint(){
 # A new domain ending is saved: what else has to know (Linux: /etc/hosts and OpenLiteSpeed).
 tld_changed(){
   if [ "$(uname)" = Darwin ] && [ "${BHSERVE_GUI:-}" != 1 ] && svc_installed dnsmasq; then   # the app does it itself
-    ( cmd_dns ) >/dev/null 2>&1 || warn "*.$1 does not open yet — run: sudo bhserve dns"
+    ( cmd_dns ) || warn "*.$1 does not open yet — run: bhserve dns"
   fi
 }
 
@@ -3876,15 +3525,6 @@ PHP
     || { rm -f "$tmp" "$son" "$sout"; warn "couldn't write phpMyAdmin's sign-on files — run: bhserve pma install"; return 1; }
   # Report success only when it really happened (Codex review: a failed mv used to be swallowed).
   ok "phpMyAdmin: automatic sign-on as root, real Log out (socket: $sock)"
-  bh_give_to_login_user "$dir/config.inc.php" "$dir/bhserve-signon.php" "$dir/bhserve-logout.php"
-}
-
-# Run as root (e.g. `sudo bhserve pma install` / `sudo bhserve db root-passwd`): a 0600 file must
-# belong to the login user, or PHP-FPM (which runs as that user) cannot read it. No-op otherwise.
-bh_give_to_login_user(){
-  [ "$(id -u)" = 0 ] || return 0
-  local lu; lu="$(bh_login_user)" || return 0
-  chown "$lu" "$@" 2>/dev/null || true
 }
 
 # Existing installs were written with auth_type 'cookie' (login form every time) — upgrade them.
@@ -3995,7 +3635,6 @@ $(if svc_installed mongodb && [ -f "$dir/mongo.php" ]; then printf "    'mongo' 
 PHP
   if cmp -s "$tmp" "$dir/bhserve-login.php"; then rm -f "$tmp"; else mv -f "$tmp" "$dir/bhserve-login.php" || return 1; fi
   cmp -s "$tpl" "$dir/index.php" || { cp "$tpl" "$tmp" && mv -f "$tmp" "$dir/index.php"; } || return 1
-  bh_give_to_login_user "$dir/adminer.php" "$dir/bhserve-login.php" "$dir/index.php"
 }
 adminer_files(){
   local dir="$BH_HOME/apps/adminer" mongo=no

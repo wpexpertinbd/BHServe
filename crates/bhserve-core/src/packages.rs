@@ -1,6 +1,5 @@
 //! More whole commands (see `commands.rs`). On macOS: installing, updating and removing through Homebrew, ionCube, and
-//! opening BHServe at login. On macOS and Linux: php.ini, and the list of tunnels. On Linux the packages belong to the
-//! administrator, so the old engine still does them.
+//! opening BHServe at login; Linux does these in `linux.rs`. On both: php.ini, and the list of tunnels.
 
 use crate::change::Change;
 use crate::commands::Work;
@@ -21,7 +20,7 @@ const LOGIN: &str = "com.biswashost.bhserve.login";
 pub fn known(words: &[&str]) -> bool {
     match words {
         ["php", "ini", "path" | "reload"] | ["php", "ini", "path" | "reload", _] | ["tunnel"] | ["tunnel", "list" | "status"] | ["tunnel", "url", _] => true,
-        ["install" | "update" | "uninstall", _, ..] | ["php"] | ["php", "status"] | ["php", "ioncube"] | ["php", "ioncube", _] | ["tunnel", "install"] | ["helper"] | ["helper", "status"] => MAC,
+        ["install" | "update" | "uninstall", _, ..] | ["php"] | ["php", "status"] | ["php", "ioncube"] | ["php", "ioncube", _] | ["tunnel", "install"] => MAC,
         ["loginitem"] | ["loginitem", "enable" | "disable" | "status"] => MAC,
         _ => false,
     }
@@ -51,11 +50,6 @@ impl Work<'_> {
                 Ok(())
             }
             ["tunnel", ..] => self.tunnels(),
-            ["helper", ..] => {
-                let there = self.state.ports_ready() || Path::new("/etc/sudoers.d/bhserve").is_file();
-                if there { self.run.report.ok("privileged helper: installed") } else { self.run.report.info("privileged helper: not installed") }
-                Ok(())
-            }
             ["loginitem", "enable"] => self.at_login(true),
             ["loginitem", "disable"] => self.at_login(false),
             ["loginitem", ..] => {
@@ -67,7 +61,7 @@ impl Work<'_> {
     }
 
     /// Something a script reads: only this.
-    fn print(&mut self, text: &str) {
+    pub fn print(&mut self, text: &str) {
         self.show();
         if !text.is_empty() {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{text}\n").as_bytes());
@@ -102,8 +96,8 @@ impl Work<'_> {
         good.then(|| said.lines().map(|l| short(l.trim()).to_string()).collect())
     }
 
-    /// Homebrew changed what is installed.
-    fn look_again(&mut self) {
+    /// What is installed has changed.
+    pub fn look_again(&mut self) {
         self.state = State::new(self.ctx, std::mem::take(&mut self.state.config));
         self.run.computer = crate::programs::Computer::of(&self.state);
     }
@@ -401,7 +395,7 @@ impl Work<'_> {
         Ok(file)
     }
 
-    fn php_rows(&self) -> Vec<String> {
+    pub fn php_rows(&self) -> Vec<String> {
         self.state.installed_rows().into_iter().filter(|(_, r)| *r == "php").map(|(k, _)| k).collect()
     }
     fn php_folder(&self, key: &str) -> PathBuf {

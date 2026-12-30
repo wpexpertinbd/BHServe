@@ -5,10 +5,14 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
+# Linux has no old engine any more since 2.7: there OLD_ENGINE is the "engine" folder of version 2.6.0.
+OLD_ENGINE="${OLD_ENGINE:-$([ "$(uname)" = Linux ] || echo "$ROOT/engine")}"
+[ -n "$OLD_ENGINE" ] || { echo "SKIP  no old engine to compare with (OLD_ENGINE)"; exit 0; }
 T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)" || exit 1; trap 'rm -rf "${T:?}"' EXIT
 mkdir "$T/old" "$T/new"
 for d in old new; do
-  cp "$ROOT/engine/platform-linux.sh" "$ROOT/engine/adminer-login.php" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$ROOT/engine/bhserve" > "$T/$d/lib.sh"
+  E="$ROOT/engine"; [ $d = new ] || E="$OLD_ENGINE"
+  cp "$E/platform-linux.sh" "$E/adminer-login.php" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$E/bhserve" > "$T/$d/lib.sh"
 done
 cp "$NEW" "$T/new/bhserve-engine"
 export BHSERVE_GUI=1

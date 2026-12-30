@@ -25,8 +25,6 @@ struct Computer {
     sudo: Vec<String>,
     /// PHP with the MongoDB extension, the folder with its settings, and mongo-admin.php. Empty: no MongoDB here.
     mongo: Vec<String>,
-    /// Asked for by root on Linux: without a login here the old engine, which still is root, can do it.
-    or_old: bool,
 }
 
 /// What a program said, and whether it was content.
@@ -198,7 +196,7 @@ impl<'a> Mysql<'a> {
 pub fn socket(ctx: &Ctx, client: &str, user: &str) -> Option<String> {
     let computer = Computer {
         user: user.into(), mysql: client.into(), psql: String::new(), createdb: String::new(), dropdb: String::new(),
-        sudo: Vec::new(), mongo: Vec::new(), or_old: false,
+        sudo: Vec::new(), mongo: Vec::new(),
     };
     let said = Mysql::open(ctx, &computer).ok()?.run("SHOW VARIABLES LIKE 'socket';");
     said.out.split_whitespace().nth(1).filter(|s| s.starts_with('/')).map(str::to_string)
@@ -551,7 +549,6 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         dropdb: option("--dropdb")?,
         sudo: option("--sudo").unwrap_or_default().split_whitespace().map(str::to_string).collect(),
         mongo: list("--mongo"),
-        or_old: option("--or-old").is_some(),
     };
     let words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
     let refused = |r: Refused| {
@@ -591,9 +588,6 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         if let Err(r) = valid(Engine::Mysql, name) {
             return Some(refused(r.into()));
         }
-    }
-    if db.computer.or_old && !matches!(words.as_slice(), [_, _, e] if engine(e).is_ok_and(|e| e != Engine::Mysql)) && Mysql::open(ctx, &db.computer).is_err() {
-        return None;
     }
     let done = match words.as_slice() {
         ["list"] => db.list(false),

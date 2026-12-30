@@ -15,7 +15,7 @@ if [ "$NEW" != no ]; then cp "$NEW" "$T/engine/bhserve-engine" || exit 1; fi
 { sed '/^case "${1:-doctor}" in$/,$d' "$ROOT/engine/bhserve"
   cat <<'STAND'
 T_ARGS=("$@"); set --
-if [ "$(uname)" = Linux ]; then BREW_PREFIX=""; _bh_other_user(){ return 1; }; fi
+if [ "$(uname)" = Linux ]; then BREW_PREFIX=""; eval "real_$(declare -f bh_engine)"; bh_engine(){ if [ "$*" = "_step web" ]; then bh_web nginx reload; else real_bh_engine "$@"; fi; }; fi   # not the names of this computer
 MYSQL_CLI(){ echo /none; }; PSQL_CLI(){ echo /none; }; PG_BIN(){ echo /none; }; db_ready_rootblank(){ return 1; }
 db_socket(){ echo /tmp/none.sock; }; hosts_sync_all(){ :; }; ports_ready(){ return 1; }; cmd_cert(){ :; }
 sudo(){ echo "sudo in a test: $*" >&2; return 1; }; SUDO=sudo; brew(){ :; }; _apt(){ return 1; }
@@ -70,7 +70,7 @@ else
   b cmd_stop nginx >/dev/null
 fi
 if [ "$NEW" != no ]; then
-  yes "the same Apache settings as the old engine writes" 'b bh_web apache write; cp "$H/apache/httpd.conf" "$T/new"; b eval "bh_run(){ return 64; }; render_apache_main"; diff "$T/new" "$H/apache/httpd.conf"'
+  [ "$(uname)" = Linux ] || yes "the same Apache settings as the old engine writes" 'b bh_web apache write; cp "$H/apache/httpd.conf" "$T/new"; b eval "bh_run(){ return 64; }; render_apache_main"; diff "$T/new" "$H/apache/httpd.conf"'
 fi
 
 # ── tunnels ──

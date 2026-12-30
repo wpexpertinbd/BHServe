@@ -6,10 +6,14 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
+# Linux has no old engine any more since 2.7: there OLD_ENGINE is the "engine" folder of version 2.6.0.
+OLD_ENGINE="${OLD_ENGINE:-$([ "$(uname)" = Linux ] || echo "$ROOT/engine")}"
+[ -n "$OLD_ENGINE" ] || { echo "SKIP  no old engine to compare with (OLD_ENGINE)"; exit 0; }
 T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)" || exit 1; trap 'rm -rf "${T:?}"' EXIT
 mkdir "$T/old" "$T/new" "$T/bin"
 for d in old new; do
-  cp "$ROOT/engine/platform-linux.sh" "$ROOT/engine/adminer-login.php" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$ROOT/engine/bhserve" > "$T/$d/lib.sh"
+  E="$ROOT/engine"; [ $d = new ] || E="$OLD_ENGINE"
+  cp "$E/platform-linux.sh" "$E/adminer-login.php" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$E/bhserve" > "$T/$d/lib.sh"
 done
 cp "$NEW" "$T/new/bhserve-engine"
 export BHSERVE_GUI=1
@@ -61,7 +65,7 @@ wp() {
 t "WordPress, with a difficult password" wp
 t "WordPress is not put over another site" 'mkdir "$H/w"; echo mine > "$H/w/index.php"; run new real_site_install_wordpress "$H/w" shop | grep "belongs to another site"; [ "$(ls "$H/w")" = index.php ] && [ "$(cat "$H/w/index.php")" = mine ]'
 t "the old code: WordPress is not put over another site" 'mkdir "$H/w"; echo mine > "$H/w/index.php"; run old real_site_install_wordpress "$H/w" shop | grep "belongs to another site"; [ "$(ls "$H/w")" = index.php ] && [ "$(cat "$H/w/index.php")" = mine ]'
-t "ionCube" 'both ioncube php_ioncube; nothing_left'
+[ "$(uname)" = Linux ] || t "ionCube" 'both ioncube php_ioncube; nothing_left'
 t "WordPress that can't be downloaded: the site goes on" 'mkdir "$H/w"; wrong gone latest.zip real_site_install_wordpress "$H/w" shop | grep -q "not WordPress"; [ -z "$(ls "$H/w")" ] && nothing_left'
 t "half of WordPress is not WordPress" 'mkdir "$H/w"; wrong half latest.zip real_site_install_wordpress "$H/w" shop; [ -z "$(ls "$H/w")" ] && nothing_left'
 for how in gone page empty half; do

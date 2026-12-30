@@ -159,7 +159,7 @@ pub fn is_domain(name: &str) -> bool {
 }
 
 /// The ending of the sites: `test`. The ones everybody uses would cut the computer off from the internet.
-fn is_tld(tld: &str) -> bool {
+pub fn is_tld(tld: &str) -> bool {
     let real = ["com", "net", "org", "edu", "gov", "arpa"];
     let b = tld.as_bytes();
     (1..=63).contains(&b.len()) && b.first().is_some_and(u8::is_ascii_lowercase) && b.last() != Some(&b'-') && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-') && !real.contains(&tld)

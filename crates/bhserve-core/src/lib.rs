@@ -9,6 +9,8 @@
 //! - What it does not know, it does not guess: [`read`] answers `None` and the old engine does the work.
 
 #[cfg(unix)]
+mod admin;
+#[cfg(unix)]
 mod certs;
 mod change;
 #[cfg(unix)]
@@ -25,6 +27,10 @@ mod packages;
 mod get;
 #[cfg(unix)]
 mod half;
+#[cfg(unix)]
+mod linux;
+#[cfg(unix)]
+mod mac;
 mod report;
 #[cfg(unix)]
 mod servers;
@@ -130,6 +136,12 @@ impl Ctx {
     }
 }
 
+/// The first call of the engine's own program, before anything is started.
+pub fn begin() {
+    #[cfg(unix)]
+    admin::begin();
+}
+
 /// The snapshot the app shows. The error is a text for the user.
 pub fn api(ctx: &Ctx) -> Result<Value, String> {
     #[cfg(unix)]
@@ -140,20 +152,20 @@ pub fn api(ctx: &Ctx) -> Result<Value, String> {
 
 /// Can this program answer the command? Only as a normal user: work with administrator rights stays with the old
 /// engine until its own step.
-fn moved(args: &[String]) -> bool {
+fn moved(ctx: &Ctx, args: &[String]) -> bool {
     let verb = args.first().map(String::as_str).unwrap_or_default();
     #[cfg(unix)]
-    return !unix::is_root() && matches!(verb, "api" | "logs" | "status" | "doctor");
+    return !unix::is_foreign_root(&ctx.home) && matches!(verb, "api" | "logs" | "status" | "doctor");
     // On Windows `doctor` also repairs, and `status` is only for the terminal, which still uses bhserve.exe.
     #[cfg(windows)]
-    return matches!(verb, "api" | "logs");
+    return matches!((ctx, verb), (_, "api" | "logs"));
 }
 
 /// The file half of a command that changes something: only the old engine asks for it (see `half.rs`), never the app,
 /// and never as root.
 pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
-    return if unix::is_root() { None } else { half::run(ctx, args) };
+    return if unix::is_foreign_root(&ctx.home) { None } else { half::run(ctx, args) };
     #[cfg(windows)]
     return win_sites::run(ctx, args);
 }
@@ -161,7 +173,7 @@ pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
 /// The database commands: only the old engine asks for them (see `db.rs`), and never as root.
 pub fn databases(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
-    return if unix::is_root() { None } else { db::run(ctx, args) };
+    return if unix::is_foreign_root(&ctx.home) { None } else { db::run(ctx, args) };
     #[cfg(windows)]
     return win_db::run(ctx, args);
 }
@@ -169,7 +181,7 @@ pub fn databases(ctx: &Ctx, args: &[String]) -> Option<Output> {
 /// Starting and stopping: only the old engine asks for it (see `programs.rs`), and never as root.
 pub fn programs(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
-    return if unix::is_root() { None } else { programs::run(ctx, args) };
+    return if unix::is_foreign_root(&ctx.home) { None } else { programs::run(ctx, args) };
     #[cfg(windows)]
     return win_run::run(ctx, args);
 }
@@ -178,7 +190,7 @@ pub fn programs(ctx: &Ctx, args: &[String]) -> Option<Output> {
 /// folder of a user, a link he made would lead root somewhere else.
 pub fn downloads(ctx: &Ctx, args: &[String]) -> Option<Output> {
     #[cfg(unix)]
-    return if unix::is_root() && !unix::is_of_root(&ctx.home) { None } else { get::run(ctx, args) };
+    return if unix::is_foreign_root(&ctx.home) { None } else { get::run(ctx, args) };
     #[cfg(windows)]
     return win_get::run(ctx, args);
 }
@@ -187,7 +199,7 @@ pub fn downloads(ctx: &Ctx, args: &[String]) -> Option<Output> {
 /// a program of its own, never inside the app, and never as root. It prints by itself.
 pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
     #[cfg(unix)]
-    return if unix::is_root() { None } else { commands::run(ctx, args) };
+    return if unix::is_foreign_root(&ctx.home) { None } else { commands::run(ctx, args) };
     #[cfg(windows)]
     return win_all::run(ctx, args);
 }
@@ -201,7 +213,7 @@ pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> Vec<Vec<String>> {
 
 /// Answer a reading command, or None: the old engine has to do it.
 pub fn read(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    if !moved(args) {
+    if !moved(ctx, args) {
         return None;
     }
     let (verb, rest) = args.split_first()?;

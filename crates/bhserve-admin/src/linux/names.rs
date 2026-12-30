@@ -2,12 +2,11 @@
 
 use crate::system::{installed, ok, quiet, read, remove, replace, title, warn, write};
 use super::{no, Done};
+use bhserve_admin::ports::{HOSTS_BEGIN as BEGIN, HOSTS_END as END};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 const HOSTS: &str = "/etc/hosts";
-const BEGIN: &str = "# BHSERVE-START (managed — do not edit; rewritten on site changes)";
-const END: &str = "# BHSERVE-END";
 
 /// Our block says exactly these names. Everything else in the file stays.
 pub fn set(names: &[String]) -> Done {

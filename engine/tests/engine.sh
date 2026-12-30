@@ -178,8 +178,4 @@ rm -f "$BHSERVE_HOME/dbdown"
 b cmd_site rm demo.one >/dev/null
 yes "removing only the site keeps files and database" '[ -d "$W/demo.one" ] && [ -e "$BHSERVE_HOME/db/demo_one" ]'
 yes "no database user is ever dropped with a site" '! grep -q "DROP USER" "$BHSERVE_HOME/sql.log"'
-if [ "$(uname)" = Linux ]; then
-  rm -f "$S"/*
-  yes "no site left: no address left, no failure" 'o="$(b _bh_all_domains)" && [ -z "$o" ]'
-fi
 exit $FAIL

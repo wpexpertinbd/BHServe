@@ -1,21 +1,22 @@
 //! The status on macOS and Linux: `api`, `status` and `doctor`.
 
 use crate::files::text as read;
-use crate::processes::{all_output, output_of, test_folder, succeeds, Processes};
+use crate::processes::{all_output, output_of, test_folder, succeeds, system, Processes};
 use crate::site::{tool_version, uses_bare_php, SiteFile};
 use crate::{settings, versions, Ctx, Output, NOT_INITIALIZED};
 use serde_json::{json, Map, Value};
+use bhserve_admin::ports;
 use std::ffi::CString;
-use std::fmt::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const MAC: bool = cfg!(target_os = "macos");
-const SUDOERS: &str = "/etc/sudoers.d/bhserve";
-const PORT_RULES: &str = "/etc/pf.anchors/com.biswashost.bhserve";
-const PORT_DAEMON: &str = "/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist";
+/// macOS, up to 2.0.2: it let the user run nginx as root.
+pub const SUDOERS: &str = "/etc/sudoers.d/bhserve";
+/// Linux: what the task `ports on` writes down, and what the system does with it.
 const LINUX_PORTS: &str = "/etc/sysctl.d/60-bhserve.conf";
+const LINUX_LOWEST: &str = "/proc/sys/net/ipv4/ip_unprivileged_port_start";
 
 pub fn is_root() -> bool {
     // SAFETY: it takes nothing and can't fail.
@@ -25,6 +26,24 @@ pub fn is_root() -> bool {
 pub fn is_of_root(p: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.uid() == 0)
+}
+/// Root may run this engine only for a BHServe that belongs to root itself: in the folder of a user, a link he made would
+/// lead root somewhere else.
+pub fn is_foreign_root(home: &Path) -> bool {
+    if !is_root() {
+        return false;
+    }
+    // Before the first setup it is not there yet.
+    let nearest = home.ancestors().find(|p| std::fs::symlink_metadata(p).is_ok());
+    MAC || caller().is_some() || !nearest.is_some_and(is_of_root)
+}
+/// Whom `sudo`, `pkexec` or our unit for the start of the computer started this for, when it is not root.
+fn caller() -> Option<String> {
+    ["SUDO_UID", "PKEXEC_UID", "BHSERVE_OWNER_UID"].iter().find_map(|n| std::env::var(n).ok()).filter(|u| u != "0")
+}
+/// A file of the system; in a test its stand-in.
+pub fn system_file(path: &str) -> PathBuf {
+    test_folder().map_or_else(|| path.into(), |t| t.join("system").join(path.trim_start_matches('/')))
 }
 fn executable(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else { return false };
@@ -417,6 +436,10 @@ impl State<'_> {
         keys.dedup();
         keys
     }
+    /// The sites that are switched on: name, and nginx's file. None: it can't be read.
+    pub fn site_texts(&self) -> Vec<(String, Option<String>)> {
+        files(&self.home.join("nginx/sites"), ".conf").into_iter().map(|(name, file)| (name, read(file))).collect()
+    }
     /// The program that serves this version's sites.
     pub fn php_server(&self, key: &str) -> PathBuf {
         if !MAC {
@@ -448,8 +471,7 @@ impl State<'_> {
         if MAC {
             return (port("http_port", 80) < 1024 || port("https_port", 443) < 1024) && !self.ports_ready();
         }
-        let lowest = read("/proc/sys/net/ipv4/ip_unprivileged_port_start").and_then(|p| p.trim().parse().ok()).unwrap_or(1024);
-        port("http_port", 80) < lowest
+        !is_root() && port("http_port", 80).min(port("https_port", 443)) < lowest_port()
     }
 
     /// Asked now, not from the start of this command.
@@ -462,6 +484,9 @@ impl State<'_> {
         }
     }
     pub fn service_runs(&self, key: &str) -> bool {
+        if key == "openlitespeed" {
+            return self.is_running_now(key);
+        }
         self.services.iter().find(|(s, _)| s.key == key).is_some_and(|(s, _)| background(&self.services).contains(&s.formula))
     }
 
@@ -499,13 +524,12 @@ impl State<'_> {
         let mut c = if MAC {
             self.brew(&["services", action, formula])
         } else {
-            let sudo = std::env::var("BHSERVE_SUDO").unwrap_or_else(|_| "sudo".into());
-            let mut c = Command::new(sudo);
-            // Without a terminal nobody could type a password: it would wait for ever.
-            if std::env::var("BHSERVE_GUI").is_ok_and(|v| v == "1") {
-                c.arg("-n");
+            // Never with a question: where the rule for these is missing, `bhserve-admin` does it.
+            let mut c = system(if is_root() { "systemctl" } else { "sudo" });
+            if !is_root() {
+                c.args(["-n", "systemctl"]);
             }
-            c.args(["systemctl", action, unit(key)]).stdin(Stdio::inherit());
+            c.args([action, unit(key)]);
             c
         };
         match c.output() {
@@ -543,29 +567,59 @@ pub fn default_php_key(config: &Value) -> String {
 /// macOS sends ports 80 and 443 to nginx, which then runs as the user.
 pub fn ports_passed_on(home: &Path, config: &Value) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Some(rules) = read(PORT_RULES).filter(|_| MAC && Path::new(PORT_DAEMON).is_file()) else { return false };
-    let uid = std::fs::metadata(home).map(|m| m.uid().to_string()).unwrap_or_default();
-    let port = |key, default| settings::get(config, key, default);
-    rules.trim_end_matches('\n') == port_rules(&port("http_port", "80"), &port("https_port", "443"), &uid).trim_end_matches('\n')
-}
-fn port_rules(http: &str, https: &str, uid: &str) -> String {
-    let low: Vec<u32> = [http, https].iter().filter_map(|p| p.parse().ok()).filter(|p| (1..1024).contains(p)).collect();
-    let mut t = String::from("# BHServe: these ports of this computer go to nginx, which runs as you instead of root.\n# Remove with: sudo bhserve helper uninstall\n");
-    for p in &low {
-        let _ = writeln!(t, "rdr on lo0 inet proto tcp from any to 127.0.0.1 port {p} -> 127.0.0.1 port {}", 20000 + p);
-    }
-    for p in &low {
-        let _ = writeln!(t, "block return in quick on lo0 inet proto tcp from any to 127.0.0.1 port {} user != {uid}", 20000 + p);
-    }
-    t
+    let Some(rules) = read(system_file(ports::RULES)).filter(|_| MAC && system_file(ports::DAEMON).is_file()) else { return false };
+    let uid = std::fs::metadata(home).map_or(0, |m| m.uid());
+    let wanted = ports::rules(settings::port(config, "http_port", 80), settings::port(config, "https_port", 443), uid);
+    rules.trim_end() == wanted.trim_end()
 }
 
-/// Linux: nginx runs as this user, who may use port 80.
-fn linux_without_password() -> bool {
+/// Linux: from this port on every user may listen.
+fn lowest_port() -> u16 {
+    read(system_file(LINUX_LOWEST)).and_then(|p| p.trim().parse().ok()).unwrap_or(1024)
+}
+fn ports_owner() -> Option<u32> {
+    read(system_file(LINUX_PORTS))?.lines().find_map(|l| l.strip_prefix("# bhserve-user-uid=")?.parse().ok())
+}
+/// Linux: nginx runs as this user, who may use port 80, and who may start and stop the databases.
+pub fn linux_without_password() -> bool {
     // SAFETY: it takes nothing and can't fail.
-    let me = format!("# bhserve-user-uid={}", unsafe { libc::getuid() });
-    let lowest = read("/proc/sys/net/ipv4/ip_unprivileged_port_start").and_then(|p| p.trim().parse().ok()).unwrap_or(1024);
-    lowest <= 80 && read(LINUX_PORTS).is_some_and(|t| t.lines().any(|l| l == me))
+    lowest_port() <= 80 && ports_owner() == Some(unsafe { libc::getuid() })
+}
+/// Linux: this system keeps the ports below 1024 for the administrator, whatever is set (`ports on` found out).
+pub fn linux_ports_refused() -> bool {
+    // SAFETY: as above.
+    let mine = ports_owner() == Some(unsafe { libc::getuid() });
+    mine && lowest_port() > 80 && read(system_file(LINUX_PORTS)).is_some_and(|t| t.lines().any(|l| l == ports::REFUSED))
+}
+/// Linux: another user of this computer has that. It is for one.
+pub fn linux_of_another() -> bool {
+    // SAFETY: the first can't fail, and of the second's answer only "somebody" or "nobody" is used.
+    ports_owner().is_some_and(|u| unsafe { u != libc::getuid() && !libc::getpwuid(u).is_null() })
+}
+
+/// Linux: servers of ours that belong to root, from a BHServe up to 2.6: "php@8.5", "httpd", "nginx", in the order in which
+/// they have to start.
+pub fn servers_of_root(home: &Path) -> Vec<String> {
+    use std::os::unix::fs::MetadataExt;
+    if MAC || is_root() {
+        return Vec::new();
+    }
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|p| p.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()));
+    let of_root = all.filter(|p| std::fs::metadata(p.path()).is_ok_and(|m| m.uid() == 0));
+    let lines = of_root.filter_map(|p| Some(String::from_utf8_lossy(&std::fs::read(p.path().join("cmdline")).ok()?).replace('\0', " ")));
+    let mut found: Vec<String> = lines.filter(|l| ports::is_ours(l, home)).map(|l| server_of(&l)).collect();
+    found.sort_by_key(|k| (!k.starts_with("php"), k.clone()));
+    found.dedup();
+    found
+}
+fn server_of(line: &str) -> String {
+    if line.starts_with("nginx") {
+        return "nginx".into();
+    }
+    match line.split_once("/php-").and_then(|(_, l)| l.split_once(".conf")).filter(|_| line.starts_with("php-fpm")) {
+        Some((label, _)) => key_of_label(label),
+        None => "httpd".into(),
+    }
 }
 
 fn openlitespeed_running(p: &Processes) -> bool {
@@ -613,7 +667,7 @@ pub fn api(ctx: &Ctx) -> Result<Value, String> {
     let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let fast = ["bhserve-fast.cnf", "dev-speed.cnf"].iter().any(|f| etc.join(f).is_file());
     let ready = s.ports_ready();
-    let sudoers = MAC && Path::new(SUDOERS).is_file();
+    let sudoers = MAC && system_file(SUDOERS).is_file();
     let (cloudflared, login) = if MAC {
         (s.packages.prefix.join("bin/cloudflared"), user.join("Library/LaunchAgents/com.biswashost.bhserve.login.plist").is_file())
     } else {
@@ -807,10 +861,13 @@ mod tests {
     }
 
     #[test]
-    fn rules_only_for_low_ports() {
-        let r = port_rules("80", "8443", "501");
-        assert!(r.contains("port 80 -> 127.0.0.1 port 20080\n") && r.contains("port 20080 user != 501\n"));
-        assert!(!r.contains("8443"));
-        assert_eq!(port_rules("8080", "8443", "501").lines().count(), 2);
+    fn whose_server() {
+        for (line, key) in [
+            ("nginx: master process /usr/sbin/nginx -c /home/u/.bhserve/nginx/nginx.conf", "nginx"),
+            ("php-fpm: master process (/home/u/.bhserve/php/php-8.4.conf)", "php@8.4"),
+            ("/usr/sbin/apache2 -f /home/u/.bhserve/apache/httpd.conf -k start", "httpd"),
+        ] {
+            assert_eq!(server_of(line), key);
+        }
     }
 }

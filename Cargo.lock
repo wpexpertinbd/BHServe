@@ -278,6 +278,7 @@ dependencies = [
 name = "bhserve-core"
 version = "2.6.0"
 dependencies = [
+ "bhserve-admin",
  "libc",
  "serde_json",
  "sha2 0.10.9",

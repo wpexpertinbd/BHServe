@@ -3,6 +3,7 @@
 
 use crate::system::{become_user, find, is_program, ok, quiet, read, remove, said, write, Private, Who};
 use super::{boot, no, Done, Failed};
+use bhserve_admin::ports::{is_ours, REFUSED};
 use bhserve_admin::tasks::unit;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -43,21 +44,22 @@ pub fn on(who: &Who) -> Done {
         return no("root may use every port already");
     }
     if let Some(other) = noted(OWNER).filter(|u| *u != who.uid).and_then(|u| Who::of(u).ok()) {
+        // What an old version of theirs left running as root ends all the same: they can't do it themselves.
+        stop_what_ran_as_root(who);
         return no(format!("password-less control is already set up for {} — it works for one user per computer", other.name));
     }
     let Some(systemctl) = find("systemctl") else { return no("systemd is needed for password-less control") };
     write_rule(&rule(&who.name, &systemctl.to_string_lossy()))?;
 
     let was = noted("previous").unwrap_or_else(floor);
-    if floor() > 80 || noted(OWNER).is_none() {
-        let text = format!(
-            "# BHServe — lets nginx run as your own user on ports 80/443 (no root, no password).\n# Remove with: bhserve helper uninstall\n# {OWNER}={}\n# previous={was}\nnet.ipv4.ip_unprivileged_port_start = 80\n",
-            who.uid
-        );
-        write(PORTS, text.as_bytes(), 0o644)?;
+    let first = format!("# BHServe — lets nginx run as your own user on ports 80/443 (no root, no password).\n# Remove with: bhserve helper uninstall\n# {OWNER}={}\n", who.uid);
+    let refused = read(PORTS).is_some_and(|t| t.lines().any(|l| l == REFUSED));
+    if floor() > 80 || noted(OWNER).is_none() || refused {
+        write(PORTS, format!("{first}# previous={was}\nnet.ipv4.ip_unprivileged_port_start = 80\n").as_bytes(), 0o644)?;
         set_floor(80);
         if floor() > 80 {
-            remove(PORTS)?;
+            // The note says whose rule it is, and that the next start need not try again.
+            write(PORTS, format!("{first}{REFUSED}\n").as_bytes(), 0o644)?;
             stop_what_ran_as_root(who);
             println!("  this system does not open the ports below 1024 to normal users");
             return Err(Failed::PortsRefused);
@@ -128,12 +130,6 @@ fn processes() -> Vec<(i32, String)> {
         .filter_map(|(pid, p)| Some((pid, String::from_utf8_lossy(&std::fs::read(p.join("cmdline")).ok()?).replace('\0', " "))))
         .collect()
 }
-fn is_ours(line: &str, home: &Path) -> bool {
-    let Some(home) = home.to_str() else { return false };
-    (line.starts_with("nginx: master process") && line.contains(&format!(" {home}/nginx/nginx.conf")))
-        || (line.starts_with("php-fpm: master process") && line.contains(&format!("({home}/")))
-        || (line.starts_with("/usr/sbin/apache2 ") && line.contains(&format!(" -f {home}/")))
-}
 
 /// Where the ports can't be opened: nginx as the user, with this one right more than the user has.
 pub fn web_start(who: &Who) -> Done {
@@ -161,17 +157,6 @@ pub fn web_start(who: &Who) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_what_is_ours() {
-        let home = Path::new("/home/u/.bhserve");
-        for ours in ["nginx: master process /usr/sbin/nginx -c /home/u/.bhserve/nginx/nginx.conf -p /home/u/.bhserve/nginx", "php-fpm: master process (/home/u/.bhserve/php/8.4/php-fpm.conf)", "/usr/sbin/apache2 -f /home/u/.bhserve/apache/httpd.conf "] {
-            assert!(is_ours(ours, home), "{ours}");
-        }
-        for other in ["nginx: master process /usr/sbin/nginx -g daemon on;", "nginx: worker process", "php-fpm: master process (/etc/php/8.4/fpm/php-fpm.conf)", "vim /home/u/.bhserve/nginx/nginx.conf", "nginx: master process /usr/sbin/nginx -c /home/u2/.bhserve/nginx/nginx.conf", "/usr/sbin/apache2 -k start"] {
-            assert!(!is_ours(other, home), "{other}");
-        }
-    }
 
     #[test]
     fn the_rule_names_services_only() {
