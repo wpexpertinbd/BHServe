@@ -87,6 +87,10 @@ fn starts_services_on_launch() -> bool {
 
 pub fn init(engine: PathBuf, tray_launch: bool) {
     let _ = ENGINE_EXE.set(engine);
+    // Windows ends programs level by level, all of them begin at 0x280, and it ends a server without asking it. This app is
+    // told before them all, and they go on until it has answered.
+    // SAFETY: plain numbers.
+    unsafe { SetProcessShutdownParameters(0x3FF, 0) };
     std::thread::spawn(session_end_watcher);
     std::thread::spawn(move || {
         run_hidden("__dbhost-fix", Duration::from_secs(60));
@@ -105,35 +109,53 @@ pub fn init(engine: PathBuf, tray_launch: bool) {
 // with its own message loop on this thread.
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::SetProcessShutdownParameters;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage, MSG,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics, RegisterClassW, TranslateMessage, MSG, SM_SHUTTINGDOWN,
     WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
 };
+
+/// Once Windows ends the servers itself, no database closes its files any more.
+fn begin_stop() {
+    ENDING.store(true, SeqCst);
+    ASKED.fetch_add(1, SeqCst);
+    if let Ok(mut g) = SHUTDOWN_STOP.lock() {
+        if g.is_none() {
+            *g = std::thread::Builder::new().spawn(|| bhserve_core::Ctx::detect().map(|c| bhserve_core::session_ends(&c, &|| ENDING.load(SeqCst))).unwrap_or_default()).ok();
+        }
+    }
+}
+/// Windows gives a program 5 seconds.
+fn wait_for_stop() {
+    let start = std::time::Instant::now();
+    let stops = || SHUTDOWN_STOP.lock().is_ok_and(|g| g.as_ref().is_some_and(|t| !t.is_finished()));
+    while start.elapsed() < Duration::from_millis(4500) && stops() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+/// The app's own windows hear of the end too, and their library (tao) then ends the whole app at once: not before the stop is
+/// done. When the app is quit, nothing is stopped.
+pub fn on_exit() {
+    // SAFETY: only asks.
+    if !ENDING.load(SeqCst) && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
+        begin_stop();
+    }
+    if ENDING.load(SeqCst) {
+        wait_for_stop();
+    }
+}
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_QUERYENDSESSION => {
-            // Start stopping now, without blocking the answer: once Windows ends the servers itself, no database closes its
-            // files any more.
-            ENDING.store(true, SeqCst);
-            ASKED.fetch_add(1, SeqCst);
-            if let Ok(mut g) = SHUTDOWN_STOP.lock() {
-                if g.is_none() {
-                    *g = std::thread::Builder::new().spawn(|| bhserve_core::Ctx::detect().map(|c| bhserve_core::session_ends(&c, &|| ENDING.load(SeqCst))).unwrap_or_default()).ok();
-                }
-            }
+            begin_stop();
             1 // never block shutdown
         }
         WM_ENDSESSION => {
             // Windows ends the process soon after this returns: give the stop a short, bounded
             // wait (well inside the shutdown budget).
             if wparam != 0 {
-                if let Ok(g) = SHUTDOWN_STOP.lock() {
-                    let start = std::time::Instant::now();
-                    while g.as_ref().is_some_and(|t| !t.is_finished()) && start.elapsed() < Duration::from_millis(4500) {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
+                wait_for_stop();
             } else if let Ok(mut g) = SHUTDOWN_STOP.lock() {
                 // Cancelled: what was stopped comes back, and a later end may stop it again.
                 ENDING.store(false, SeqCst);

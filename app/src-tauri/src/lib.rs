@@ -195,6 +195,8 @@ pub fn run() {
             show_main(handle);
         }
         if let tauri::RunEvent::Exit = ev {
+            #[cfg(windows)]
+            win::on_exit();
             replaced::on_exit();
         }
         let _ = (handle, ev);
