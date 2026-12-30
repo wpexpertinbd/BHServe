@@ -14,7 +14,7 @@ bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}
   fi ;;
 esac
 # These it does from the first word to the last. For what needs the administrator it calls this script (BHSERVE_OLD).
-[ "$EUID" = 0 ] || [ -n "${BHSERVE_OLD:-}" ] || case "${1:-}" in start|stop|restart|enable|disable)
+[ "$EUID" = 0 ] || [ -n "${BHSERVE_OLD:-}" ] || case "${1:-}" in start|stop|restart|enable|disable|install|update|uninstall|php|tunnel|helper|loginitem)
   if [ -x "$bh_new" ]; then
     bh_code=0; "$bh_new" "$@" || bh_code=$?
     case "$bh_code" in 0|1) exit "$bh_code" ;; esac
@@ -149,6 +149,9 @@ bh_next(){
     names) site_names_changed "$2" || true ;;
     tld) tld_changed "$2" || true ;;
     ols-site) ols_site_file "$2" ;;
+    db-upgraded) db_post_upgrade ;;
+    mongo-upgraded) mongo_post_upgrade ;;
+    mongo-setup) mongo_setup ;;
     trust) if [ "$(uname)" = Linux ] && [ -f "$(_bh_mkcert_root)/rootCA.pem" ]; then _bh_ca_trust >/dev/null 2>&1 || true; fi ;;
   esac
 }

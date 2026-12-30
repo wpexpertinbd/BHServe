@@ -125,6 +125,11 @@ fn wordpress(home: &Path, root: &Path, database: &str) -> Done {
 // ── PHP ─────────────────────────────────────────────────────────────────────
 
 /// The loaders of all PHP versions, in one download. What is there stays when a new one does not work: php.ini names it.
+/// The same, waiting for another download of it.
+pub fn ioncube_loaders(home: &Path, cpu: &str) -> Done {
+    let _one = files::lock(home, "get-ioncube.lock").map_err(|e| format!("another download of BHServe can't be waited for: {e}"))?;
+    ioncube(home, cpu)
+}
 fn ioncube(home: &Path, cpu: &str) -> Done {
     let (system, shown, zip) = match (cfg!(target_os = "macos"), cpu) {
         (true, "arm64") => ("mac", "Apple Silicon", "mac_arm64"),

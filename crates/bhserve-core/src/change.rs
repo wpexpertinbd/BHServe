@@ -36,6 +36,12 @@ pub struct Change {
 impl Change {
     /// Write a file; its folder is made if needed. A link is followed: the file it points to gets the text.
     pub fn write(&mut self, path: &Path, text: &str) -> Result<()> {
+        self.write_with(path, text.as_bytes(), None)
+    }
+
+    /// The same for a file of somebody else, whose letters can be in any encoding.
+    #[cfg(unix)]
+    pub fn write_bytes(&mut self, path: &Path, text: &[u8]) -> Result<()> {
         self.write_with(path, text, None)
     }
 
@@ -43,14 +49,14 @@ impl Change {
     /// (On Windows the whole BHServe folder is the user's own.)
     #[cfg(unix)]
     pub fn write_private(&mut self, path: &Path, text: &str) -> Result<()> {
-        self.write_with(path, text, Some(Permissions::from_mode(0o600)))
+        self.write_with(path, text.as_bytes(), Some(Permissions::from_mode(0o600)))
     }
 
-    fn write_with(&mut self, path: &Path, text: &str, rights: Option<Permissions>) -> Result<()> {
+    fn write_with(&mut self, path: &Path, text: &[u8], rights: Option<Permissions>) -> Result<()> {
         let path = real(path)?;
         let before = look(&path)?;
         let rights = match &before {
-            Before::File(old, now) if old == text.as_bytes() && rights.as_ref().is_none_or(|r| same_rights(r, now)) => return Ok(()),
+            Before::File(old, now) if old == text && rights.as_ref().is_none_or(|r| same_rights(r, now)) => return Ok(()),
             Before::File(_, now) => rights.or(Some(now.clone())),
             _ => rights,
         };
@@ -58,7 +64,7 @@ impl Change {
             fs::create_dir_all(dir)?;
         }
         // Remembered once it happened: what never changed needs no undoing.
-        put(&path, text.as_bytes(), rights)?;
+        put(&path, text, rights)?;
         self.remember(&path, before);
         Ok(())
     }

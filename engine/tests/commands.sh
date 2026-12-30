@@ -26,7 +26,22 @@ control() { cat <<'S'
 case "$1" in start) echo "$2" >> "$BH_T/running" ;; stop) { grep -vxF "$2" "$BH_T/running" > "$BH_T/r"; mv "$BH_T/r" "$BH_T/running"; } ;; esac
 S
 }
-{ echo '#!/bin/bash'; echo 'echo "$*" >> "$BH_T/asked"; [ "$1" = services ] || exit 0; shift'; control; } > "$P/bin/brew"
+{ echo '#!/bin/bash'; cat <<'S'; control; } > "$P/bin/brew"
+echo "$*" >> "$BH_T/asked"; P="$BHSERVE_TEST_PREFIX"; n="${2##*/}"
+keg() { mkdir -p "$P/opt" "$P/Cellar/$n/$1/bin" "$P/bin"; printf '#!/bin/bash\necho "%s v%s"\n' "$n" "$1" | tee "$P/Cellar/$n/$1/bin/$n" "$P/Cellar/$n/$1/bin/$n-server" >/dev/null; chmod +x "$P/Cellar/$n/$1/bin/"*
+  ln -sfn "../Cellar/$n/$1" "$P/opt/$n"; for f in "$P/opt/$n/bin/"*; do ln -sf "../opt/$n/bin/${f##*/}" "$P/bin/"; done; }
+case "$1" in
+  install) [ -e "$BH_T/no-$n" ] && { echo "Error: no $n"; exit 1; }; keg 1.0; exit $([ -e "$BH_T/links" ] && echo 1 || echo 0) ;;
+  upgrade) [ -e "$BH_T/no-$n" ] && { echo "Error: no $n"; exit 1; }; keg 2.0; [ ! -e "$BH_T/hurts" ] || mv "$BH_T/hurts" "$BH_T/broken"; exit 0 ;;
+  reinstall) [ -e "$BH_T/stays" ] || rm -f "$BH_T/broken"; exit 0 ;;
+  uninstall) rm -f "$P/bin/$n" "$P/bin/$n-server" "$P/opt/$n"; exit 0 ;;
+  outdated) for f in "$BH_T"/no-*; do [ -e "$f" ] && echo "${f##*/no-}"; done; exit 0 ;;
+  services) shift ;;
+  *) exit 0 ;;
+esac
+S
+printf '#!/bin/bash\n[ -s "$BH_T/broken" ] || exit 0; P="$BHSERVE_TEST_PREFIX"; printf "%%s/Cellar/%%s/1/bin/x:\\n\\t%%s/opt/moved/lib/libx.dylib (compatibility version 1.0.0)\\n" "$P" "$(cat "$BH_T/broken")" "$P"\n' > "$P/fake/otool"
+printf '#!/bin/bash\nexit 0\n' > "$P/fake/xcode-select"
 printf '#!/bin/bash\nn=100; while read -r s; do n=$((n+1)); printf "%%s\\t0\\tsh.brew.%%s\\n" $n "$s"; done < "$BH_T/running"\n' > "$P/fake/launchctl"
 { echo '#!/bin/bash'; echo 'if [ "$1" = is-active ]; then shift; for u in "$@"; do grep -qxF "$u" "$BH_T/running" && echo active || echo inactive; done; exit 0; fi'
   echo 'echo "$*" >> "$BH_T/asked"'; control; } > "$P/fake/systemctl"
@@ -92,5 +107,30 @@ fresh
 yes "the names are left to the old script" 'n start dnsmasq; grep -x "start dnsmasq" "$T/old" && touch "$T/old-fails" && ! n stop dnsmasq; R=$?; rm -f "$T/old-fails"; [ $R = 0 ]'
 yes "two at once don't get in each other's way" 'n start all > "$T/one" & n start all > "$T/two"; R=$?; wait $! && [ $R = 0 ] && [ "$(get)" = "php says 42" ] && [ "$(pgrep -f "nginx: master.* $H/nginx/nginx.conf" | wc -l | tr -d " ")" = 1 ]'
 n stop all >/dev/null
+
+# ── php.ini ──
+yes "php.ini is found, and only its place is printed" 'I="$(n php ini path $V)"; [ -f "$I" ] && [ "$(wc -l <<<"$I" | tr -d " ")" = 1 ]'
+if [ $MAC = no ]; then yes "it is a copy of our own" '[ "$(n php ini path $V)" = "$H/php/ini/$V/php.ini" ]'; fi
+yes "a saved php.ini counts at once" 'n start php$V; A="$(cat "$H/run/php-$V.pid")"; n php ini reload $V | grep reloaded && [ "$(cat "$H/run/php-$V.pid")" != "$A" ]; R=$?; n stop php$V; [ $R = 0 ] && n php ini reload $V | grep "not running"'
+yes "a version that is not here" '! n php ini path 9.9'
+yes "no tunnel, no list" '[ -z "$(n tunnel list)" ]'
+
+# ── Homebrew ──
+if [ $MAC = yes ]; then
+  fresh
+  yes "PHP and its ionCube are listed" 'n php status > "$T/said"; cat "$T/said"; grep "php@$V .*PHP $V .*ionCube: no" "$T/said"'
+  yes "a package is installed" 'n install mailpit | grep "mailpit installed" && [ -x "$P/bin/mailpit" ] && grep -x "install mailpit" "$T/asked"'
+  yes "one that is there is left alone" 'fresh; n install mailpit | grep "already installed" && [ ! -s "$T/asked" ]'
+  yes "only its links failed: it is installed" 'touch "$T/links"; n install mkcert | grep "mkcert installed"; R=$?; rm "$T/links"; [ $R = 0 ]'
+  yes "one that fails is told, the next one is still installed" 'touch "$T/no-httpd"; ! n install httpd nothing fnm > "$T/said"; R=$?; rm "$T/no-httpd"; cat "$T/said"; [ $R = 0 ] && grep "brew install httpd failed" "$T/said" && grep "unknown service: nothing" "$T/said" && grep "fnm installed" "$T/said"'
+  yes "an update starts a running one again" 'n start mailpit; fresh; n update mailpit > "$T/said"; cat "$T/said"; grep "mailpit now" "$T/said" && [ "$(grep -oE "stop|start" "$T/asked" | xargs)" = "stop start" ] && runs mailpit'
+  yes "a stopped one stays stopped" 'n stop mailpit; n update mailpit; ! runs mailpit'
+  yes "still old: not updated" 'touch "$T/no-mailpit"; ! n update mailpit > "$T/said"; R=$?; rm "$T/no-mailpit"; [ $R = 0 ] && grep "mailpit was not updated" "$T/said"'
+  yes "a package the update broke is repaired" 'echo rust > "$T/hurts"; fresh; n update mailpit > "$T/said"; cat "$T/said"; grep "rust repaired" "$T/said" && grep -x "reinstall rust" "$T/asked"'
+  yes "one that was broken before is not touched" 'echo rust > "$T/broken"; fresh; n update mailpit; ! grep reinstall "$T/asked"; R=$?; rm "$T/broken"; [ $R = 0 ]'
+  yes "one that can not be repaired is told once" 'echo rust > "$T/hurts"; touch "$T/stays"; n update mailpit > "$T/said"; rm -f "$T/stays" "$T/broken"; [ "$(grep -c "couldn.t repair rust" "$T/said")" = 1 ]'
+  yes "update all goes through every one" 'fresh; n update all > "$T/said"; cat "$T/said"; for s in mailpit mkcert fnm redis; do grep -x "upgrade $s" "$T/asked" || exit 1; done; grep "all services updated" "$T/said"'
+  yes "removed: stopped first" 'n start mailpit; fresh; n uninstall mailpit | grep "mailpit uninstalled" && [ "$(sed -n 1p "$T/asked")" = "services stop mailpit" ] && ! runs mailpit && [ ! -e "$P/bin/mailpit" ]'
+fi
 yes "more words than it knows are not its" 'n start nginx extra; [ $? = 64 ]'
 exit $FAIL

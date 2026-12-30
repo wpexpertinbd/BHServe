@@ -8,7 +8,7 @@ use crate::programs::{is_name, Computer, Done, Failed, Run};
 use crate::report::Report;
 use crate::sites::{write, Sites};
 use crate::unix::{app_settings, apache_sites, State};
-use crate::{db, files, half, settings, setup, tools, Ctx, NOT_INITIALIZED};
+use crate::{db, files, half, packages, settings, setup, tools, Ctx, NOT_INITIALIZED};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,7 +19,7 @@ const MAC: bool = cfg!(target_os = "macos");
 /// None: not a command that has moved, the old engine does all of it. Nothing was printed then.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["start" | "stop" | "restart"] | ["start" | "stop" | "restart" | "enable" | "disable", _]);
+    let known = matches!(words.as_slice(), ["start" | "stop" | "restart"] | ["start" | "stop" | "restart" | "enable" | "disable", _]) || packages::known(&words);
     let old = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("bhserve");
     if !known || !old.is_file() || ctx.home.to_str().is_none() {
         return None;
@@ -36,6 +36,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     let done = match words.as_slice() {
         ["enable", key] => work.enable(key, true),
         ["disable", key] => work.enable(key, false),
+        _ if packages::known(&words) => work.packages(&words),
         [verb] => work.all_or_one(verb, "all"),
         [verb, what] => work.all_or_one(verb, what),
         _ => return None,
@@ -44,12 +45,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     Some(i32::from(done.is_err()))
 }
 
-struct Work<'a> {
-    ctx: &'a Ctx,
+pub(crate) struct Work<'a> {
+    pub ctx: &'a Ctx,
     /// The script of the old engine.
     old: PathBuf,
-    state: State<'a>,
-    run: Run<'a>,
+    pub state: State<'a>,
+    pub run: Run<'a>,
     /// Asked once.
     socket: Option<String>,
 }
@@ -69,7 +70,7 @@ enum What {
 
 impl Work<'_> {
     /// Print what was said since the last time, and let the servers follow.
-    fn show(&mut self) {
+    pub fn show(&mut self) {
         for next in self.run.report.show() {
             let words: Vec<&str> = std::iter::once("_next").chain(next.splitn(2, ' ')).collect();
             self.old(&words, true);
@@ -77,7 +78,7 @@ impl Work<'_> {
     }
 
     /// Give a step back to the old engine. It may ask for the administrator, so it keeps the terminal.
-    fn old(&mut self, words: &[&str], shown: bool) -> bool {
+    pub fn old(&mut self, words: &[&str], shown: bool) -> bool {
         let text = self.run.report.show();
         debug_assert!(text.is_empty(), "a next step before another one");
         self.run.lock = None; // it waits for the same one
@@ -90,7 +91,7 @@ impl Work<'_> {
     }
 
     /// One step: alone with the servers, and shown when it is done.
-    fn step(&mut self, what: impl FnOnce(&mut Self) -> Done) -> Done {
+    pub fn step(&mut self, what: impl FnOnce(&mut Self) -> Done) -> Done {
         match files::lock(&self.ctx.home, "programs.lock") {
             Ok(one) => self.run.lock = Some(one),
             Err(e) => return self.run.refuse(format!("another start or stop can't be waited for: {e}")),
@@ -116,7 +117,15 @@ impl Work<'_> {
         })
     }
 
-    fn all_or_one(&mut self, verb: &str, name: &str) -> Done {
+    /// Before its package goes.
+    pub fn stop_one(&mut self, key: &str) -> Done {
+        match self.what(key) {
+            Some(What::Old(_) | What::Tool | What::All) | None => Ok(()),
+            Some(what) => self.stop(key, &what),
+        }
+    }
+
+    pub fn all_or_one(&mut self, verb: &str, name: &str) -> Done {
         let Some(what) = self.what(name) else { return self.run.refuse(format!("{verb}: unknown target {name}")) };
         if let What::Php(key) = &what {
             if !settings::is_php_key(key) {
@@ -317,7 +326,7 @@ impl Work<'_> {
         self.run.computer.fpm = self.state.php_server(key).to_string_lossy().into_owned();
         self.run.computer.socket = self.socket();
     }
-    fn php_start(&mut self, key: &str) -> Done {
+    pub fn php_start(&mut self, key: &str) -> Done {
         self.set_php(key);
         self.step(|w| w.run.php_start(key))
     }
@@ -528,7 +537,7 @@ impl Work<'_> {
 fn own_names_running() -> bool {
     succeeds("pgrep", &["-u", &user_id(), "-x", "dnsmasq"])
 }
-fn user_id() -> String {
+pub fn user_id() -> String {
     // SAFETY: it takes nothing and can't fail.
     unsafe { libc::getuid() }.to_string()
 }
@@ -544,7 +553,7 @@ fn open_to_all(line: &str) -> bool {
 }
 
 /// The names between a start and an ending, in their order.
-fn names_in(folder: &Path, start: &str, ending: &str) -> Vec<String> {
+pub fn names_in(folder: &Path, start: &str, ending: &str) -> Vec<String> {
     let list = std::fs::read_dir(folder).map(|l| l.flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>());
     let mut names: Vec<String> = list.unwrap_or_default().iter().filter(|n| !n.starts_with('.')).filter_map(|n| n.strip_prefix(start)?.strip_suffix(ending).map(str::to_string)).collect();
     names.sort();

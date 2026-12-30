@@ -20,6 +20,8 @@ mod fetch;
 mod files;
 mod logs;
 #[cfg(unix)]
+mod packages;
+#[cfg(unix)]
 mod get;
 #[cfg(unix)]
 mod half;

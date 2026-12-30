@@ -465,21 +465,39 @@ impl State<'_> {
         self.services.iter().find(|(s, _)| s.key == key).is_some_and(|(s, _)| background(&self.services).contains(&s.formula))
     }
 
+    pub fn has_brew(&self) -> bool {
+        self.packages.found
+    }
+    pub fn brew(&self, args: &[&str]) -> Command {
+        let bin = self.packages.prefix.join("bin");
+        let mut c = Command::new(bin.join("brew"));
+        // An app opened from the Finder has no Homebrew in its PATH.
+        let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+        c.args(args).env("PATH", format!("{}:{}:{path}", bin.display(), self.packages.prefix.join("sbin").display()));
+        // Handed over from root we still have these. Homebrew would then use another place, which macOS refuses.
+        for name in ["SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND", "SUDO_HOME"] {
+            c.env_remove(name);
+        }
+        c.stdin(Stdio::null());
+        c
+    }
+    pub fn keys(&self) -> Vec<String> {
+        self.services.iter().map(|(s, _)| s.key.clone()).collect()
+    }
+    pub fn formula(&self, key: &str) -> String {
+        self.services.iter().find(|(s, _)| s.key == key).map(|(s, _)| s.formula.clone()).unwrap_or_default()
+    }
+    /// Which version Homebrew has in use.
+    pub fn keg(&self, key: &str) -> Option<PathBuf> {
+        let formula = self.formula(key);
+        std::fs::read_link(self.packages.prefix.join("opt").join(formula.rsplit('/').next()?)).ok()
+    }
+
     /// Start or stop a database, a cache or Mailpit. What was said, and whether it worked.
     pub fn control(&self, action: &str, key: &str) -> (String, bool) {
         let formula = self.services.iter().find(|(s, _)| s.key == key).map(|(s, _)| s.formula.as_str()).unwrap_or_default();
         let mut c = if MAC {
-            let bin = self.packages.prefix.join("bin");
-            let mut c = Command::new(bin.join("brew"));
-            // An app opened from the Finder has no Homebrew in its PATH.
-            let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
-            c.args(["services", action, formula]).env("PATH", format!("{}:{}:{path}", bin.display(), self.packages.prefix.join("sbin").display()));
-            // Handed over from root we still have these. Homebrew would then use another place, which macOS refuses.
-            for name in ["SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND", "SUDO_HOME"] {
-                c.env_remove(name);
-            }
-            c.stdin(Stdio::null());
-            c
+            self.brew(&["services", action, formula])
         } else {
             let sudo = std::env::var("BHSERVE_SUDO").unwrap_or_else(|_| "sudo".into());
             let mut c = Command::new(sudo);
