@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 to 5 are out (versions 2.1 to 2.5, 2026-12-30); steps 6 and 7 (version 3.0) are next, with Homebrew and apt.**
+Status: **approved 2026-12-28. Steps 0 to 5 are out (versions 2.1 to 2.5, 2026-12-30). For the rest see "The last part" (draft, waiting for approval).**
 
 ## Why
 
@@ -76,7 +76,7 @@ Order: the safe, visible win comes first; root rights come last, when everything
 | 2.3 | 3 |
 | 2.4 | 4 |
 | 2.5 | 5 |
-| 3.0 | 6 + 7 |
+| 2.6, 2.7, 3.0 | 6 + 7 and what is left of 4 and 5: see "The last part" (draft) |
 
 Each version is complete and can be the last one for a while. A bug fix for users can go out between any two steps.
 
@@ -205,6 +205,112 @@ More careful than before:
 
 Tests: `engine/tests/downloads.sh` (real downloads by both engines, and downloads that go wrong), the live address test
 (`cargo test -p bhserve-core every_address -- --ignored`), and the real installs on Windows in CI.
+
+## The last part (versions 2.6, 2.7 and 3.0): plan
+
+Status: **draft of 2026-12-31, waiting for approval.** It replaces "3.0 = steps 6 + 7" in the tables above.
+
+### What is left
+
+Counted on the code of 2.5.0. The new engine has 11,000 lines. The old ones still hold 6,500 lines of bash and 7,700 lines
+of C#. A large part of that only waits to be deleted, but these areas still do real work there:
+
+| Area | macOS | Linux | Windows | Needs the administrator |
+| --- | --- | --- | --- | --- |
+| First setup (`init`, `bootstrap`, repairing old files) | yes | yes | yes | Linux |
+| Order of Start All / Stop All, databases, caches, Mailpit | Homebrew | systemd | own processes | Linux |
+| Installing and removing programs, switching them on and off | Homebrew | apt | removing, on / off | Linux |
+| HTTPS certificates of a site | yes | yes | yes | no |
+| Trust for BHServe's own certificate authority | yes | yes | yes | Linux, Windows |
+| php.ini, ionCube line, PHP repair | yes | yes | yes | Linux |
+| Names (`*.test`): DNS or hosts file | once | yes | yes | yes |
+| Ports 80 / 443 without a password, the admin rule | once | once | not needed | yes |
+| Start with the computer | yes | yes | yes | Linux |
+| OpenLiteSpeed | - | yes | - | yes |
+| `self-update` | - | yes | - | yes |
+
+### Why three versions and not one
+
+Most of this needs no administrator. If it moves first, the part that runs as administrator becomes small enough to be read
+line by line, and a problem after a release points to one thing. Deleting comes last, when nothing calls the old code.
+
+| Version | What | Risk |
+| --- | --- | --- |
+| **2.6** | Everything left that runs as the user, on all three systems | Medium |
+| **2.7** | The administrator part: one small program with a fixed list of tasks | High |
+| **3.0** | Delete the old engines and the old apps | Low for the code, medium for updating |
+
+### Version 2.6: the rest that runs as the user
+
+- The order of Start All / Stop All, and starting databases, caches and Mailpit (macOS through `brew services`, Windows as
+  its own processes, Linux through the admin rule that exists).
+- `init`, `bootstrap`, `nginx.conf` under the lock, repairing files of older versions.
+- Certificates for sites (`secure`, `unsecure`, `resecure`), without the trust part.
+- php.ini, the ionCube line, PHP repair on Windows, stopping while Windows shuts down.
+- Homebrew on macOS: install, update, remove. It never runs as root.
+- `loginitem` where it needs no administrator, `tunnel` with its download, `helper status`.
+- The points from the review of 2.4 that belong here (listed under step 4), and two from 2.5: a MySQL update on Windows can
+  jump to a new major version; updating PHP while its MongoDB extension is being installed can lose the extension.
+
+### Version 2.7: the administrator part
+
+**One small program, `bhserve-admin`, is the only code of ours that runs as administrator.** Today macOS and Linux run the
+whole bash engine as root for this.
+
+- It knows a fixed list of tasks and nothing else: `names add|remove`, `dns on|off`, `ports on|off`, `trust`, `boot on|off`,
+  `package install|update|remove KEY`, `service start|stop KEY`, `update`. `KEY` comes from a list inside the program.
+- It takes no path, address, command or environment variable from its caller. Whom it works for it learns from the system
+  (`sudo`, `pkexec`, the boot unit).
+- It never reads settings from the user's folder to decide what to do, and writes nothing there.
+- It starts only programs that belong to the system, with a fixed `PATH`. On Linux a download is made into a folder of root
+  and checked there, so nobody can exchange it between the check and the installation.
+- On Linux it lies in `/usr/lib/bhserve`, on Windows in `Program Files`, both writable only by the administrator. On macOS
+  it is part of the app. The `.pkg` installs it as root's; an app dragged from the `.dmg` belongs to the user, as with every
+  other Mac app that asks for a password. So on macOS nothing of ours is started as root by itself: what stays is macOS'
+  own `pfctl` with a file of root, as today.
+- `engine/bhserve` started with `sudo` gives everything else back to the user.
+
+What gets better with it (all of this is like that today):
+
+| Today | With 2.7 |
+| --- | --- |
+| Windows starts `mkcert.exe` as administrator from the user's folder, where any program can exchange it | `mkcert` runs as the user; only adding the certificate is done as administrator |
+| Windows starts the downloaded Microsoft runtime as administrator after reading the name in its certificate, not whether the signature fits the file | Windows itself checks the signature, on a copy nobody can exchange |
+| Linux installs fnm, Mailpit and the portable PHP as root without comparing a checksum | Compared where the makers publish one; otherwise it is said |
+| Linux without the password-less mode starts the servers as root, with settings the user can edit, also at boot | See decision 2 |
+
+OpenLiteSpeed runs as root by design. Before its code moves it gets a test with the real server, on GitHub's machines only.
+
+A BHServe that belongs to root itself (some WSL and server installs) keeps working: there the user is root.
+
+### Version 3.0: delete the old code
+
+- Goes: `engine/platform-linux.sh`, the bash engine, `windows/src` (engine, command line, admin helper, old app),
+  `macos/Sources`, `linux/app`, `linux/build.sh`, and the old build paths. All of it stays in the git history.
+- **`engine/bhserve` stays as a script of a few lines** that starts the new program. Boot units, the Linux admin prompt, the
+  installers and every 2.x app start `bash …/engine/bhserve`; without it an update would break in the middle.
+- Windows: `bhserve.exe` becomes the new program under the same name, and .NET leaves the installer.
+- The tests need a new footing first: about 70 checks call functions of the bash engine and 43 are written in C#. They are
+  rewritten for the new engine **before** anything is deleted. The comparison tests fetch the old engine from the last 2.x
+  version.
+- What replaces the old code where it is still the safety net (the new engine is missing or blocked by an antivirus): a
+  clear message that says which file is blocked and what to do. Until then the old code does the work silently.
+- Going back: 3.0 changes no user files, so installing 2.7 over it works.
+
+### How it is proven
+
+1. As before: comparison tests, all three systems on GitHub, both VMs, then the Mac.
+2. For 2.7 also a test that tries to misuse `bhserve-admin`: wrong words, paths, links, other users, a changed environment.
+3. A **security** review by Codex (Extra High) of `bhserve-admin` and of everything that calls it, before 2.7 is published. The
+   reviews of 2.4 and 2.5 only looked at correct behaviour.
+4. Updating is tested from 2.5 and from the version before, with password-less mode on and off, with a restart.
+
+### Decisions needed
+
+1. **Three versions (2.6, 2.7, 3.0) or all in one 3.0?** Recommended: three.
+2. **Linux: nginx and PHP always as the user?** Recommended: yes. The first start asks for the password once and sets it up,
+   as macOS does. In return any program on that computer may use the ports from 80 on. Where the system refuses the setting,
+   it stays as today.
 
 ## Known traps to carry over
 
