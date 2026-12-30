@@ -32,7 +32,8 @@ JOBS=(); K=0
 # what, change of the start (in $H, sites in $S), command...
 # Wanted differences: the new engine takes the sites in the order of their names (the old one those switched off last), so
 # messages are compared without their order; and after an error it says only the error, for nothing else has happened.
-same() {
+same() {   # ONLY=word: only the tests with this word
+  case "$1" in *"${ONLY:-}"*) ;; *) return ;; esac
   local what="$1" change="$2"; shift 2; K=$((K+1))
   ( D="$T/case$K"; mkdir "$D"; export HOME="$D/home" BHSERVE_HOME="$D/home/.bhserve"; H="$BHSERVE_HOME"; S="$H/nginx/sites"
     for w in old new; do
@@ -76,6 +77,15 @@ same "a site under another name" 'sed "s/shop.test/other.test shop.test/" "$S/sh
 same "no sites" 'rm "$S"/*' cmd_config set http_port 81
 same "settings from before 2.0.3 with a zero" 'sed "s/: 80,/: 080,/" "$H/config/bhserve.json" > "$H/x" && cat "$H/x" > "$H/config/bhserve.json" && rm "$H/x"' cmd_config set https_port 8443
 
+same "the first setup" 'rm -rf "${H:?}"' cmd_init
+same "the first setup once more" ': > "$H/nginx/nginx.conf"' cmd_init
+same "nginx's main file" 'sed "s/: 80,/: 8080,/" "$H/config/bhserve.json" > "$H/x" && cat "$H/x" > "$H/config/bhserve.json" && rm "$H/x"' render_nginx_main
+same "HTTPS goes" : cmd_unsecure shop.test
+same "HTTPS goes where there is none" : cmd_unsecure lara.test
+same "HTTPS goes from an address without a site" ': > "$H/certs/x.test.pem"' cmd_unsecure x.test
+same "HTTPS of a switched-off site goes" ': > "$H/certs/off.one.test.pem"; : > "$H/certs/off.one.test-key.pem"' cmd_unsecure off.one.test
+old_ports() { for f in "$S"/*.conf "$S"/*.disabled; do sed "s/127.0.0.1:80;/80;/; s/127.0.0.1:443 ssl/443 ssl/" "$f" > "$H/x" && cat "$H/x" > "$f"; done; rm "$H/x"; }
+same "addresses of older versions" old_ports eval 'bh_did nginx all || { render_nginx_main; migrate_vhost_binds; }'
 for a in "php shop 8.5" "php ap 8.3" "php off.one php" "php none 8.4" "php Shop 8.4" \
          "root shop /tmp" "root shop www" 'root shop /a;b' 'root shop /a"b' "root none /tmp" \
          "server shop apache" "server ap nginx" "server off.one nginx" "server ap apache" "server shop other" "server none nginx" \

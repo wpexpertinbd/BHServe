@@ -16,7 +16,8 @@ use "$T/start"; mkdir -p "$W/fe"
 [ -e "$H/db/shop" ] && [ -f "$H/sites-meta/shop.db" ] || { echo "FAIL  the start has no database"; exit 1; }
 K=0; FAIL=0; JOBS=()
 # what, commands (in a copy of the start, the test's last result decides)
-t() {
+t() {   # ONLY=word: only the tests with this word
+  case "$1" in *"${ONLY:-}"*) ;; *) return ;; esac
   K=$((K+1))
   ( cp -Rp "$T/start" "$T/$K"; use "$T/$K"
     grep -rlF "$T/start/" "$HOME" | while IFS= read -r f; do sed "s#$T/start/#$T/$K/#g" "$f" > "$T/f$K" && cat "$T/f$K" > "$f"; done
@@ -62,6 +63,16 @@ t "(control) one that works" "b eval 'maybe_reload_nginx(){ return 0; }; cmd_sit
 t "a next step gets its words, not files or a second name" "b eval 'ols_site_file(){ echo \"<\$1>\"; }; bh_files_ask(){ echo \"next ols-site a *\"; }; bh_files x' | grep -qxF '<a *>'"
 t "HTTPS stays when its removal fails" "echo c > \"\$H/certs/app.test.pem\"; echo k > \"\$H/certs/app.test-key.pem\"; echo broken > \"\$H/node-sites/app.json\"; ! b cmd_unsecure app.test && [ \"\$(cat \"\$H/certs/app.test.pem\" \"\$H/certs/app.test-key.pem\")\" = \$'c\\nk' ]"
 t "(control) HTTPS goes" "echo c > \"\$H/certs/shop.test.pem\"; echo k > \"\$H/certs/shop.test-key.pem\"; b cmd_unsecure shop.test && [ -z \"\$(ls \"\$H/certs\" | grep shop)\" ]"
+crt='has(){ grep -qx "$2" "$H/certs/$1.pem" && grep -qx "$2" "$H/certs/$1-key.pem"; }; : > "$H/has-mkcert"'
+t "a certificate for every name of the site" "$crt; b cmd_site subdomain add shop api; b cmd_secure shop.test | grep 'secured: https://shop.test' && has shop.test 'shop.test api.shop.test' && grep -q 'certs/shop.test.pem;' \"\$S/shop.conf\" && grep -q restarted \"\$H/restarts\" && [ \"\$(ls -l \"\$H/certs/shop.test-key.pem\" | cut -c1-10)\" = -rw------- ] && [ -z \"\$(ls \"\$H/run\" | grep cert-)\" ]"
+t "a site keeps the certificate it has when a new one fails" "$crt; b cmd_secure shop.test; cat \"\$H/certs/\"* > \"\$H/was\"; rm \"\$H/restarts\"; : > \"\$H/mkcert-breaks\"; ! b cmd_resecure shop.test > \"\$H/said\" && grep -q 'the key is broken' \"\$H/said\" && cat \"\$H/certs/\"* | cmp - \"\$H/was\" && [ ! -e \"\$H/restarts\" ]"
+t "no HTTPS without its nginx file" "$crt; echo broken > \"\$H/node-sites/app.json\"; ! b cmd_secure app.test && [ \"\$(cat \"\$H/certs/app.test\"*)\" = \$'key\ncert' ]"
+t "a new subdomain gets into the certificate" "$crt; b cmd_secure shop.test; b cmd_site subdomain add shop api | grep reissued && has shop.test 'shop.test api.shop.test'"
+t "a new subdomain stays without a new certificate" "$crt; b cmd_secure shop.test; : > \"\$H/mkcert-breaks\"; b cmd_site subdomain add shop api | grep 'could not reissue' && has shop.test shop.test && grep -q 'server_name shop.test api.shop.test' \"\$S/shop.conf\""
+t "an address without a site, and what is none" "$crt; b cmd_secure other.test && has other.test other.test && for d in -install ../x a/b 'a b'; do ! b cmd_secure \"\$d\" || exit 1; done; [ \"\$(ls \"\$H/certs\" | grep -vc '^app')\" = 2 ]"
+t "a new site has HTTPS at once" "$crt; b cmd_site add fresh | grep 'HTTPS enabled' && has fresh.test fresh.test && grep -q ssl \"\$S/fresh.conf\" && b real_node_secure n.test && has n.test n.test"
+t "a site without the ending in the name of another" "$crt; b cmd_site add shop.x --https off; b cmd_secure shop.x.test && has shop.x.test shop.x.test && ! grep -q ssl_certificate \"\$S/shop.conf\""
+t "old site files get their address before a start" "printf 'server {\n  listen 80;\n\tlisten 443 ssl;\n  listen [::1]:80;\n  # é listen 80;\n}' > \"\$S/m.conf\"; b bh_files nginx all && [ \"\$(cat \"\$S/m.conf\")\" = \"\$(printf 'server {\n  listen 127.0.0.1:%s;\n\tlisten 127.0.0.1:%s ssl;\n  listen [::1]:80;\n  # é listen 80;\n}' \$(b listen_port 80) \$(b listen_port 443))\" ]"
 for p in 'x)(/|$) { return 200; } location ~ (y' 'a;b' "a'b" 'a"b' 'a}b'; do
   export P="$p"; t "API paths: $p" "! b cmd_nodesite add n --fe-dir \"\$W/fe\" --fe-port 3020 --be-dir \"\$W/fe\" --be-cmd x --be-port 3021 --api-paths \"\$P\" && [ ! -e \"\$S/n.conf\" ]"
 done

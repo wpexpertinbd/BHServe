@@ -52,7 +52,7 @@ impl Site {
 
 impl Place {
     /// The port nginx really listens on for a public one.
-    fn listen_port(&self, port: u16) -> u16 {
+    pub fn listen_port(&self, port: u16) -> u16 {
         if self.ports_passed_on && port < 1024 { 20000 + port } else { port }
     }
 

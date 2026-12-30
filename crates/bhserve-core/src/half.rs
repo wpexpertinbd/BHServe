@@ -9,7 +9,7 @@ use crate::site_change::Changing;
 use crate::sites::{write, Sites};
 use crate::unix::{default_php_key, ports_passed_on};
 use crate::vhost::Place;
-use crate::{settings, tools, Ctx, Output};
+use crate::{certs::Certs, settings, setup, tools, Ctx, Output};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,6 +68,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
             ["config", "set", key, value] => config_set(ctx, &computer, key, value, &mut change, &mut report),
             ["tool", words @ ..] => tool(ctx, words, &mut change, &mut report)?,
             ["site", words @ ..] => site(ctx, &computer, words, &by, &mut change, &mut report)?,
+            ["cert", words @ ..] => cert(ctx, &computer, &option("--mkcert").unwrap_or_default(), words, &mut change, &mut report)?,
+            ["init"] => setup::init(ctx, &computer.prefix, &user_home(), &mut change, &mut report)
+                .and_then(|()| nginx_files(ctx, &computer, false, &mut change, &mut report)),
+            // Without readable settings the old engine takes the usual ones, so that nginx still starts.
+            ["nginx", _] if settings::read(&ctx.home).is_err() => return None,
+            ["nginx", what @ ("main" | "all")] => nginx_files(ctx, &computer, *what == "all", &mut change, &mut report),
             _ => return None,
         },
     };
@@ -145,6 +151,22 @@ fn site(ctx: &Ctx, computer: &Computer, words: &[&str], by: &str, change: &mut C
         (None, Some(&"forget")) => change.remove(&marker).map_err(|e| format!("could not delete {}: {e}", marker.display())),
         _ => Ok(()),
     }))
+}
+
+fn cert(ctx: &Ctx, computer: &Computer, mkcert: &str, words: &[&str], change: &mut Change, report: &mut Report) -> Option<Result<(), String>> {
+    let read = settings::read(&ctx.home).and_then(|all| computer.place(ctx, &all).map(|place| (all, place)));
+    let (all, place) = match read {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+    Certs { sites: &computer.sites(ctx, &all, &place), tld: &settings::get(&all, "tld", "test"), mkcert, change, report }.run(words)
+}
+
+/// nginx's main file; `sites`: also the addresses in the sites' files, as before every start.
+fn nginx_files(ctx: &Ctx, computer: &Computer, sites: bool, change: &mut Change, report: &mut Report) -> Result<(), String> {
+    let place = computer.place(ctx, &settings::read(&ctx.home)?)?;
+    setup::nginx_main(ctx, &place, change, report)?;
+    if sites { setup::addresses(ctx, &place, change, report) } else { Ok(()) }
 }
 
 /// The login files of a web tool.
