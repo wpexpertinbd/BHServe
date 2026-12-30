@@ -39,7 +39,7 @@ goes to the old engine, which stays in the package until the end.
   Exit code 64, or a program that does not run, means the old code does the work.
 - On Windows the terminal keeps `bhserve.exe` (C#) until the areas that change something move.
 
-An area is moved for all three systems in the same step, and its old code is removed in the step after that release.
+An area is moved for all three systems in the same step. Its old code stays until step 7 (see "Decided on the way").
 
 One area has one owner: two engines never write the same kind of file in one version.
 
@@ -181,6 +181,31 @@ For steps 5 and 6 (from the review of 2.4; all of it was like this before):
 - A command that waits for its turn while Windows shuts down can still start a program.
 - An app that ends right after its start is reported as started (macOS and Linux).
 
+## Step 5 (version 2.5): where the cut is
+
+What BHServe downloads itself moves; what the system's own package manager installs needs the administrator on Linux and
+moves with step 6. `bhserve-engine _get` does it on all three systems:
+
+- macOS and Linux (`get.rs`): phpMyAdmin, Adminer with its MongoDB part, WordPress, the ionCube loaders, Node versions
+  (through fnm), and on macOS PHP's MongoDB extension.
+- Windows (`win_get.rs`, addresses in `win_sources.rs`): every program BHServe installs and updates, and the same as above.
+  It says `pct N` while it downloads. For an update it makes and tries the new files first, says `ready`, and waits for `go`:
+  only then `bhserve.exe` ends the running server. Without `go` nothing is changed.
+- Stays in the old engine: Homebrew, apt, static PHP, fnm, Mailpit and cloudflared on Linux, Microsoft's runtime, and the
+  line in php.ini that loads ionCube.
+
+More careful than before:
+
+- Only https, also when the address leads to another one. Where the makers publish a checksum it is compared (not published
+  in a usable way: nginx, Apache, MySQL and PostgreSQL for Windows).
+- The new files are made beside the old ones and change places with them at the end. A download that fails, is cut off or
+  is another file leaves everything as it was; an update that was cut off itself is put right by the next one.
+- WordPress is complete before the site has any of it.
+- A PostgreSQL update on Windows stays in the version the databases were made with: a newer one can't read them.
+
+Tests: `engine/tests/downloads.sh` (real downloads by both engines, and downloads that go wrong), the live address test
+(`cargo test -p bhserve-core every_address -- --ignored`), and the real installs on Windows in CI.
+
 ## Known traps to carry over
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.
@@ -201,6 +226,9 @@ For steps 5 and 6 (from the review of 2.4; all of it was like this before):
 - Windows `doctor` also repairs (database host names), so it is not "only reading": it moves with step 3.
 - Versions are remembered inside the running app until a program's file changes. Before, each status call also made
   Mailpit ask GitHub for its newest release, which used up GitHub's hourly limit for the update check.
+
+- The old code of an area that has moved stays until step 7. It was to go one release later, but it still does the work for
+  root (`sudo bhserve`, a BHServe that belongs to root), for OpenLiteSpeed, and where an antivirus blocks the new engine.
 
 ## Left out on purpose
 

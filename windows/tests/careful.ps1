@@ -50,6 +50,20 @@ try {
     $open = [IO.File]::Open("$h\config\bhserve.json", "Open", "Read", "Read")   # it can be read, but not replaced
     try { $code = Run config set tld box } finally { $open.Close() }
     Check "no new names when the settings can't be saved" ($code -eq 1 -and $script:said -notmatch "next hosts" -and (Get-Content "$sites\shop.conf" -Raw) -match "shop\.test")
+
+    # Downloads (needs the internet). Without "go" an update changes nothing; no word on stdin is no "go".
+    function Get-It($stdin, $words) { $script:said = (cmd /d /c "$stdin`"$Engine`" _get -- $words 2>&1" | ForEach-Object { "$_" }) -join "`n"; $LASTEXITCODE }
+    $exe = "$h\mailpit\mailpit.exe"
+    $code = Get-It "" "install mailpit <nul"
+    if (-not (Test-Path $exe)) { $exe = Get-ChildItem $h -Recurse -Filter mailpit.exe | Select-Object -First 1 -ExpandProperty FullName }
+    Check "a first install" ($code -eq 0 -and $script:said -match "(?m)^pct " -and $exe -and (Test-Path $exe))
+    [IO.File]::AppendAllText($exe, "old"); $was = (Get-FileHash $exe).Hash
+    $code = Get-It "" "install mailpit <nul"
+    Check "an update nobody agrees to changes nothing" ($code -eq 1 -and $script:said -match "(?m)^ready$" -and (Get-FileHash $exe).Hash -eq $was)
+    $code = Get-It "echo go|" "install mailpit"
+    Check "an update" ($code -eq 0 -and (Get-FileHash $exe).Hash -ne $was)
+    Check "nothing is left behind" (-not (Get-ChildItem $h -Recurse -Force | Where-Object { $_.Name -match "\.(new|old)$|^get-" }))
+    Check "a version that does not exist" ((Get-It "" "install php 5.1 <nul") -eq 1)
 } finally {
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -1040,6 +1040,13 @@ _bh_nss_dirs(){
 # (runuser keeps the environment, with the password in it.)
 bh_db_ask(){ _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _db "$@" </dev/null; }
 if [ "$(id -u)" = 0 ]; then bh_db_more=(--or-old yes); else bh_db_more=(--sudo "$SUDO"); fi
+bh_get_ask(){
+  if _bh_other_user; then
+    _bh_own_home
+    case "$*" in *" -- wordpress "*) _bh_own_folder "${5:-}" ;; esac   # an OpenLiteSpeed site's folder was just made by root
+  fi
+  _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _get "$@" </dev/null
+}
 bh_files_ask(){ _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }
 _bh_as_owner(){ if [ "$(id -u)" = 0 ] && [ -n "${USER_NAME:-}" ] && [ "$USER_NAME" != root ]; then runuser -u "$USER_NAME" -- env HOME="$HOME" "$@"; else "$@"; fi; }
 _bh_ca_trust(){
@@ -1330,7 +1337,8 @@ php_ioncube(){
   local dir="$BH_HOME/ioncube"
   # Purge a stale/wrong-platform cache (e.g. macOS "dar" loaders downloaded by the pre-fix code) —
   # a cache dir that exists but has no Linux loader can never work and must not be trusted.
-  if [ -d "$dir/ioncube" ] && ! ls "$dir/ioncube"/ioncube_loader_lin_*.so >/dev/null 2>&1; then
+  if bh_get_did ioncube "$(case "$(uname -m)" in (aarch64|arm64) echo arm64 ;; (*) echo x86-64 ;; esac)"; then :
+  elif [ -d "$dir/ioncube" ] && ! ls "$dir/ioncube"/ioncube_loader_lin_*.so >/dev/null 2>&1; then
     warn "ionCube cache has no Linux loaders (stale or wrong platform) — re-downloading"
     rm -rf "$dir"
   fi

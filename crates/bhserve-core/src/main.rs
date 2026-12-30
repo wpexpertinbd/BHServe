@@ -5,14 +5,15 @@ use std::io::Write;
 fn main() {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // A folder's name that is no text would be changed on the way: another folder.
-    if args.first().is_some_and(|a| a == "_files" || a == "_run" || a == "_db") && std::env::args_os().any(|a| a.to_str().is_none()) {
-        println!("{}a name has characters that are not valid text (UTF-8)", if args.first().is_some_and(|a| a != "_db") { "no " } else { "  " });
+    if args.first().is_some_and(|a| ["_files", "_run", "_db", "_get"].contains(&a.as_str())) && std::env::args_os().any(|a| a.to_str().is_none()) {
+        println!("{}a name has characters that are not valid text (UTF-8)", if args.first().is_some_and(|a| a == "_files" || a == "_run") { "no " } else { "  " });
         std::process::exit(1);
     }
     let out = bhserve_core::Ctx::detect().and_then(|ctx| match args.split_first() {
         Some((first, rest)) if first == "_files" => bhserve_core::files(&ctx, rest),
         Some((first, rest)) if first == "_db" => bhserve_core::databases(&ctx, rest),
         Some((first, rest)) if first == "_run" => bhserve_core::programs(&ctx, rest),
+        Some((first, rest)) if first == "_get" => bhserve_core::downloads(&ctx, rest),
         _ => bhserve_core::read(&ctx, &args),
     });
     let Some(out) = out else { std::process::exit(NOT_HERE) };

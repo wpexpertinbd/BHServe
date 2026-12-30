@@ -12,8 +12,11 @@ mod change;
 #[cfg(unix)]
 mod db;
 mod db_rules;
+mod fetch;
 mod files;
 mod logs;
+#[cfg(unix)]
+mod get;
 #[cfg(unix)]
 mod half;
 mod report;
@@ -42,6 +45,10 @@ mod versions;
 mod vhost;
 #[cfg(windows)]
 mod win_db;
+#[cfg(windows)]
+mod win_get;
+#[cfg(any(windows, test))]
+mod win_ini;
 #[cfg(any(windows, test))]
 mod win_plan;
 #[cfg(windows)]
@@ -54,6 +61,8 @@ mod win_run;
 mod win_servers;
 #[cfg(windows)]
 mod win_sites;
+#[cfg(any(windows, test))]
+mod win_sources;
 #[cfg(any(windows, test))]
 mod win_text;
 #[cfg(windows)]
@@ -151,6 +160,15 @@ pub fn programs(ctx: &Ctx, args: &[String]) -> Option<Output> {
     return if unix::is_root() { None } else { programs::run(ctx, args) };
     #[cfg(windows)]
     return win_run::run(ctx, args);
+}
+
+/// Downloads: only the old engine asks for them (see `get.rs`, `win_get.rs`). As root only for root's own BHServe: in the
+/// folder of a user, a link he made would lead root somewhere else.
+pub fn downloads(ctx: &Ctx, args: &[String]) -> Option<Output> {
+    #[cfg(unix)]
+    return if unix::is_root() && !unix::is_of_root(&ctx.home) { None } else { get::run(ctx, args) };
+    #[cfg(windows)]
+    return win_get::run(ctx, args);
 }
 
 /// Answer a reading command, or None: the old engine has to do it.

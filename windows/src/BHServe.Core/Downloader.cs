@@ -38,6 +38,16 @@ public static class Downloader
         if (code != 0) throw new InvalidOperationException($"{Path.GetFileName(exe)} failed ({code}): {err.Trim()}");
     }
 
+    /// <summary>The new engine does it (crates/bhserve-core/src/win_get.rs). False: it is not there or can't run, and the
+    /// code below, which is that of before 2.5, does it.</summary>
+    private static bool New(params string[] words)
+    {
+        if (NewEngine.Get(BeforeSwap, OnProgress, words) is not { } a) return false;
+        return a.Ok ? true : throw new InvalidOperationException(a.Why);
+    }
+    private static string Made(string? exe, string name) =>
+        exe ?? throw new InvalidOperationException($"{name} is not there after the install (removed by an antivirus?)");
+
     /// <summary>Live download progress (0–100), set by the host during a tracked install.</summary>
     public static Action<double>? OnProgress;
 
@@ -188,6 +198,7 @@ public static class Downloader
     /// on every Start, so an update never loses site config.</summary>
     public static async Task<string> InstallNginx()
     {
+        if (New("install", "nginx")) return Made(Tools.NginxExe(), "nginx.exe");
         var ver = await LatestNginx();
         try { return DoInstallNginx(ver); }
         catch when (ver != NginxPinned && Tools.NginxExe() is null) { return DoInstallNginx(NginxPinned); }
@@ -216,6 +227,7 @@ public static class Downloader
 
     public static async Task<string> InstallPhp(string version)
     {
+        if (New("install", "php", version)) return Made(Tools.PhpCgiExe(version), "php-cgi.exe");
         // Resolve the current patch + the NTS x64 zip path from the official manifest.
         var json = await Http.GetStringAsync("https://windows.php.net/downloads/releases/releases.json");
         using var doc = JsonDocument.Parse(json);
@@ -268,6 +280,7 @@ public static class Downloader
 
     public static async Task<string> InstallMkcert()
     {
+        if (New("install", "mkcert")) return Made(Tools.MkcertExe(), "mkcert.exe");
         // Latest mkcert release asset for windows amd64; the pin covers GitHub's lookup being unavailable.
         string url;
         try { url = await GithubAsset("FiloSottile/mkcert", n => n.Contains("windows-amd64")); }
@@ -332,6 +345,7 @@ public static class Downloader
 
     public static async Task<string> InstallMailpit()
     {
+        if (New("install", "mailpit")) return Made(Tools.MailpitExe(), "mailpit.exe");
         var url = await GithubAsset("axllent/mailpit",
             n => n.Contains("windows", StringComparison.OrdinalIgnoreCase) && n.Contains("amd64") && n.EndsWith(".zip"));
         var zip = await DownloadToTmp(url, "mailpit.zip");
@@ -399,6 +413,7 @@ public static class Downloader
     /// existing databases survive an update.</summary>
     public static async Task<string> InstallMariadb()
     {
+        if (New("install", "mariadb")) return Made(Tools.MysqldExe("mariadb"), "mysqld.exe");
         var ver = await LatestMariadb();
         try { return DoInstallMariadb(ver); }
         catch when (ver != MariadbPinned && Tools.MysqldExe("mariadb") is null) { return DoInstallMariadb(MariadbPinned); }   // bad/missing winx64 zip → known-good pin
@@ -420,6 +435,7 @@ public static class Downloader
     /// Replaces only the bin\mysql binaries; the data dir is untouched so databases survive.</summary>
     public static async Task<string> InstallDb()
     {
+        if (New("install", "mysql")) return Made(Tools.MysqldExe("mysql"), "mysqld.exe");
         var ver = await LatestMysql();
         try { return DoInstallDb(ver); }
         catch when (ver != MysqlPinned && Tools.MysqldExe("mysql") is null) { return DoInstallDb(MysqlPinned); }
@@ -448,6 +464,7 @@ public static class Downloader
     /// (PostgreSQL needs pg_upgrade), so an update is best on a fresh data dir.</summary>
     public static async Task<string> InstallPostgres()
     {
+        if (New("install", "postgresql")) return Made(Tools.PostgresExe(), "postgres.exe");
         var ver = await LatestPostgres();
         try { return DoInstallPostgres(ver); }
         catch when (ver != PgPinned && Tools.PostgresExe() is null) { return DoInstallPostgres(PgPinned); }
@@ -483,6 +500,7 @@ public static class Downloader
     /// download page (its URLs carry a build date + VS toolset), pin as last resort.</summary>
     public static async Task<string> InstallApache()
     {
+        if (New("install", "apache")) return Made(Tools.HttpdExe(), "httpd.exe");
         var url = await LatestApacheUrl() ?? ApachePinned;
         var zip = await DownloadToTmp(url, "httpd.zip");
         var dir = Path.Combine(Paths.Bin, "apache");
@@ -515,6 +533,7 @@ public static class Downloader
 
     public static async Task<string> InstallRedis()
     {
+        if (New("install", "redis")) return Made(Tools.RedisServerExe(), "redis-server.exe");
         // tporadowski/redis ships Redis-x64-<ver>.zip (redis-server.exe inside)
         var url = await GithubAsset("tporadowski/redis",
             n => n.StartsWith("Redis-x64", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
@@ -526,6 +545,7 @@ public static class Downloader
 
     public static async Task<string> InstallMemcached()
     {
+        if (New("install", "memcached")) return Made(Tools.MemcachedExe(), "memcached.exe");
         // jefyt/memcached-windows ships memcached-<ver>-win64-mingw.zip (memcached.exe + mingw deps,
         // no cygwin). Skip the sibling libevent/libressl zips in the same release.
         var url = await GithubAsset("jefyt/memcached-windows",
@@ -541,6 +561,7 @@ public static class Downloader
 
     public static async Task<string> InstallCloudflared()
     {
+        if (New("install", "cloudflared")) return Made(Tools.CloudflaredExe(), "cloudflared.exe");
         var url = await GithubAsset("cloudflare/cloudflared",
             n => n.Equals("cloudflared-windows-amd64.exe", StringComparison.OrdinalIgnoreCase));
         var dest = Path.Combine(Paths.Bin, "cloudflared", "cloudflared.exe");
@@ -559,6 +580,7 @@ public static class Downloader
     /// installer/UAC. Download with curl's DEFAULT UA (no custom BHServe UA → avoids any CDN 403).</summary>
     public static async Task<string> InstallPython()
     {
+        if (New("install", "python")) return Made(Tools.PythonExe(), "python.exe");
         try { return DoInstallPython(PyPinnedUrl); }                  // pinned direct URL — no API call
         catch
         {
@@ -601,6 +623,7 @@ public static class Downloader
 
     public static async Task<string> InstallFnm()
     {
+        if (New("install", "fnm")) return Made(Tools.FnmExe(), "fnm.exe");
         // fnm ships fnm-windows.zip (contains fnm.exe)
         var url = await GithubAsset("Schniz/fnm",
             n => n.Contains("windows", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip"));
@@ -619,6 +642,7 @@ public static class Downloader
     {
         var dir = Path.Combine(Paths.Bin, "ioncube", $"nonts-{vc}");
         if (Directory.Exists(Path.Combine(dir, "ioncube"))) return dir;   // already extracted
+        if (New("ioncube", vc)) return dir;
         var url = $"https://downloads.ioncube.com/loader_downloads/ioncube_loaders_win_nonts_{vc}_x86-64.zip";
         var zip = await DownloadToTmp(url, $"ioncube_nonts_{vc}.zip");
         // A 404 returns an HTML page, not a zip — ExtractZip throws, surfaced to the caller.
@@ -638,6 +662,7 @@ public static class Downloader
     /// <summary>Download the latest WordPress into <paramref name="root"/> and pre-write wp-config.php.</summary>
     public static async Task InstallWordPress(string root, string db)
     {
+        if (New("wordpress", root, db)) return;
         var zip = await DownloadToTmp("https://wordpress.org/latest.zip", "wordpress.zip");
         var tmp = Path.Combine(Paths.Tmp, "wp-extract");
         if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
@@ -676,6 +701,7 @@ public static class Downloader
     public static async Task InstallPhpMyAdmin(string root)
     {
         RequireOurPhpMyAdmin(root);   // before the download
+        if (New("phpmyadmin", root)) return;
         var verJson = await Http.GetStringAsync("https://www.phpmyadmin.net/home_page/version.json");
         using var doc = JsonDocument.Parse(verJson);
         var ver = doc.RootElement.GetProperty("version").GetString()
@@ -734,7 +760,9 @@ public static class Downloader
 
     /// <summary>Download the latest single-file Adminer to <paramref name="dest"/>.</summary>
     public static async Task InstallAdminer(string dest)
-        => await CurlTo("https://www.adminer.org/latest.php", dest);
+    {
+        if (!New("adminer", dest)) await CurlTo("https://www.adminer.org/latest.php", dest);
+    }
 
     /// <summary>The version of phpMyAdmin or Adminer, from the tool's own files. Empty when it can't be read. The api asks
     /// every few seconds, so only the start of each file is looked at.</summary>
@@ -759,6 +787,7 @@ public static class Downloader
     /// a wrong one would break the page, so on any doubt there is none.</summary>
     public static async Task InstallAdminerMongo(string root)
     {
+        if (New("adminer-mongo", root)) return;
         var dest = Path.Combine(root, "mongo.php");
         try { File.Delete(dest); } catch { }
         var ver = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(root, "adminer.php")), "VERSION *= *\"([0-9][0-9.]*)\"").Groups[1].Value;
@@ -783,6 +812,7 @@ public static class Downloader
 
     public static async Task InstallMongoExtension(string file, string sha, string destDll)
     {
+        if (New("php-mongodb", file, sha, destDll)) return;
         var zip = await DownloadToTmp("https://github.com/mongodb/mongo-php-driver/releases/download/" + file, "php_mongodb.zip");
         CheckSha256(zip, sha);
         var dir = Path.Combine(Paths.Tmp, "php_mongodb");
@@ -800,6 +830,7 @@ public static class Downloader
     /// <summary>MongoDB's official zip (about 1 GB, mostly debug files): only the server is unpacked.</summary>
     public static async Task<string> InstallMongo()
     {
+        if (New("install", "mongodb")) return Made(Tools.MongodExe(), "mongod.exe");
         var (url, sha) = (MongoPinned, MongoPinnedSha);
         try
         {

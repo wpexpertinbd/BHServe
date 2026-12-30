@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 
 namespace BHServe.Core;
@@ -57,7 +58,40 @@ public static class NewEngine
         (false, var why) => throw new BhException(why),
     };
 
-    private static EngineAnswer? Run(string door, string password, string[] words)
+    /// <summary>Downloads and installs, as long as it takes. When the new files are made and tried out, <paramref name="ready"/>
+    /// ends what still uses the old ones; if that fails, nothing is changed.</summary>
+    public static EngineAnswer? Get(Action? ready, Action<double>? progress, params string[] words)
+    {
+        if (Prepared("_get", "", words) is not { } psi) return null;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardInput = psi.RedirectStandardOutput = psi.RedirectStandardError = true;
+        Process? p;
+        try { p = ChildProc.Start(psi); }
+        catch (Win32Exception) { return null; }   // blocked, or damaged
+        if (p is null) return null;
+        using (p)
+        {
+            var complaint = p.StandardError.ReadToEndAsync();
+            var said = new StringBuilder();
+            Exception? stopped = null;
+            while (p.StandardOutput.ReadLine() is { } line)
+            {
+                if (line == "ready")
+                {
+                    try { ready?.Invoke(); p.StandardInput.WriteLine("go"); }
+                    catch (Exception e) { stopped = e; }
+                    p.StandardInput.Close();   // without "go" it gives up
+                }
+                else if (line.StartsWith("pct ")) { if (double.TryParse(line[4..], CultureInfo.InvariantCulture, out var n)) progress?.Invoke(n); }
+                else said.Append(line).Append('\n');
+            }
+            p.WaitForExit();
+            if (stopped is not null) throw stopped;
+            return Answer(p.ExitCode, said.ToString(), complaint.Result);
+        }
+    }
+
+    private static ProcessStartInfo? Prepared(string door, string password, string[] words)
     {
         // Windows lets no new program start while it shuts down: then we stop the servers ourselves.
         if (!OperatingSystem.IsWindows() || ShutdownGuard.IsShuttingDown || !File.Exists(Exe)) return null;
@@ -66,10 +100,21 @@ public static class NewEngine
         // Both of us in the same folder, however each would find it. The password never on the command line.
         psi.Environment["BHSERVE_HOME"] = Paths.Home;
         psi.Environment["BHSERVE_DB_PASSWORD"] = password;
+        return psi;
+    }
+
+    private static EngineAnswer? Run(string door, string password, string[] words)
+    {
+        if (Prepared(door, password, words) is not { } psi) return null;
         int code; string said, complaint;
         // An hour: it can wait for another command, and a database's first start takes minutes on a slow computer.
         try { (code, said, complaint) = Proc.Capture(psi, 3600); }
         catch (Win32Exception) { return null; }   // blocked, or damaged
+        return Answer(code, said, complaint);
+    }
+
+    private static EngineAnswer? Answer(int code, string said, string complaint)
+    {
         return code switch
         {
             0 or 1 or 2 => EngineAnswer.Parse(code, said),

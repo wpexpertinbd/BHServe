@@ -1695,6 +1695,13 @@ public sealed class Engine
         if (sub is not ("" or "list" or "ls") && !Regex.IsMatch(v, @"\A[A-Za-z0-9./*-]+\z"))
             throw new BhException($"usage: bhserve node {sub} <version>");
 
+        if (NewEngine.Get(null, null, new[] { "node" }.Concat(fnmArgs.Split(' ')).ToArray()) is { } a)
+        {
+            foreach (var (_, text) in a.Lines.Where(l => l.kind == "say")) Out(text);
+            if (!a.Ok) throw new BhException(a.Why);
+            if (sub is "install" or "i") Ok($"node {v} installed — run with: fnm use {v} (FNM_DIR={nodeDir})");
+            return;
+        }
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = fnm, Arguments = fnmArgs, WorkingDirectory = nodeDir,

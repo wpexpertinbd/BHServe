@@ -1,0 +1,301 @@
+//! Installing and updating on Windows. bhserve.exe calls it, says the messages to the user, and takes care of the servers:
+//!   bhserve-engine _get -- install nginx
+//!
+//! Every line is printed at once: `pct 45` while something is downloaded, then `ok`, `warn`, `say` or `no` with a text.
+//! `ready`: the new files are made and tried out, and a program is running from the old ones, or can be. bhserve.exe ends
+//! it and answers `go`; without that answer nothing changes.
+
+use crate::fetch::{self, As, Place, Work, PHPMYADMIN};
+use crate::win_processes::{ask, prepare, quiet, Machine};
+use crate::win_rules::{find_program, is_php_key};
+use crate::win_sources::{program, python_newest, sources, Source};
+use crate::windows::settings;
+use crate::{files, win_ini, Ctx, Output};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+
+type Done = Result<(), String>;
+
+pub fn say(line: &str) {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(format!("{line}\n").as_bytes()).and_then(|()| out.flush());
+}
+
+/// None: not a command that has moved, bhserve.exe does all of it.
+pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
+    let words: Vec<&str> = args.strip_prefix(&["--".to_string()])?.iter().map(String::as_str).collect();
+    let what = match words.as_slice() {
+        ["install", "php", v] if is_php_key(&format!("php@{v}")) => format!("php-{v}"),
+        ["install", key] if *key != "php" && program(key).is_some() => key.to_string(),
+        ["ioncube", vc @ ("vc15" | "vc16" | "vc17")] => format!("ioncube-{vc}"),
+        [what @ "phpmyadmin", _] | [what @ ("adminer" | "adminer-mongo"), _] | [what @ "wordpress", _, _] | [what @ "php-mongodb", _, _, _] => what.to_string(),
+        ["node", "list"] => String::new(),
+        ["node", "install" | "default" | "uninstall", v] if !v.starts_with('-') => "node".into(),
+        _ => return None,
+    };
+    prepare();
+    let home = ctx.home.as_path();
+    // Two that write the same folder wait for each other.
+    let one = if what.is_empty() { Ok(None) } else { files::lock(home, &format!("get-{what}.lock")).map(Some) };
+    let done = match (one, words.as_slice()) {
+        (Err(e), _) => Err(format!("another download of BHServe can't be waited for: {e}")),
+        (_, ["install", key]) => install(ctx, key, "", &what),
+        (_, ["install", key, version]) => install(ctx, key, version, &what),
+        (_, ["ioncube", vc]) => ioncube(home, vc, &what),
+        (_, ["phpmyadmin", dir]) => phpmyadmin(ctx, Path::new(dir)),
+        (_, ["adminer", to]) => Work::new(home, &what).and_then(|work| {
+            let new = work.0.join("adminer.php");
+            fetch::adminer_page(&new)?;
+            fetch::put(&new, Path::new(to))
+        }),
+        (_, ["adminer-mongo", dir]) => fetch::adminer_mongo(home, Path::new(dir)),
+        (_, ["wordpress", root, database]) => {
+            // An address, not a name: Windows tries IPv6 first for "localhost" and waits for it on every page.
+            fetch::wordpress(home, Path::new(root), database, &settings(home).root_password, Some("127.0.0.1"))
+        }
+        (_, ["php-mongodb", file, sha, to]) => php_mongodb(home, file, sha, Path::new(to), &what),
+        (_, ["node", words @ ..]) => node(ctx, words),
+        _ => return None,
+    };
+    if let Err(why) = &done {
+        why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| say(&format!("no {l}")));
+    }
+    Some(Output { code: i32::from(done.is_err()), stdout: Vec::new(), stderr: Vec::new() })
+}
+
+// ── programs ────────────────────────────────────────────────────────────────
+
+fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
+    let home = ctx.home.as_path();
+    let (exe, shows) = program(key).ok_or("unknown program")?;
+    let folder = if version.is_empty() { PathBuf::from(key) } else { Path::new(key).join(version) };
+    let place = Place::new(&home.join("bin").join(&folder));
+    place.mend()?;
+    let update = place.dir.is_dir();
+    let installed = Machine::new(ctx).find(&folder.to_string_lossy(), exe).is_some();
+    // The databases that are there say which PostgreSQL can open them.
+    let series = if key == "postgresql" { files::text(home.join("pgdata").join("PG_VERSION")) } else { None };
+    let work = Work::new(home, name)?;
+    let mut tries = sources(key, series.as_deref().unwrap_or(version).trim(), installed)?;
+    let mut why = Vec::new();
+    let new = loop {
+        if tries.is_empty() && key == "python" && why.len() == 1 {
+            tries.extend(python_newest());
+        }
+        if tries.is_empty() {
+            return Err(why.join("\n"));
+        }
+        match fill(key, exe, &tries.remove(0), &work.0, &place) {
+            Ok(new) => break new,
+            Err(e) => why.push(e),
+        }
+    };
+    if update {
+        let mut c = quiet(&new);
+        c.arg(shows);
+        let said = ask(c, "", Duration::from_secs(120));
+        if !said.good {
+            return Err(format!("the new {exe} does not run, the installed one stays: {}", said.text()));
+        }
+        ready()?;
+    }
+    place.swap(&place.fresh)
+}
+fn ready() -> Done {
+    say("ready");
+    let mut answer = String::new();
+    match std::io::stdin().read_line(&mut answer) {
+        Ok(_) if answer.trim() == "go" => Ok(()),
+        _ => Err("the update was stopped, nothing was changed".into()),
+    }
+}
+
+/// Everything the new folder needs, and the program in it.
+fn fill(key: &str, exe: &str, from: &Source, work: &Path, place: &Place) -> Result<PathBuf, String> {
+    let fresh = &place.fresh;
+    place.clear()?;
+    // A program that is one file: curl puts it there, not we (see fetch.rs).
+    let single = from.url.ends_with(".exe");
+    let file = if single { fresh.join(exe) } else { work.join("download") };
+    fetch::file(&from.url, &file, from.who())?;
+    if let Some(sha) = &from.sha {
+        fetch::check(&file, sha)?;
+    }
+    if !single {
+        let without: &[&str] = match key {
+            // About 1 GB, nearly all of it for its makers.
+            "mongodb" => &["*.pdb", "mongos.exe", "*.ps1", "vc_redist*"],
+            // A helper of the compiler that virus scanners don't like.
+            _ => &["sizes.exe"],
+        };
+        fetch::unpack(&file, fresh, without)?;
+    }
+    let program = find_program(fresh, exe).ok_or_else(|| format!("{exe} is not in the download (incomplete, or removed by a virus scanner)"))?;
+    match key {
+        "php" => php(&place.dir, fresh)?,
+        "mysql" | "mariadb" => my_ini(&place.dir, &program)?,
+        "python" => python_packages(&place.dir, fresh)?,
+        "memcached" => only(fresh, exe),
+        _ => {}
+    }
+    Ok(program)
+}
+
+/// The user's php.ini and own extensions come along to a new build of the same version.
+fn php(old: &Path, new: &Path) -> Done {
+    if !new.join("php-cgi.exe").is_file() {
+        return Err("php-cgi.exe is not in the download (incomplete, or removed by a virus scanner)".into());
+    }
+    let (ini, own) = (old.join("php.ini"), new.join("php.ini"));
+    let failed = |e: std::io::Error| format!("could not make php.ini: {e}");
+    if ini.is_file() {
+        take_along(&old.join("ext"), &new.join("ext"), &|_| true)?;
+        // Libraries those extensions need, but not PHP's own icu files, which have their version in the name.
+        take_along(old, new, &|n| !n.starts_with("icu"))?;
+        let has = |name: &str| ["php_", ""].iter().any(|p| new.join("ext").join(format!("{p}{name}.dll")).is_file());
+        return fs::write(&own, win_ini::for_new_build(&fs::read(&ini).map_err(failed)?, &has)).map_err(failed);
+    }
+    if !own.exists() {
+        if let Ok(text) = fs::read_to_string(new.join("php.ini-development")) {
+            fs::write(&own, win_ini::first(&text)).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+/// The DLLs that are not in the new folder.
+fn take_along(from: &Path, to: &Path, wanted: &dyn Fn(&str) -> bool) -> Done {
+    for f in fs::read_dir(from).into_iter().flatten().flatten() {
+        let (name, dest) = (f.file_name().to_string_lossy().to_lowercase(), to.join(f.file_name()));
+        if name.ends_with(".dll") && wanted(&name) && !dest.exists() {
+            fetch::make_folder(Some(to))?;
+            fs::copy(f.path(), &dest).map_err(|e| format!("could not write {}: {e}", dest.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Settings the user (or BHServe) put into the server's own folder.
+fn my_ini(old: &Path, server: &Path) -> Done {
+    let (Some(ini), Some(to)) = (find_program(old, "my.ini"), server.parent().and_then(Path::parent)) else { return Ok(()) };
+    fs::copy(ini, to.join("my.ini")).map(drop).map_err(|e| format!("could not keep my.ini: {e}"))
+}
+
+/// What the user installed with pip, when it is the same Python version.
+fn python_packages(old: &Path, new: &Path) -> Done {
+    // python313.dll says which one it is; python3.dll is in every folder.
+    let home = |dir: &Path| -> Option<(PathBuf, String)> {
+        let exe = find_program(dir, "python.exe")?;
+        let dir = exe.parent()?.to_path_buf();
+        let names = fs::read_dir(&dir).ok()?.flatten().map(|f| f.file_name().to_string_lossy().to_lowercase());
+        let library = names.filter(|n| n.starts_with("python3") && n.ends_with(".dll") && n != "python3.dll").min_by_key(String::len)?;
+        Some((dir, library))
+    };
+    let (Some((old, a)), Some((new, b))) = (home(old), home(new)) else { return Ok(()) };
+    if a != b {
+        return Ok(());
+    }
+    for part in ["Lib\\site-packages", "Scripts"] {
+        let (from, to) = (old.join(part), new.join(part));
+        for f in fs::read_dir(&from).into_iter().flatten().flatten() {
+            let (path, dest) = (f.path(), to.join(f.file_name()));
+            // pip is newer in the new build; its folders must not be there twice.
+            let pip = path.is_dir() && f.file_name().to_string_lossy().to_lowercase().starts_with("pip");
+            if pip || dest.exists() {
+                continue;
+            }
+            if path.is_dir() {
+                fetch::copy_into(&path, &dest, false)?;
+            } else {
+                fetch::make_folder(Some(&to))?;
+                fs::copy(&path, &dest).map_err(|e| format!("could not keep {}: {e}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Its makers' small helpers make virus scanners nervous.
+fn only(dir: &Path, exe: &str) {
+    for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().to_lowercase();
+        if f.path().is_dir() {
+            only(&f.path(), exe);
+        } else if name.ends_with(".exe") && name != exe {
+            let _ = fs::remove_file(f.path());
+        }
+    }
+}
+
+// ── for PHP ─────────────────────────────────────────────────────────────────
+
+/// The loaders for one compiler ("nonts": for a PHP without threads, which is what BHServe runs).
+fn ioncube(home: &Path, vc: &str, name: &str) -> Done {
+    let place = Place::new(&home.join("bin").join("ioncube").join(format!("nonts-{vc}")));
+    let work = Work::new(home, name)?;
+    let zip = work.0.join("download");
+    fetch::file(&format!("https://downloads.ioncube.com/loader_downloads/ioncube_loaders_win_nonts_{vc}_x86-64.zip"), &zip, As::BHServe)?;
+    place.clear()?;
+    fetch::unpack(&zip, &place.fresh, &["sizes.exe"])?;
+    if !place.fresh.join("ioncube").is_dir() {
+        return Err("the ionCube download has no loaders in it".into());
+    }
+    place.swap(&place.fresh)
+}
+
+fn php_mongodb(home: &Path, file: &str, sha: &str, to: &Path, name: &str) -> Done {
+    let work = Work::new(home, name)?;
+    let (zip, dir) = (work.0.join("download"), work.0.join("files"));
+    fetch::file(&format!("https://github.com/mongodb/mongo-php-driver/releases/download/{file}"), &zip, As::BHServe)?;
+    fetch::check(&zip, sha)?;
+    fetch::unpack(&zip, &dir, &[])?;
+    // It is named after its version in there.
+    let is = |n: &str| n.starts_with("php_mongodb") && n.ends_with(".dll");
+    let library = fs::read_dir(&dir).into_iter().flatten().flatten().find(|f| is(&f.file_name().to_string_lossy().to_lowercase()));
+    fetch::put(&library.ok_or("the download has no extension in it")?.path(), to)
+}
+
+// ── phpMyAdmin ──────────────────────────────────────────────────────────────
+
+fn phpmyadmin(ctx: &Ctx, dir: &Path) -> Done {
+    let place = Place::among_sites(dir);
+    place.mend()?;
+    let empty = !dir.exists() || fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
+    if !empty && !dir.join("config.sample.inc.php").is_file() {
+        return Err(format!("{} is not BHServe's phpMyAdmin, nothing was changed", dir.display()));
+    }
+    let version = fetch::newest_phpmyadmin().unwrap_or_else(|_| PHPMYADMIN.into());
+    let no_password = settings(&ctx.home).root_password.is_empty();
+    fetch::phpmyadmin(&ctx.home, &version, &place, |to| {
+        let text = format!(
+            "<?php\n$cfg['blowfish_secret'] = '{}';\n$i = 0; $i++;\n$cfg['Servers'][$i]['host'] = '127.0.0.1';\n$cfg['Servers'][$i]['port'] = '3306';\n\
+             $cfg['Servers'][$i]['auth_type'] = 'cookie';\n$cfg['Servers'][$i]['AllowNoPassword'] = {no_password};\n",
+            random()?
+        );
+        fs::write(to, text).map_err(|e| format!("could not write phpMyAdmin's settings: {e}"))
+    })
+}
+fn random() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    // SAFETY: the pointer and the length are those of `bytes`.
+    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if status != 0 {
+        return Err("Windows gave no random numbers".into());
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02X}")).collect())
+}
+
+// ── Node versions ───────────────────────────────────────────────────────────
+
+fn node(ctx: &Ctx, words: &[&str]) -> Done {
+    let fnm = Machine::new(ctx).find("fnm", "fnm.exe").ok_or("fnm is not installed: bhserve install fnm")?;
+    let dir = ctx.home.join("node");
+    fetch::make_folder(Some(&dir))?;
+    let mut c = quiet(&fnm);
+    c.current_dir(&dir).env("FNM_DIR", &dir).args(words);
+    let said = ask(c, "", Duration::from_secs(1800));
+    said.text().lines().for_each(|l| say(&format!("say {l}")));
+    if said.good { Ok(()) } else { Err(format!("fnm {} failed", words.join(" "))) }
+}
