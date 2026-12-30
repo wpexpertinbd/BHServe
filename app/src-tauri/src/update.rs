@@ -254,15 +254,26 @@ async fn latest_by_redirect() -> Result<String, String> {
 fn private_dir() -> Result<std::path::PathBuf, String> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("bhserve-update-{}-{nanos}", std::process::id()));
-    let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&dir).map_err(|e| format!("couldn't make a download folder ({e})"))?;
+    let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
+    #[cfg(not(unix))]
+    let made = std::fs::create_dir(&dir);
+    made.map_err(|e| format!("couldn't make a download folder ({e})"))?;
     Ok(dir)
 }
 
-/// Download the installer, then verify its signature. Returns its path only when it verified.
-pub async fn download(a: &Available) -> Result<std::path::PathBuf, String> {
+/// An installer whose signature is good.
+#[cfg_attr(windows, allow(dead_code))] // there the file only has to stay open
+pub struct Installer {
+    pub path: std::path::PathBuf,
+    name: String,
+    signature: String,
+    /// Windows: while this is open nobody can write to the file or put another one in its place.
+    file: std::fs::File,
+}
+
+/// Download the installer, then verify its signature. Returns it only when it verified.
+pub async fn download(a: &Available) -> Result<Installer, String> {
     use sha2::Digest;
     use std::io::Write;
     let (Some(url), Some(name), Some(sig_url)) = (a.asset_url.as_deref(), a.asset_name.as_deref(), a.sig_url.as_deref()) else {
@@ -300,7 +311,6 @@ pub async fn download(a: &Available) -> Result<std::path::PathBuf, String> {
         Ok(f) => f,
         Err(e) => return fail(format!("couldn't save the download ({e})")),
     };
-    let mut hasher = sha2::Sha256::new();
     let mut n = 0u64;
     loop {
         let chunk = match resp.chunk().await {
@@ -312,7 +322,6 @@ pub async fn download(a: &Available) -> Result<std::path::PathBuf, String> {
         if n > MAX_INSTALLER || (a.asset_size > 0 && n > a.asset_size) {
             return fail("the download is larger than expected; discarded".into());
         }
-        hasher.update(&chunk);
         if let Err(e) = out.write_all(&chunk) {
             return fail(format!("couldn't save the download ({e})"));
         }
@@ -324,11 +333,24 @@ pub async fn download(a: &Available) -> Result<std::path::PathBuf, String> {
     if a.asset_size > 0 && n != a.asset_size {
         return fail("the download was incomplete; try again".into());
     }
-    let digest: [u8; 32] = hasher.finalize().into();
-    if !signature_ok(name, &digest, &sig) {
-        return fail("this update is not signed by BiswasHost; it was deleted and will not be opened".into());
+    // What is checked is the file as it lies there now, and it stays open from here on.
+    let checked = open_kept(&path).and_then(|mut f| {
+        let mut hasher = sha2::Sha256::new();
+        std::io::copy(&mut f, &mut hasher)?;
+        Ok((f, <[u8; 32]>::from(hasher.finalize())))
+    });
+    match checked {
+        Ok((file, digest)) if signature_ok(name, &digest, &sig) => Ok(Installer { path, name: name.into(), signature: sig.trim().into(), file }),
+        Ok(_) => fail("this update is not signed by BiswasHost; it was deleted and will not be opened".into()),
+        Err(e) => fail(format!("couldn't read the download ({e})")),
     }
-    Ok(path)
+}
+
+fn open_kept(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1); // others may only read
+    o.read(true).open(path)
 }
 
 #[cfg(windows)]
@@ -358,11 +380,11 @@ fn shell_open_exe(_path: &std::path::Path, _args: &str) -> Result<(), String> {
 
 /// Hand the verified installer to the OS. `Ok(true)` = the app should quit now so the installer can
 /// replace it (macOS .pkg, Windows .exe); `Ok(false)` = installed in place (Linux .deb).
-pub fn install(path: &std::path::Path, version: &str) -> Result<bool, String> {
-    use std::process::Command;
+pub fn install(it: &Installer, version: &str, engine: &std::path::Path) -> Result<bool, String> {
+    let path = it.path.as_path();
     if cfg!(target_os = "macos") {
         // The .pkg's preinstall quits the running app by its exact path; postinstall reopens it.
-        Command::new("/usr/bin/open").arg(path).spawn().map_err(|e| format!("couldn't open the installer ({e})"))?;
+        std::process::Command::new("/usr/bin/open").arg(path).spawn().map_err(|e| format!("couldn't open the installer ({e})"))?;
         Ok(true)
     } else if cfg!(windows) {
         // Through the shell (like the WinUI updater's UseShellExecute): the installer needs admin,
@@ -370,45 +392,43 @@ pub fn install(path: &std::path::Path, version: &str) -> Result<bool, String> {
         shell_open_exe(path, "/FORCECLOSEAPPLICATIONS")?;
         Ok(true)
     } else {
-        // Same as the GTK app: `dpkg -i` then `apt-get -f install` for new dependencies (apt 2.9+
-        // refuses a file path in `apt install`). The path is passed as $1, never spliced into the script.
-        let out = Command::new("pkexec")
-            .args(["sh", "-c", "dpkg -i \"$1\"; apt-get -f install -y", "sh"])
-            .arg(path)
-            .output()
-            .map_err(|e| format!("couldn't start the installer ({e})"))?;
+        let done = install_package(it, version, engine);
         let _ = std::fs::remove_dir_all(path.parent().unwrap_or(path));
-        // The script's exit code is apt-get's alone: it can succeed after dpkg failed (and even after
-        // removing the half-installed package). Ask dpkg what is really installed now.
-        let now = Command::new("dpkg-query")
-            .args(["-W", "-f=${Status}|${Version}", "bhserve"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        if now == format!("install ok installed|{version}") {
-            Ok(false)
-        } else if matches!(out.status.code(), Some(126 | 127)) {
-            Err("Cancelled — administrator approval is required to install the update.".into())
-        } else {
-            let msg = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr }).trim().to_string();
-            Err(if msg.is_empty() { format!("the install failed (dpkg reports: {now})") } else { msg.chars().take(400).collect() })
-        }
+        done.map(|()| false)
     }
+}
+
+/// Linux: the task `update` of the installed bhserve-admin gets the package itself, not its name: it checks the signature
+/// once more, on a copy that nobody else can change.
+#[cfg(unix)]
+fn install_package(it: &Installer, version: &str, engine: &std::path::Path) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+    let words = ["update".to_string(), it.name.clone(), it.signature.clone()];
+    let mut file = it.file.try_clone().map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let out = crate::admin::command(engine, &words)?.stdin(file).output().map_err(|e| format!("couldn't start the installer ({e})"))?;
+    // It can end badly and still have done it: ask dpkg what is really installed now.
+    let now = std::process::Command::new("dpkg-query").args(["-W", "-f=${Status}|${Version}", "bhserve"]).output();
+    let now = now.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if now == format!("install ok installed|{version}") {
+        return Ok(());
+    }
+    if out.stdout.is_empty() && matches!(out.status.code(), Some(126 | 127)) {
+        return Err("Cancelled — administrator approval is required to install the update.".into());
+    }
+    let said = crate::engine::strip_ansi(&String::from_utf8_lossy(if out.stdout.is_empty() { &out.stderr } else { &out.stdout }));
+    // Its last words are the reason.
+    let why = said.lines().rev().find(|l| l.trim_start().starts_with('✗')).unwrap_or(&said).trim().trim_start_matches("✗ ");
+    Err(if why.is_empty() { format!("the install failed (dpkg reports: {now})") } else { why.chars().take(400).collect() })
+}
+#[cfg(not(unix))]
+fn install_package(_: &Installer, _: &str, _: &std::path::Path) -> Result<(), String> {
+    Err("not Linux".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `bhserve self-update` checks the same signatures: its copy of the public key must be this one.
-    #[test]
-    fn terminal_updater_has_the_same_key() {
-        use base64::Engine;
-        let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
-        der.extend_from_slice(&SIGNING_KEY);
-        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
-        assert!(include_str!("../../../engine/platform-linux.sh").contains(&b64));
-    }
 
     fn sign(name: &str, data: &[u8], seed: [u8; 32]) -> String {
         use base64::Engine;

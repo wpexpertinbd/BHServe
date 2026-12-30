@@ -122,7 +122,7 @@ pub fn env_path(e: &Engine, site: &str, part: &str) -> Result<PathBuf, String> {
         "be" => "beDir",
         _ => return Err("part must be fe or be".into()),
     };
-    let r = e.run(&["api".into()], &[], false)?;
+    let r = e.run(&["api".into()], &[])?;
     let s = r.stdout.find('{').map(|i| &r.stdout[i..]).unwrap_or("");
     let snap: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("bad engine JSON: {e}"))?;
     let dir = snap["sites"]

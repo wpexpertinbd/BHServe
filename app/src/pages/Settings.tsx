@@ -74,7 +74,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
   };
 
   const helper = (verb: "install" | "uninstall") =>
-    s.runAdmin(["helper", verb], verb === "install" ? "turning on password-less control…" : "removing password-less control…");
+    s.runUser(["helper", verb], verb === "install" ? "turning on password-less control…" : "removing password-less control…");
 
   const dbFast = (on: boolean) => {
     if (s.busy) { s.setError("BHServe is busy with another action — try the Fast dev database switch again in a moment.", "busy"); return; }
@@ -146,7 +146,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
                 🔓 Enable password-less control (one-time)
               </button>
             </div>
-            <Help>{!mac ? "Start and Stop ask for your password each time. This one-time step opens ports 80 and up to normal users on this computer, so nginx and PHP run as you instead of root, and lets you start and stop the databases. Then BHServe never asks for that again, and can start by itself after a restart." : "Start and Stop ask for your password each time. This one-time step makes macOS pass ports 80 and 443 on to nginx, so nginx runs as you instead of root. Then BHServe never asks for that again, and can start by itself at login."}</Help>
+            <Help>{!mac ? "The next Start asks for your password once and does this for you. It opens ports 80 and up to normal users on this computer, so nginx and PHP can run as you, and lets you start and stop the databases. After that BHServe doesn't ask for it again, and can start by itself after a restart." : "The next Start asks for your password once and does this for you. macOS then passes ports 80 and 443 on to nginx, which runs as you. After that BHServe doesn't ask for it again, and can start by itself at login."}</Help>
           </>
         ))}
       </Section>
@@ -194,7 +194,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
       {askRemoveHelper && (
         <Confirm
           title="Remove password-less control?"
-          body={mac ? "Your sites stop. The next Start asks for your password once and sets it up again." : "Your sites stop. After that, Start and Stop ask for your password each time."}
+          body="Your sites stop. The next Start asks for your password once and sets it up again."
           action="Remove"
           onNo={() => setAskRemoveHelper(false)}
           onYes={() => helper("uninstall")}

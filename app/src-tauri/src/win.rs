@@ -3,6 +3,7 @@
 //!   otherwise php-cgi.exe workers hold up shutdown with "this app is preventing shutdown";
 //! - after a launch that starts services, one ionCube verify-and-heal pass;
 //! - the idempotent "localhost → 127.0.0.1" DB-host repair for imported sites.
+//!
 //! The first is done right here: Windows lets no new program start while it shuts down. The others are hidden verbs of the
 //! engine (`__heal-php`, `__dbhost-fix`).
 

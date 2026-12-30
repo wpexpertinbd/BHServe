@@ -33,13 +33,12 @@ if (-not $ver) { throw "could not read MyAppVersion from installer\bhserve.iss" 
 Write-Host "build  version $ver (from bhserve.iss)" -ForegroundColor Cyan
 
 # ── publish the three exes self-contained ───────────────────────────────────────
-Write-Host "build  publishing app + cli + elevate ($Rid)..." -ForegroundColor Cyan
+Write-Host "build  publishing app + cli ($Rid)..." -ForegroundColor Cyan
 $publish = Join-Path $PSScriptRoot "publish"
 if (Test-Path $publish) { Remove-Item $publish -Recurse -Force }
 
 dotnet publish src/BHServe.Desktop/BHServe.Desktop.csproj -c $Configuration -r $Rid --self-contained true -p:WindowsAppSDKSelfContained=true "-p:Version=$ver" -o $publish
 dotnet publish src/BHServe.Cli/BHServe.Cli.csproj -c $Configuration -r $Rid --self-contained true "-p:Version=$ver" -o $publish
-dotnet publish src/BHServe.Elevate/BHServe.Elevate.csproj -c $Configuration -r $Rid --self-contained true "-p:Version=$ver" -o $publish
 
 # ── optional: bundle the server binaries (no runtime downloads -> no "dropper" AV flag) ──
 $payloadBin = Join-Path $PSScriptRoot "payload\bin"

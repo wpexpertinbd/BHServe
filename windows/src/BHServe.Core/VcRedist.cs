@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.Security.Cryptography.X509Certificates;
-
 namespace BHServe.Core;
 
 /// <summary>
@@ -58,69 +55,19 @@ public static class VcRedist
         $"PHP can't start: the Microsoft Visual C++ runtime is missing ({missing}). " +
         $"Install it once from {RedistUrl} (or run: bhserve install vcredist), then start PHP again.";
 
-    /// <summary>Download Microsoft's official redistributable and run it silently (UAC-elevated).
+    /// <summary>Install Microsoft's official redistributable, with one question of Windows.
     /// Returns true when the runtime is present afterwards.</summary>
     public static bool Install(Action<string>? log = null)
     {
         void Say(string m) => log?.Invoke(m);
         if (Installed()) { Say("Visual C++ runtime already installed"); return true; }
 
-        string exe;
-        try
-        {
-            Say("downloading the Microsoft Visual C++ redistributable…");
-            exe = Downloader.DownloadPublic(RedistUrl, "vc_redist.x64.exe").GetAwaiter().GetResult();
-        }
-        catch (Exception e)
-        {
-            Say($"download failed: {e.Message}");
-            return false;
-        }
-
-        // Supply-chain guard: we are about to run an installer as administrator, so refuse
-        // anything that isn't Authenticode-signed by Microsoft (a hijacked mirror/proxy, or a
-        // captive-portal HTML page saved as .exe, never gets executed).
-        if (!SignedByMicrosoft(exe))
-        {
-            Say("refused: the downloaded installer is not signed by Microsoft — not running it");
-            try { File.Delete(exe); } catch { }
-            return false;
-        }
-
-        try
-        {
-            Say("installing (a Windows admin prompt will appear)…");
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName        = exe,
-                Arguments       = "/install /quiet /norestart",
-                UseShellExecute = true,     // required for the "runas" verb (UAC)
-                Verb            = "runas",
-            });
-            p?.WaitForExit();
-            // 0 = installed, 3010 = installed + reboot pending, 1638 = a newer version is present.
-            var rc = p?.ExitCode ?? -1;
-            if (rc is not (0 or 3010 or 1638)) { Say($"installer exited with code {rc}"); }
-        }
-        catch (Exception e)
-        {
-            // Most common: the user dismissed the UAC prompt.
-            Say($"install did not complete: {e.Message}");
-        }
-        finally { try { File.Delete(exe); } catch { } }
+        // Downloaded and checked (signed by Microsoft) where nobody but the administrator can change it.
+        Say("downloading and installing Microsoft's Visual C++ runtime (Windows asks for permission)…");
+        if (Elevation.Ask("runtime") is { } why) Say($"install did not complete: {why}");
 
         if (Installed()) { Say("Visual C++ runtime installed"); return true; }
         Say("still missing — install it manually from " + RedistUrl);
         return false;
-    }
-
-    private static bool SignedByMicrosoft(string path)
-    {
-        try
-        {
-            using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
-            return cert.Subject.Contains("Microsoft Corporation", StringComparison.OrdinalIgnoreCase);
-        }
-        catch { return false; }   // unsigned / unreadable / not a PE file
     }
 }

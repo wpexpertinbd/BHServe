@@ -30,8 +30,12 @@ pub fn run(word: &str, words: &[String]) -> i32 {
     })
 }
 
-/// The script beside this program: `engine/bhserve`. From here on it is the user's own business which one runs.
+/// The script beside this program: `engine/bhserve`. From here on it is the user's own business which one runs. The Mac's
+/// installer says where it is: it uses its own copy of this program, which nobody else could have changed.
 fn engine() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::var_os("BHSERVE_ENGINE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) {
+        return Ok(p);
+    }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let folder = me.parent().unwrap_or(Path::new("/"));
     let found = [folder.join("engine/bhserve"), folder.join("bhserve")].into_iter().find(|p| p.is_file());

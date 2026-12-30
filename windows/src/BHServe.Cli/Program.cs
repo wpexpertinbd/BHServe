@@ -5,10 +5,6 @@ using BHServe.Core;
 
 // UTF-8 out: the GUI decodes stdout as UTF-8 (paths with non-ASCII user names would break on an OEM code page).
 try { Console.OutputEncoding = new System.Text.UTF8Encoding(false); } catch { }
-// Hidden: the administrator half of a hosts change (see Core/Elevation.Hosts): +name adds, -name removes. Every
-// name is checked again in Hosts, because this runs with administrator rights.
-if (args.Length > 1 && args[0] == "__hosts")
-    return args.Skip(1).Select(a => a.Length > 1 && (a[0] == '+' ? Hosts.Add(a[1..]) : a[0] == '-' && Hosts.Remove(a[1..]))).ToList().All(ok => ok) ? 0 : 1;
 var engine = new Engine();
 var cmd = args.Length > 0 ? args[0] : "status";
 var rest = args.Skip(1).ToArray();

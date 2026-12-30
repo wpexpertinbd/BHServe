@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- WinUI 3, UNPACKAGED (WindowsPackageType=None) — so the app can spawn server
-       processes and (via the elevate helper) edit the hosts file. MSIX would sandbox
+       processes and (via bhserve-admin.exe) edit the hosts file. MSIX would sandbox
        those away. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -14,8 +14,8 @@
          though: the Inno installer's MyAppExe + its `taskkill /IM BHServe.App.exe` before an
          upgrade, the in-app updater, and the AV exclusions users have already added all reference
          it, so renaming the exe would break upgrades for existing installs. Without this line the
-         assembly name defaults to the project file name. (BHServe.Cli -> bhserve and
-         BHServe.Elevate -> bhserve-elevate do the same thing.) RootNamespace stays BHServe.App so
+         assembly name defaults to the project file name. (BHServe.Cli -> bhserve does
+         the same thing.) RootNamespace stays BHServe.App so
          none of the 107 source files need touching. -->
     <AssemblyName>BHServe.App</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>

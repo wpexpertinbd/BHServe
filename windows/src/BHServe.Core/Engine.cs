@@ -1258,7 +1258,7 @@ public sealed class Engine
     }
 
     // ── elevation-backed helpers ────────────────────────────────────────────────
-    /// <summary>Bring the hosts file in line (direct if admin, else one UAC prompt for all names).
+    /// <summary>Bring the hosts file in line, with one question of Windows for all names.
     /// Returns the names that are still missing. An old one that stays is only untidy, so it is just mentioned.</summary>
     private List<string> SetHosts(IReadOnlyList<string> add, IReadOnlyList<string> remove)
     {
@@ -1271,18 +1271,12 @@ public sealed class Engine
             foreach (var d in add) Warn($"hosts skipped (BHSERVE_SKIP_HOSTS) — add manually: 127.0.0.1 {d}");
             return new List<string>();
         }
-        var needAdd = add.Where(d => !Hosts.Add(d)).ToList();
-        var needRemove = remove.Where(d => !Hosts.Remove(d)).ToList();
-        if (needAdd.Count + needRemove.Count > 0)
-        {
-            Info("requesting admin to update the hosts file (UAC)…");
-            Elevation.Hosts(needAdd, needRemove);
-            // Judge success by READING THE HOSTS FILE BACK, not the elevated child's exit code: the exit
-            // code of a runas child launched from a non-elevated process is unreliable (it can throw/misreport
-            // on some Windows builds → a false "not updated" even when the write succeeded). Re-check briefly
-            // in case the helper's handle returned before the write flushed.
-            for (var i = 0; i < 6 && !(needAdd.All(Hosts.Has) && !needRemove.Any(Hosts.Has)); i++) System.Threading.Thread.Sleep(300);
-        }
+        Info("Windows asks for permission to change the hosts file…");
+        var why = Elevation.Hosts(add, remove);
+        // Judge success by READING THE HOSTS FILE BACK, not by the exit code of a program with more rights: some Windows
+        // builds give a wrong one. A security program can also undo the change a moment later.
+        for (var i = 0; why != Elevation.Declined && i < 6 && !(add.All(Hosts.Has) && !remove.Any(Hosts.Has)); i++) System.Threading.Thread.Sleep(300);
+        if (why is not null && add.Any(d => !Hosts.Has(d))) Warn($"hosts file: {why}");
         foreach (var d in add.Where(Hosts.Has)) Ok($"hosts: {d} → 127.0.0.1");
         foreach (var d in remove.Where(Hosts.Has)) Warn($"hosts: {d} is still there (harmless; remove the line by hand if you like)");
         return add.Where(d => !Hosts.Has(d)).ToList();
@@ -1297,19 +1291,36 @@ public sealed class Engine
                  "(some antivirus/security tools block edits to the hosts file — allow hosts changes there, or add the line by hand)");
     }
 
-    /// <summary>Ensure mkcert's local CA exists + is ACTUALLY TRUSTED (first run needs admin/UAC).
-    /// rootCA.pem merely existing on disk does NOT mean the CA is in the trust stores — mkcert can
-    /// generate it without installing, and HTTPS-scanning AVs additionally require it in the
-    /// MACHINE store. Verify the store by thumbprint before skipping the install.</summary>
+    /// <summary>Make sure that mkcert's CA exists and is really trusted, by this user and by the whole computer: security
+    /// programs that look into HTTPS (ESET, Kaspersky) only ask the computer. mkcert itself always runs as the user; the
+    /// administrator only adds the finished certificate.</summary>
     private void EnsureMkcertCa(string mkc)
     {
         var caroot = Proc.Capture(mkc, "-CAROOT").stdout.Trim();
-        var rootPem = string.IsNullOrEmpty(caroot) ? null : Path.Combine(caroot, "rootCA.pem");
-        if (rootPem is not null && File.Exists(rootPem) && CaTrusted(rootPem)) return;
-
-        Info("installing mkcert local CA (one-time, needs admin)…");
-        if (Elevation.Run("mkcert-install")) Ok("mkcert CA installed (browsers + AV scanners will trust BHServe certs)");
-        else Warn("mkcert CA not installed in trust store — certs work but show untrusted (curl -k is fine)");
+        if (caroot.Length == 0) { Warn("mkcert does not say where its CA is"); return; }
+        var rootPem = Path.Combine(caroot, "rootCA.pem");
+        if (File.Exists(rootPem) && CaTrusted(rootPem)) return;
+        if (!File.Exists(rootPem))
+        {
+            // It makes its CA together with the first certificate.
+            var first = Path.Combine(Paths.Tmp, "first");
+            Directory.CreateDirectory(Paths.Tmp);
+            Proc.Capture(mkc, $"-cert-file \"{first}.pem\" -key-file \"{first}-key.pem\" first.test");
+            File.Delete(first + ".pem"); File.Delete(first + "-key.pem");
+        }
+        string? why;
+        try
+        {
+            using var ca = new System.Security.Cryptography.X509Certificates.X509Certificate2(rootPem);
+            Info("Windows asks for permission to trust BHServe's certificates (once)…");
+            why = Elevation.Ask("trust", Convert.ToBase64String(ca.RawData));
+        }
+        catch (Exception e) { why = e.Message; }
+        if (CaTrusted(rootPem)) { Ok("mkcert CA installed (browsers + AV scanners will trust BHServe certs)"); return; }
+        // For this user it goes without the administrator; Windows shows its own question.
+        Proc.Capture(mkc, "-install", dialogs: true);
+        Warn($"BHServe's certificates are not trusted by the whole computer: {why ?? "Windows did not keep the change"}. " +
+             "Browsers may accept them for your account; a security program that checks HTTPS will not");
     }
 
     /// <summary>True when the given CA pem is present in BOTH the user and machine Root stores.
@@ -1509,7 +1520,6 @@ public sealed class Engine
 
         Hdr("Environment");
         Info($"data dir : {Paths.Home}");
-        Info($"hosts editable now (admin): {Hosts.IsElevated()}  (else BHServe prompts via UAC)");
         Info($"initialized: {Directory.Exists(Paths.Config)}");
 
         Hdr("Database host (Windows localhost stall)");

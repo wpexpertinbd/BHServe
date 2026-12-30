@@ -8,7 +8,7 @@
   #error Pass /DMyAppVersion=<version>
 #endif
 #ifndef Stage
-  #error Pass /DStage=<folder with BHServe.App.exe, bhserve.exe, bhserve-elevate.exe>
+  #error Pass /DStage=<folder with BHServe.App.exe, bhserve.exe, bhserve-engine.exe, bhserve-admin.exe>
 #endif
 #define MyAppName "BHServe"
 #define MyAppPublisher "BiswasHost"
@@ -56,10 +56,14 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "addtopath"; Description: "Add the bhserve CLI to PATH"; GroupDescription: "Command line:"
 
 [Files]
-; The Tauri GUI (renamed to BHServe.App.exe), the engine CLI bhserve.exe and its UAC helper
-; bhserve-elevate.exe (self-contained .NET, published side by side), plus the WebView2 bootstrapper.
+; The Tauri GUI (renamed to BHServe.App.exe), the engine CLI bhserve.exe (self-contained .NET) with
+; bhserve-engine.exe, bhserve-admin.exe (the only one that runs as administrator), plus the WebView2 bootstrapper.
 Source: "{#Stage}\*"; DestDir: "{app}"; Excludes: "MicrosoftEdgeWebview2Setup.exe,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Stage}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsWebView2
+
+[InstallDelete]
+; Up to 2.6 this one ran as administrator. bhserve-admin.exe does that now.
+Type: files; Name: "{app}\bhserve-elevate.exe"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"

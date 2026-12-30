@@ -41,7 +41,7 @@ export function RootNginxCard() {
         <div>Run nginx as you, not as root</div>
         <div className="muted small">Safer, and your sites work the same. It asks for your password one last time and restarts nginx.</div>
       </div>
-      <button className="btn primary" disabled={s.busy} onClick={() => void s.runAdmin(["helper", "install"], "changing how nginx runs…")}>Change now</button>
+      <button className="btn primary" disabled={s.busy} onClick={() => void s.runUser(["helper", "install"], "changing how nginx runs…")}>Change now</button>
     </div>
   );
 }

@@ -192,7 +192,8 @@ if [ $MAC = yes ]; then
   yes "nothing is asked any more" 'again; n restart all; n restart nginx; [ ! -e "$T/tasks" ] && serves 20090'
   yes "password-less control goes, and nginx with it" 'again; n helper uninstall; [ "$(tasks)" = "ports off" ] && ! serves 20090 && n helper status | grep "not installed"'
   yes "and comes back" 'again; n helper install; [ "$(tasks)" = "ports on 90 91" ] && n helper | grep ": installed" && n start nginx && serves 20090'
-  yes "ports that need no help" 'low 18090 18091; again; n restart nginx; [ ! -e "$T/tasks" ] && serves 18090'
+  yes "ports that need no help: the old ones are free again" 'low 18090 18091; again; n restart nginx; [ "$(tasks)" = "ports off" ] && serves 18090'
+  yes "after that nothing is asked" 'again; n restart nginx; [ ! -e "$T/tasks" ] && serves 18090'
   n stop all >/dev/null; n stop dnsmasq >/dev/null
 fi
 
@@ -248,5 +249,6 @@ web start" ] && runs mariadb'
   yes "a no at the setup ends it" 'touch "$T/says-no"; ! n bootstrap --php "php@$V" --db none --tools "" --no-boot > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no")" = 1 ] && ! grep "@@step" "$H/logs/setup.log"'
   n stop all >/dev/null
 fi
+yes "damaged settings: nothing is started, and it says why" 'C="$H/config/bhserve.json"; cp "$C" "$T/c.json"; echo "{" > "$C"; : > "$T/old"; ! n start nginx > "$T/said"; R=$?; cp "$T/c.json" "$C"; [ $R = 0 ] && grep "bhserve.json is damaged" "$T/said" && [ ! -s "$T/old" ]'
 yes "more words than it knows are not its" 'n start nginx extra; [ $? = 64 ]'
 exit $FAIL

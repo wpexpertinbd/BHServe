@@ -1,10 +1,14 @@
 #!/bin/bash
 # macOS: ports 80/443 handed to an nginx that runs as the user. For a throw-away CI machine with password-less
 # sudo only: it installs packages, changes the firewall and replaces /etc/sudoers.d/bhserve.
+# Before it: cargo build -p bhserve-core -p bhserve-admin
 set -euo pipefail
 [ "${BHSERVE_E2E:-}" = 1 ] || { echo "CI only (BHSERVE_E2E=1)"; exit 2; }
 cd "$(dirname "$0")/../.."
-E="$PWD/engine/bhserve"; e(){ /bin/bash "$E" "$@" </dev/null; }; r(){ sudo /bin/bash "$E" "$@" </dev/null; }
+# As in the app: the three programs in one folder. `e` is the user, who is asked by sudo (no password here); `r` is
+# `sudo bhserve …`, which goes back to the user and does the tasks itself.
+D="$(mktemp -d)"; cp engine/bhserve engine/platform-linux.sh engine/adminer-login.php engine/mongo-admin.php target.noindex/debug/bhserve-engine target.noindex/debug/bhserve-admin "$D/"
+E="$D/bhserve"; e(){ /bin/bash "$E" "$@" </dev/null; }; r(){ sudo /bin/bash "$E" "$@" </dev/null; }
 H="$HOME/.bhserve"; RULES=/etc/pf.anchors/com.biswashost.bhserve; DAEMON=/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist
 fail(){ echo "FAIL: $*"; tail -5 "$H/logs/nginx-error.log" 2>/dev/null; sudo pfctl -a com.apple/250.BHServe -s nat 2>/dev/null; exit 1; }
 owner(){ ps -axo user,command | awk '/nginx: maste[r]/{print $1}' | sort -u | tr '\n' ' '; }
@@ -31,8 +35,8 @@ oldrule(){
   printf '# BHServe — let %s control nginx (binds :80/:443) without a password.\n%s ALL=(root) NOPASSWD: %s/bin/nginx\n' "$USER" "$USER" "$(brew --prefix)" | sudo tee /etc/sudoers.d/bhserve >/dev/null
   sudo chmod 440 /etc/sudoers.d/bhserve
 }
-oldrule
-e start nginx; [ "$(owner)" = "root " ] || fail "expected a root nginx, got: $(owner)"
+rootnginx(){ sudo "$(brew --prefix)/bin/nginx" -c "$H/nginx/nginx.conf" -p "$H/nginx"; sleep 1; [ "$(owner)" = "root " ] || fail "expected a root nginx, got: $(owner)"; }
+oldrule; rootnginx
 serves "before"
 e api | grep '"rootNginx":true' >/dev/null || fail "api doesn't offer the change"
 
@@ -95,15 +99,17 @@ e config set http_port 81; r restart nginx
 [ "$(curl -s -m 5 --resolve demo.test:81:127.0.0.1 http://demo.test:81/)" = "php 81" ] || fail "port 81"
 e config set http_port 80; r restart nginx; serves "port 80 again"
 r helper uninstall; clean "uninstall"; [ -z "$(owner)" ] || fail "nginx after uninstall"
+if sudo "$D/bhserve-admin" sh -c id; then fail "something that is no task was accepted"; fi
+if "$D/bhserve-admin" ports on 80 443; then fail "the user alone could pass on ports"; fi; clean "misuse"
 r start nginx; [ "$(owner)" = "$USER " ] || fail "set up again: $(owner)"; serves "set up again"
 
 echo "== an update from 2.0.2 makes the change by itself, and never runs the copy in /Applications as root"
-r helper uninstall; clean "uninstall 2"; oldrule; e start nginx; [ "$(owner)" = "root " ] || fail "expected a root nginx again"
+r helper uninstall; clean "uninstall 2"; oldrule; rootnginx
 APP=/Applications/BHServe.app; [ ! -e "$APP" ] || fail "$APP exists on this machine"
 sudo mkdir -p "$APP/Contents/Resources/engine"
 sudo /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.biswashost.bhserve' "$APP/Contents/Info.plist" >/dev/null
 printf '#!/bin/bash\n[ "$(id -u)" != 0 ] || touch /var/root/bhserve-canary\nexec /bin/bash %q "$@"\n' "$E" | sudo tee "$APP/Contents/Resources/engine/bhserve" >/dev/null
-P="$(mktemp -d)"; cp macos/packaging/pkg-scripts/postinstall "$P/"; cp "$E" "$P/engine-bhserve"
+P="$(mktemp -d)"; cp macos/packaging/pkg-scripts/postinstall "$P/"; cp "$D/bhserve-admin" "$P/"
 sudo "$P/postinstall" x / / </dev/null || fail "postinstall"
 sudo test ! -e /var/root/bhserve-canary || fail "root ran the copy in /Applications"
 [ "$(owner)" = "$USER " ] || fail "after the update nginx runs as: $(owner)"

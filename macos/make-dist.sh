@@ -9,10 +9,10 @@ VERSION="1.7.29"          # keep in sync with build-app.sh
 IDENT="com.biswashost.bhserve"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
-# --tauri: package the Tauri app (app/) instead of the SwiftUI one. Same bundle id, path and .pkg
-# scripts, so existing users upgrade in place. Its version comes from the Cargo workspace.
-GUI="swift"; ENGINE="Contents/Resources/bhserve"   # where each app keeps its engine
-if [ "${1:-}" = "--tauri" ]; then GUI="tauri"; ENGINE="Contents/Resources/engine/bhserve"; fi
+# --tauri: the app in app/. Same bundle id, path and .pkg scripts as the SwiftUI app before it, so existing users
+# upgrade in place. Its version comes from the Cargo workspace. The SwiftUI app can't be released any more: since 2.7 the
+# engine needs two programs that only this app has.
+GUI="tauri"; [ "${1:-}" = "--tauri" ] || { echo "✗ say it: macos/make-dist.sh --tauri" >&2; exit 2; }
 SIGN_KEY="$HOME/.bh-release/update-signing.key"
 
 echo "▶ building app ($GUI)..."
@@ -49,9 +49,9 @@ cp -R "$APP" "$PKGROOT/Applications/"
 
 PKGTMP="$DIST/.pkg-build"
 rm -rf "$PKGTMP"; mkdir -p "$PKGTMP/res"
-# The scripts, with the engine postinstall runs as root (see there why it isn't the one in /Applications).
+# The scripts, with the program postinstall runs as root (see there why it isn't the one in /Applications).
 cp -R packaging/pkg-scripts "$PKGTMP/scripts"
-cp "$APP/$ENGINE" "$PKGTMP/scripts/engine-bhserve"
+cp "$APP/Contents/Resources/engine/bhserve-admin" "$PKGTMP/scripts/bhserve-admin"
 # component package (the actual payload)
 pkgbuild --root "$PKGROOT" --install-location / \
   --identifier "$IDENT" --version "$VERSION" --ownership recommended \

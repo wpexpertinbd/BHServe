@@ -116,7 +116,7 @@ export default function Setup({ onDone }: { onDone(): void }) {
       php: async () => (await install(php)) && (await s.runUser(["enable", php], "saving…")) && (await s.runUser(["config", "set", "default_php", php], "saving…")),
       db: async () => (await install(db)) && (await s.runUser(["enable", db], "saving…")),
       https: async () => (await install("mkcert")) && (!mac || (await install("dnsmasq"))),
-      nopassword: async () => !!s.latest()?.helper || s.runAdmin(["helper", "install"], "turning on password-less control…"),
+      nopassword: async () => !!s.latest()?.helper || s.runUser(["helper", "install"], "turning on password-less control…"),
       start: async () => { await s.reload(); await s.control("start", "all");
         const now = await s.reload();
         return up(now, "nginx") && (web !== "apache" || up(now, "httpd") || up(now, "apache")) && up(now, php) && (db === "none" || up(now, db));

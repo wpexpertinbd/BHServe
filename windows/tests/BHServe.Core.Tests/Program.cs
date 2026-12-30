@@ -294,7 +294,6 @@ try
     Test("host names", () =>
     {
         True(Hosts.IsValidDomain("a-b.shop.test"), "good"); True(Hosts.IsValidDomain("a--b.test"), "two hyphens"); True(!Hosts.IsValidDomain("a-.test"), "a hyphen at the end");
-        var h = Path.Combine(tmp, "hosts"); File.WriteAllText(h, "1.1.1.1 x"); Eq(Hosts.LineBreakFirst(h), Environment.NewLine); File.WriteAllText(h, "1.1.1.1 x\n"); Eq(Hosts.LineBreakFirst(h), "");
         foreach (var bad in new[] { "a.test\n", "a b.test", "test", "-a.test", "a.test\n1.1.1.1 x.com" }) True(!Hosts.IsValidDomain(bad), bad);
     });
 

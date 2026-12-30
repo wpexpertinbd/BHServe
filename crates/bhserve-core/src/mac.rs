@@ -94,6 +94,20 @@ impl Work<'_> {
         }
     }
 
+    /// The sites moved to ports the user may open anyway. Another program that opens 80 now would get no visitors, as long
+    /// as macOS passes that port on to us. (Only at a restart, which comes after every change of the ports.)
+    pub fn mac_ports_unused(&mut self) {
+        let low = |key, usual| settings::port(&self.state.config, key, usual) < 1024;
+        if low("http_port", 80) || low("https_port", 443) || !system_file(ports::RULES).exists() {
+            return;
+        }
+        if self.ask_each(&[task(&["ports", "off"])], false) == [true] {
+            self.run.report.ok("macOS no longer passes the old ports on to nginx");
+        } else {
+            self.run.report.warn("macOS still passes the old ports on to nginx, so no other program can use them — to free them: bhserve helper uninstall");
+        }
+    }
+
     /// None: it is the user's own, or none runs.
     pub fn mac_stop_root(&mut self) -> Option<Done> {
         if !self.state.needs_root_ports() || !self.nginx_of_root() {

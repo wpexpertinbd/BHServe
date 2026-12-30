@@ -11,6 +11,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -24,6 +25,23 @@ const MAX_INPUT: u64 = 1_000_000_000;
 
 fn bad(why: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, why.to_string())
+}
+
+/// Linux: the package belongs to root. A program that others can change is never started as administrator, no matter who
+/// asks for it. (On macOS it is a part of the app, and belongs to who installed that.)
+pub fn may_be_run_as_root(program: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let real = program.canonicalize().map_err(|e| format!("{}: {e}", program.display()))?;
+    for p in real.ancestors() {
+        let m = p.symlink_metadata().map_err(|e| format!("{}: {e}", p.display()))?;
+        if m.uid() != 0 || (m.mode() & 0o022 != 0 && !(m.is_dir() && m.mode() & 0o1000 != 0)) {
+            return Err(format!("{} can be changed by others than the administrator, so it is not started as administrator — reinstall BHServe", p.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Give the program that is started next a connection; what comes back is our end of it.
@@ -279,6 +297,18 @@ mod tests {
         assert!(child.wait().unwrap().success() && got == [0; 4]);
         drop(c);
         assert_eq!((&ours).read(&mut got).unwrap(), 0, "nobody else has the other end");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_program_of_root() {
+        assert_eq!(may_be_run_as_root(Path::new("/bin/sh")), Ok(()));
+        let f = std::env::temp_dir().join(format!("bhserve-mine-{}", std::process::id()));
+        std::fs::write(&f, "").unwrap();
+        // The tests can be root's too: then the file is, but everybody may write to it.
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
+        assert!(may_be_run_as_root(&f).is_err_and(|e| e.contains("bhserve-mine")));
+        std::fs::remove_file(&f).unwrap();
     }
 
     #[test]

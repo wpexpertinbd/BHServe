@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod admin;
 mod engine;
 mod host;
 #[cfg(target_os = "macos")]
@@ -24,7 +26,7 @@ fn eng() -> Result<&'static Engine, String> {
 #[tauri::command]
 async fn engine_api() -> Result<serde_json::Value, String> {
     let e = eng()?;
-    let r = tauri::async_runtime::spawn_blocking(move || e.run(&["api".to_string()], &[], false))
+    let r = tauri::async_runtime::spawn_blocking(move || e.run(&["api".to_string()], &[]))
         .await
         .map_err(|e| e.to_string())??;
     if !r.ok {
@@ -37,13 +39,13 @@ async fn engine_api() -> Result<serde_json::Value, String> {
     serde_json::from_str(s).map_err(|e| format!("bad engine JSON: {e}"))
 }
 
-/// Run one engine verb (as the user, or with the OS admin prompt when `admin` and allowed).
+/// Run one engine verb.
 #[tauri::command]
-async fn engine_run(args: Vec<String>, env: Option<Vec<(String, String)>>, admin: Option<bool>) -> Result<RunResult, String> {
+async fn engine_run(args: Vec<String>, env: Option<Vec<(String, String)>>) -> Result<RunResult, String> {
     let e = eng()?;
     let env = env.unwrap_or_default();
     let _busy = replaced::Busy::new()?;
-    tauri::async_runtime::spawn_blocking(move || e.run(&args, &env, admin.unwrap_or(false)))
+    tauri::async_runtime::spawn_blocking(move || e.run(&args, &env))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -71,7 +73,7 @@ fn phpini_path(e: &Engine, key: &str) -> Result<std::path::PathBuf, String> {
     if !ok_key {
         return Err(format!("not a PHP version: {key}"));
     }
-    let r = e.run(&["php".into(), "ini".into(), "path".into(), key.into()], &[], false)?;
+    let r = e.run(&["php".into(), "ini".into(), "path".into(), key.into()], &[])?;
     let p = std::path::PathBuf::from(r.stdout.trim());
     if !r.ok || !p.is_absolute() || p.file_name().and_then(|n| n.to_str()) != Some("php.ini") {
         return Err(format!("Couldn't locate php.ini for {key}."));
@@ -102,27 +104,10 @@ async fn phpini_write(key: String, content: String) -> Result<RunResult, String>
     tauri::async_runtime::spawn_blocking(move || {
         let p = phpini_path(e, &key)?;
         host::atomic_write(&p, content.as_bytes(), 0o644)?;
-        e.run(&["php".into(), "ini".into(), "reload".into(), key], &[], false)
+        e.run(&["php".into(), "ini".into(), "reload".into(), key], &[])
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// Host facts the engine snapshot doesn't carry (same checks as the SwiftUI app's AppState).
-/// macOS `dnsNeedsAdmin`: *.tld resolution not yet pointed at the user-run dnsmasq (127.0.0.1:5300),
-/// or an old root DNS daemon is still installed — only then does a DNS start need the admin prompt.
-#[tauri::command]
-fn host_state(tld: String) -> serde_json::Value {
-    let mut dns_needs_admin = false;
-    if cfg!(target_os = "macos") {
-        let tld: String = tld.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-        let tld = if tld.is_empty() { "test".to_string() } else { tld };
-        let have = std::fs::read_to_string(format!("/etc/resolver/{tld}")).unwrap_or_default();
-        let legacy = std::path::Path::new("/Library/LaunchDaemons/com.biswashost.bhserve.dnsmasq.plist").exists()
-            || std::path::Path::new("/Library/LaunchDaemons/homebrew.mxcl.dnsmasq.plist").exists();
-        dns_needs_admin = have != "nameserver 127.0.0.1\nport 5300\n" || legacy;
-    }
-    serde_json::json!({ "dnsNeedsAdmin": dns_needs_admin })
 }
 
 /// macOS: BHServe's start at login is switched off in System Settings.
@@ -181,7 +166,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            engine_api, engine_run, engine_info, host_state, login_blocked, open_login_items, phpini_read, phpini_write, app_quit,
+            engine_api, engine_run, engine_info, login_blocked, open_login_items, phpini_read, phpini_write, app_quit,
             pick_folder, open_in_editor, open_terminal, open_folder, env_read, env_write,
             update_check, update_install, open_homebrew_installer, shell_path_shadows,
             tray_links, system_metrics
@@ -292,9 +277,10 @@ async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
     let _release = Release;
     let _busy = replaced::Busy::new()?;
     let a = FOUND.lock().map_err(|e| e.to_string())?.clone().ok_or("check for updates first")?;
-    let path = update::download(&a).await?;
+    let engine = eng()?;
+    let it = update::download(&a).await?;
     let version = a.version.clone();
-    let quit = tauri::async_runtime::spawn_blocking(move || update::install(&path, &version)).await.map_err(|e| e.to_string())??;
+    let quit = tauri::async_runtime::spawn_blocking(move || update::install(&it, &version, &engine.path)).await.map_err(|e| e.to_string())??;
     if quit {
         tauri::async_runtime::spawn_blocking(move || {
             std::thread::sleep(std::time::Duration::from_secs(1));

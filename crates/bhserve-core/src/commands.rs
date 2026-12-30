@@ -37,8 +37,17 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
         report.show();
         return Some(1);
     }
-    // Settings that can't be read: the old engine goes on with the usual ones.
-    let state = State::new(ctx, if ctx.initialized() { settings::read(&ctx.home).ok()? } else { serde_json::json!({}) });
+    // Guessing here could start the wrong servers, or ask for ports nobody wants.
+    let config = match ctx.initialized().then(|| settings::read(&ctx.home)) {
+        None => serde_json::json!({}),
+        Some(Ok(config)) => config,
+        Some(Err(why)) => {
+            report.no(format!("BHServe's settings: {why}"));
+            report.show();
+            return Some(1);
+        }
+    };
+    let state = State::new(ctx, config);
     let mut work = Work { ctx, old, socket: None, permit: linux::Asked::default(), run: Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer: Computer::of(&state), report, lock: None }, state };
     let done = match words.as_slice() {
         ["enable", key] => work.enable(key, true),
@@ -399,6 +408,9 @@ impl Work<'_> {
         self.show();
         self.step(|w| w.run.nginx_start())?;
         self.wait_for_ports();
+        if MAC && self.permit.again {
+            self.mac_ports_unused();
+        }
         self.show();
         Ok(())
     }

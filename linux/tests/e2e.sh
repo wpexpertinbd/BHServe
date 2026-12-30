@@ -1,18 +1,20 @@
 #!/bin/bash
 # End-to-end test of the Linux engine on a THROWAWAY Ubuntu machine (CI runner): installs a real stack,
 # creates a user, changes sudoers/sysctl. Never run it on a computer you use.
-#   sudo BHSERVE_E2E=1 linux/tests/e2e.sh      (the .deb must be installed already)
+#   sudo BHSERVE_E2E=1 OLD_ENGINE=folder linux/tests/e2e.sh      (the .deb must be installed already)
+# OLD_ENGINE: the folder `engine` of version 2.6.0. Its status must say the same as ours.
 set -uo pipefail
 [ "${BHSERVE_E2E:-}" = 1 ] && [ "$(id -u)" = 0 ] || { echo "CI only: needs root and BHSERVE_E2E=1" >&2; exit 2; }
 E=/usr/lib/bhserve/engine/bhserve U=bhtest FAIL=0
 useradd -m -s /bin/bash "$U"; UIDN=$(id -u "$U"); H=/home/$U; B=$H/.bhserve
 t(){ local name="$1"; shift; if "$@" >/tmp/e2e.out 2>&1; then echo "ok    $name"; else echo "FAIL  $name"; tail -15 /tmp/e2e.out; FAIL=1; fi; }
 not(){ ! "$@"; }
-# What pkexec gives the engine: root, a clean environment and PKEXEC_UID.
+# Root, a clean environment and PKEXEC_UID: `pkexec bhserve …`. The engine goes back to the user and asks for single tasks,
+# as it does with the app.
 adm(){ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$UIDN" "$E" "$@" </dev/null; }
 usr(){ runuser -u "$U" -- env -i PATH=/usr/bin:/bin HOME="$H" BHSERVE_GUI=1 "$E" "$@" </dev/null; }
-# The new engine answers the status, the old one alone must say the same.
-NEW=/usr/lib/bhserve/engine/bhserve-engine; OLD="$(mktemp -d)"; cp /usr/lib/bhserve/engine/{bhserve,platform-linux.sh,*-as-user} "$OLD/"; chmod -R a+rX "$OLD"
+NEW=/usr/lib/bhserve/engine/bhserve-engine; ADMIN=/usr/lib/bhserve/bhserve-admin
+OLD="$(mktemp -d)"; cp "$OLD_ENGINE"/{bhserve,platform-linux.sh} "$OLD/"; for n in nginx apache2; do cp "$OLD_ENGINE/as-user.sh" "$OLD/$n-as-user"; done; chmod -R a+rX "$OLD"
 agree(){ local c
   for c in status doctor "logs --list"; do diff <(E="$OLD/bhserve" usr $c 2>&1) <(E=$NEW usr $c 2>&1) || return 1; done
   python3 - <(E="$OLD/bhserve" usr api) <(E=$NEW usr api) <<'PY'
@@ -83,8 +85,16 @@ t "really stopped" not web
 
 # must be able to fail: a changed site is served only if root's reload really reached nginx
 t "user starts everything again" usr start all
-t "root's config test runs through the wrapper" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; out=\$(adm site add rl --type php --server nginx 2>&1); echo \"\$out\"; ! grep -qi 'invalid\|no desktop user\|not running' <<<\"\$out\" && grep -q 'nginx reloaded' <<<\"\$out\""
-t "wrapper refuses without a user" not env -u BH_DROP_USER /usr/lib/bhserve/engine/nginx-as-user -v
+t "a new site reaches the running nginx" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; out=\$(adm site add rl --type php --server nginx 2>&1); echo \"\$out\"; ! grep -qi 'invalid\|no desktop user\|not running' <<<\"\$out\" && grep -q 'nginx reloaded' <<<\"\$out\""
+# The program that is root: tasks of its list only, and only for the one who asked.
+admin(){ env -i PATH=/usr/bin:/bin PKEXEC_UID="$UIDN" "$ADMIN" "$@" </dev/null; }
+t "it belongs to root" test "$(stat -c '%U %a' "$ADMIN" /usr/lib/bhserve | xargs)" = "root 755 root 755"
+t "(control) a task of the list" admin names demo.test
+t "nothing else is a task" bash -c "$(declare -f admin); ADMIN=$ADMIN UIDN=$UIDN; for w in 'sh -c id' 'names ../x' 'names a.test;id' 'package install vim' 'package install' 'service start ssh' 'service stop systemd-logind' 'service start ../x' 'ioncube ../../x' 'update x y' 'dns on test+x' 'names demo.test + sh'; do admin \$w >/dev/null 2>&1; [ \$? = 2 ] || { echo \"accepted: \$w\"; exit 1; }; done"
+t "one wrong task: none is done" bash -c "$(declare -f admin); ADMIN=$ADMIN UIDN=$UIDN; cp /etc/hosts /tmp/hosts; ! admin names evil.test + sh && cmp /etc/hosts /tmp/hosts"
+t "the user can't be it" not runuser -u "$U" -- "$ADMIN" names demo.test
+t "without the app nobody is asked, and nothing is done" bash -c "$(declare -f usr); U=$U H=$H E=$E; cp /etc/hosts /tmp/hosts; usr site add noask --type php --server nginx; cmp /etc/hosts /tmp/hosts"
+adm site rm noask >/dev/null 2>&1
 t "apache was remembered as the default" grep -q '"default_web": *"apache"' "$B/config/bhserve.json"
 t "asking for MySQL keeps MariaDB" adm bootstrap --web apache --php auto --db mysql --tools phpmyadmin
 t "MariaDB still installed" dpkg-query -W mariadb-server
@@ -92,7 +102,7 @@ useradd -m bhother
 t "a second user cannot take it over" not env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root PKEXEC_UID="$(id -u bhother)" "$E" helper install
 rm -f "$B/logs/setup.log"; ln -s /etc/bhserve-canary "$B/logs/setup.log"; chown -h "$U" "$B/logs/setup.log"
 t "setup can run again" adm bootstrap --web nginx --php auto --db mariadb --tools phpmyadmin
-t "root did not write through the user's link" test ! -e /etc/bhserve-canary
+t "nothing was written through the user's link" test ! -e /etc/bhserve-canary
 t "nginx is the default now" grep -q '"default_web": *"nginx"' "$B/config/bhserve.json"
 t "Adminer can be added later" adm adminer install
 t "Adminer over https" https adminer.test adminer
@@ -133,19 +143,21 @@ t "a site in it" adm site add srv --type php --server nginx
 t "it is served" https srv.test "website is live"
 t "and goes" adm site rm srv
 adm config set sites_root "$H/BHServe/www" >/dev/null
-# a folder outside the home is made by root and then the user's; nothing in it is ever run by root
+# nothing in a folder of the user is ever run by root
 mkdir -p /srv/pyapp/.venv/bin; printf '#!/bin/sh\nid -u >> /tmp/bh-who\nexit 0\n' > /srv/pyapp/.venv/bin/python; chmod +x /srv/pyapp/.venv/bin/python; chown -R "$U" /srv/pyapp; rm -f /tmp/bh-who
 t "a Python app outside the home" adm pysite add pyout --dir /srv/pyapp --port 5999
 t "its python was run, and only as the user" test "$(sort -u /tmp/bh-who)" = "$UIDN"
 adm pysite rm pyout >/dev/null 2>&1; rm -rf /srv/pyapp; rm -f /tmp/bh-who
-t "a new folder outside the home" adm site root demo /srv/bhnew/demo
-t "is the user's, and what was there is not" test "$(stat -c %U /srv/bhnew /srv/bhnew/demo /srv | xargs)" = "$U $U root"
+t "a folder the user can't make is not made by root" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; ! adm site root demo /srv/bhnew/demo > /tmp/said 2>&1; r=\$?; cat /tmp/said; [ \$r = 0 ] && grep -q 'sudo install -d' /tmp/said && [ ! -e /srv/bhnew ]"
+install -d -o "$U" /srv/bhnew
+t "one inside a folder of the user is" adm site root demo /srv/bhnew/demo
+t "and is the user's" test "$(stat -c %U /srv/bhnew/demo)" = "$U"
 usr nodesite add nodeapp --fe-dir "$H" --fe-port 3998 >/dev/null 2>&1
 t "an app has no folder to change" not adm site root nodeapp /srv/bhnone
 t "and none was made" test ! -e /srv/bhnone
 adm nodesite rm nodeapp >/dev/null 2>&1
 mkdir /srv/rootonly; ln -s /etc /srv/rootonly/l
-t "root follows no link to make one" not adm site root demo /srv/rootonly/l/bh-canary
+t "nor through a link" not adm site root demo /srv/rootonly/l/bh-canary
 t "nothing is there" test ! -e /etc/bh-canary
 adm site root demo "$H/BHServe/www/demo" >/dev/null; rmdir /srv/bhnew/demo /srv/bhnew; rm /srv/rootonly/l; rmdir /srv/rootonly
 t "another ending, with admin rights" adm config set tld devbox
@@ -221,20 +233,41 @@ t "phpMyAdmin still opens" https phpmyadmin.test phpmyadmin
 t "phpMyAdmin uninstalls" adm pma uninstall
 t "a tool name the user's own site has is refused" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; mkdir -p $B/apps && sed 's#demo#adminer#g' $B/nginx/sites/demo.conf > $B/nginx/sites/adminer.conf; ! adm adminer uninstall && ! adm adminer install && ! grep -q apps/adminer $B/nginx/sites/adminer.conf"
 rm -f "$B/nginx/sites/adminer.conf"
+gone(){ [ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]; }
 t "remove password-less control" adm helper uninstall
-t "sudo rule and port setting gone" bash -c "[ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ]"
-t "admin start works again without it" adm start all
-t "old and new engine say the same in the old mode" agree
-t "site served in the old mode too" https demo.test "website is live"
-t "a new site in the old mode" adm site add oldm --type php --server nginx
+t "sudo rule and port setting gone" gone
+adm stop all >/dev/null 2>&1
+t "the user alone can't start nginx now" not usr start nginx
+t "the next start sets it up again" adm start all
+t "for good" usr restart all
+t "nginx is the user's" owner "$B/run/nginx.pid"
+t "site served" https demo.test "website is live"
+# A system that keeps its ports to itself: nginx still runs as the user, with one right more, and every start asks.
+adm stop all >/dev/null 2>&1; adm helper uninstall >/dev/null 2>&1
+P=/proc/sys/net/ipv4/ip_unprivileged_port_start; mount --bind $P $P && mount -o remount,ro,bind $P
+t "(control) the setting can't be changed" bash -c "! echo 80 > $P"
+t "everything starts all the same" adm start all
+t "nginx is the user's there too" owner "$B/run/nginx.pid"
+t "old and new engine say the same there" agree
+t "site served there" https demo.test "website is live"
+t "a new site there" adm site add oldm --type php --server nginx
 t "https on it" https oldm.test "website is live"
 t "and it goes again" adm site rm oldm --purge
-t "PHP still answers" https demo.test "website is live"
-t "turning it on from the Dashboard (outside setup)" adm helper install
-t "nginx is the user's again" owner "$B/run/nginx.pid"
-t "site served, now as the user" https demo.test "website is live"
+t "restart asks and works" adm restart nginx
+t "served again" https demo.test "website is live"
+umount $P
+t "turning it on from the Dashboard, when the system allows it" adm helper install
+t "nginx starts without a password" usr restart nginx
+t "site served, now without help" https demo.test "website is live"
 t "turning it on twice is fine" adm helper install
-t "polkit action is valid" bash -c "pkaction --verbose --action-id com.biswashost.bhserve | grep -q auth_admin_keep"   # its exit code is 1 on old polkit even when found
+# What a version up to 2.6 left running as root.
+adm stop all >/dev/null 2>&1; adm helper uninstall >/dev/null 2>&1; nginx -c "$B/nginx/nginx.conf" -p "$B/nginx" 2>/dev/null
+t "(control) nginx of root" bash -c "ps -eo user,args | grep '^root .*nginx: maste[r]'"
+t "a start replaces it" adm start all
+t "with one of the user" bash -c "! ps -eo user,args | grep '^root .*nginx: maste[r]'"
+t "which serves" https demo.test "website is live"
+chown -R "$U:" "$B"
+t "polkit action is valid" bash -c "pkaction --verbose --action-id com.biswashost.bhserve | tee /tmp/action | grep -q auth_admin_keep && grep -q '/usr/lib/bhserve/bhserve-admin' /tmp/action"   # its exit code is 1 on old polkit even when found
 t "start at boot is on" adm loginitem enable
 t "setup without the box" adm bootstrap --web nginx --php auto --db mariadb --tools phpmyadmin --no-boot
 t "switches it off" bash -c "[ ! -e /etc/systemd/system/bhserve.service ] && [ ! -e '$H/.config/autostart/com.biswashost.bhserve-tray.desktop' ]"

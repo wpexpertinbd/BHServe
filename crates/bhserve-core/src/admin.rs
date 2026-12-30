@@ -91,9 +91,12 @@ fn program() -> Result<PathBuf, String> {
         let folder = me.parent()?;
         Some(if MAC { folder } else { folder.parent()? }.join("bhserve-admin"))
     };
-    let program = stand_in.or_else(place).unwrap_or_default();
+    if let Some(stand_in) = stand_in {
+        return Ok(stand_in);
+    }
+    let program = place().unwrap_or_default();
     if program.is_file() {
-        return Ok(program);
+        return ask::may_be_run_as_root(&program).map(|()| program);
     }
     Err(format!("BHServe's program for administrator tasks is missing: {} — reinstall BHServe", program.display()))
 }

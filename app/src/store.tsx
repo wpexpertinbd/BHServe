@@ -35,8 +35,6 @@ interface Store {
   control(action: string, target: string, warn?: (reason: string) => string): Promise<boolean>;
   /** `warn`: a step that may fail; makes a warning out of the reason. */
   runUser(args: string[], note: string, env?: Record<string, string>, warn?: (reason: string) => string): Promise<boolean>;
-  /** `helper install|uninstall`: through the OS admin prompt (the Rust side allows it only for these). */
-  runAdmin(args: string[], note: string): Promise<boolean>;
   runCapturing(args: string[], note: string, title: string, env?: Record<string, string>): Promise<boolean>;
   query(args: string[]): Promise<RunResult>;
 }
@@ -113,8 +111,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [setError]);
 
-  const exec = (args: string[], env?: Record<string, string>, admin = false) =>
-    invoke<RunResult>("engine_run", { args, env: envList(env), admin });
+  const exec = (args: string[], env?: Record<string, string>) =>
+    invoke<RunResult>("engine_run", { args, env: envList(env) });
 
   /** One engine run: its error stays under the action's key, its success clears it, and the page is refreshed. */
   const act = useCallback(
@@ -137,22 +135,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const control = useCallback(
-    (action: string, target: string, warn?: (reason: string) => string) => act([action, target], `${action} ${target}…`, async () => {
-      // Same rule as AppState.control: DNS runs as the user, only its one-time setup needs admin;
-      // nginx/all need root for :80/:443 until the password-less helper is installed.
-      let needsPrompt = false;
-      if (info?.os === "macos") {
-        const cur = snapRef.current;
-        const hs = await invoke<{ dnsNeedsAdmin: boolean }>("host_state", { tld: cur?.config.tld ?? "test" });
-        const dnsLike = target === "dnsmasq" || target === "dns";
-        needsPrompt =
-          (dnsLike && hs.dnsNeedsAdmin) ||
-          ((target === "nginx" || target === "all") && !cur?.helper) ||
-          (target === "all" && action === "start" && hs.dnsNeedsAdmin);
-      }
-      return exec([action, target], undefined, needsPrompt);
-    }, warn),
-    [act, info],
+    (action: string, target: string, warn?: (reason: string) => string) => act([action, target], `${action} ${target}…`, () => exec([action, target]), warn),
+    [act],
   );
 
   const runUser = useCallback(
@@ -160,7 +144,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       act(args, n, () => exec(args, env), warn),
     [act],
   );
-  const runAdmin = useCallback((args: string[], n: string) => act(args, n, () => exec(args, undefined, true)), [act]);
 
   const runCapturing = useCallback(
     async (args: string[], n: string, title: string, env?: Record<string, string>) =>
@@ -214,8 +197,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [reload, setError]);
 
   const value = useMemo<Store>(
-    () => ({ snap, info, busy, note, errors, refreshError, result, setError, setResult, reload, latest, control, runUser, runAdmin, runCapturing, query }),
-    [snap, info, busy, note, errors, refreshError, result, setError, reload, latest, control, runUser, runAdmin, runCapturing, query],
+    () => ({ snap, info, busy, note, errors, refreshError, result, setError, setResult, reload, latest, control, runUser, runCapturing, query }),
+    [snap, info, busy, note, errors, refreshError, result, setError, reload, latest, control, runUser, runCapturing, query],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

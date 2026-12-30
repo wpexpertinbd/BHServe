@@ -30,15 +30,18 @@ EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Contents/Info
 cmp -s "$SRC/Contents/Resources/engine/bhserve" "$ROOT/engine/bhserve" || { echo "✗ bundled engine differs from engine/bhserve" >&2; exit 1; }
 
 # The new engine lies next to the old one, which hands it the commands that have moved (crates/bhserve-core).
-(cd "$ROOT" && cargo build --release -p bhserve-core </dev/null)
-NEW="$APP/Contents/Resources/engine/bhserve-engine"
+(cd "$ROOT" && cargo build --release -p bhserve-core -p bhserve-admin </dev/null)
+NEW="$APP/Contents/Resources/engine/bhserve-engine"; ADMIN="$APP/Contents/Resources/engine/bhserve-admin"
 
 mkdir -p "$DIST"; : > "$DIST/.metadata_never_index"
 rm -rf "$APP"
 /usr/bin/ditto "$SRC" "$APP"
 /bin/cp "$CARGO_TARGET_DIR/release/bhserve-engine" "$NEW"
-/usr/bin/strip -S -x "$APP/Contents/MacOS/BHServe" "$NEW"
-[ "$(/usr/bin/lipo -archs "$NEW")" = "$(/usr/bin/lipo -archs "$APP/Contents/MacOS/BHServe")" ] || { echo "✗ app and engine are for different CPUs" >&2; exit 1; }
+/bin/cp "$CARGO_TARGET_DIR/release/bhserve-admin" "$ADMIN"
+/usr/bin/strip -S -x "$APP/Contents/MacOS/BHServe" "$NEW" "$ADMIN"
+for f in "$NEW" "$ADMIN"; do
+  [ "$(/usr/bin/lipo -archs "$f")" = "$(/usr/bin/lipo -archs "$APP/Contents/MacOS/BHServe")" ] || { echo "✗ app and ${f##*/} are for different CPUs" >&2; exit 1; }
+done
 
 # Release gate: nothing in the bundle may carry this Mac's home folder, user name or checkout path.
 LEAKS=$(/usr/bin/grep -rlaF -e "$HOME" -e "/Users/$(/usr/bin/id -un)/" -e "$ROOT" "$APP" || true)
@@ -49,8 +52,9 @@ if [ -n "$LEAKS" ]; then
 fi
 
 # Sign LAST — any edit after signing invalidates it ("damaged" on Apple Silicon).
-codesign --force --sign - "$NEW"
+codesign --force --sign - "$NEW" "$ADMIN"
 codesign --force --deep --sign - "$APP"
-codesign --verify --deep "$APP"; codesign --verify "$NEW"
+codesign --verify --deep "$APP"; codesign --verify "$NEW" "$ADMIN"
 "$NEW" logs --list >/dev/null || [ $? = 1 ] || { echo "✗ the new engine does not start" >&2; exit 1; }
+"$ADMIN" --version | /usr/bin/grep -q '^bhserve-admin [0-9.]*$' || { echo "✗ bhserve-admin does not start" >&2; exit 1; }
 echo "✓ $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"

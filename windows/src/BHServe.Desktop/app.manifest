@@ -2,7 +2,7 @@
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.0.0.0" name="BHServe.App"/>
   <!-- Run as the normal user (asInvoker). Elevation for hosts-file/firewall writes
-       is done by a separate bhserve-elevate.exe, not the whole app. -->
+       is done by a separate bhserve-admin.exe, not the whole app. -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

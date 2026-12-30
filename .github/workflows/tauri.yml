@@ -20,7 +20,6 @@ on:
       - "macos/make-dist.sh"
       - "windows/src/BHServe.Cli/**"
       - "windows/src/BHServe.Core/**"
-      - "windows/src/BHServe.Elevate/**"
       - "windows/tests/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -53,14 +52,17 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci && npm test && npm run build
         working-directory: app
-      - run: cargo test -p bhserve -p bhserve-core
-      - run: cargo clippy -p bhserve-core --all-targets -- -D warnings
+      - run: cargo test -p bhserve -p bhserve-core -p bhserve-admin
+      - run: cargo clippy -p bhserve-core -p bhserve-admin --all-targets -- -D warnings
       - name: engine parses
         run: bash -n engine/bhserve && bash -n engine/platform-linux.sh && php -l engine/adminer-login.php && php -l engine/mongo-admin.php
-      - name: engine logic (sites, settings, removal)
-        run: engine/tests/engine.sh
+      - name: the engine of version 2.6.0, to compare with
+        run: |
+          git fetch -q --depth 1 origin 7265804dcc180c4a51ad116c974791e1a3194817 && mkdir "$RUNNER_TEMP/old"
+          git archive FETCH_HEAD engine | tar -x -C "$RUNNER_TEMP/old"
+          echo "OLD_ENGINE=$RUNNER_TEMP/old/engine" >> "$GITHUB_ENV"
       - name: the old and the new engine answer the same
-        run: cargo build -p bhserve-core && engine/tests/compare.sh --here
+        run: cargo build -p bhserve-core -p bhserve-admin && engine/tests/compare.sh --here
       - name: they change the same files
         run: engine/tests/compare-files.sh && engine/tests/careful.sh && engine/tests/programs.sh && engine/tests/servers.sh && engine/tests/downloads.sh && engine/tests/commands.sh && NEW="$PWD/target.noindex/debug/bhserve-engine" engine/tests/engine.sh
 
@@ -90,7 +92,7 @@ jobs:
         run: |
           deb=$(ls app/dist-linux/*.deb)
           dpkg-deb -c "$deb" > /tmp/files; dpkg-deb -e "$deb" /tmp/control
-          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,bhserve-engine,platform-linux.sh,adminer-login.php,mongo-admin.php,nginx-as-user,apache2-as-user} \
+          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,bhserve-engine,platform-linux.sh,adminer-login.php,mongo-admin.php} lib/bhserve/bhserve-admin \
                    share/applications/com.biswashost.bhserve.desktop share/polkit-1/actions/com.biswashost.bhserve.policy; do
             grep -qE " \./usr/${f//./\\.}\$" /tmp/files || { echo "missing: /usr/$f"; exit 1; }
           done
@@ -101,6 +103,7 @@ jobs:
           # install it on the runner: dependencies resolve and the binary starts far enough to link
           sudo dpkg -i "$deb" || sudo apt-get -f install -y
           [ "$(dpkg-query -W -f='${Status}' bhserve)" = "install ok installed" ]
+          [ "$(stat -c '%U %a' /usr/lib/bhserve/bhserve-admin)" = "root 755" ]
           ldd /usr/lib/bhserve/BHServe > /tmp/ldd
           if grep 'not found' /tmp/ldd; then exit 1; fi
           bhserve help | grep -q 'bhserve site add'
@@ -110,13 +113,18 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: app/dist-linux/
           retention-days: 14
+      - name: the engine of version 2.6.0, to compare with
+        run: |
+          git fetch -q --depth 1 origin 7265804dcc180c4a51ad116c974791e1a3194817 && mkdir "$RUNNER_TEMP/old"
+          git archive FETCH_HEAD engine | tar -x -C "$RUNNER_TEMP/old"
+          echo "OLD_ENGINE=$RUNNER_TEMP/old/engine" >> "$GITHUB_ENV"
       - name: end-to-end (setup, HTTPS in Chrome, no passwords, boot)
         run: |
           # the runner's own MySQL/Apache/PHP would hide what a fresh computer does
           sudo systemctl stop mysql apache2 nginx 2>/dev/null || true
           sudo apt-get purge -y 'mysql-*' >/dev/null 2>&1 || true
           sudo rm -rf /var/lib/mysql /etc/mysql
-          sudo BHSERVE_E2E=1 linux/tests/e2e.sh
+          sudo BHSERVE_E2E=1 OLD_ENGINE="$OLD_ENGINE" linux/tests/e2e.sh
 
   windows:
     name: Windows installer (x64)
@@ -130,9 +138,9 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 8.0.x }
-      - run: cargo test -p bhserve -p bhserve-core
-      - run: cargo clippy -p bhserve-core --all-targets -- -D warnings
-      - run: cargo build -p bhserve-core
+      - run: cargo test -p bhserve -p bhserve-core -p bhserve-admin
+      - run: cargo clippy -p bhserve-core -p bhserve-admin --all-targets -- -D warnings
+      - run: cargo build -p bhserve-core -p bhserve-admin
       - name: engine logic (sites, settings, removal, updates)
         run: dotnet run --project windows/tests/BHServe.Core.Tests -c Release
       - name: Inno Setup
@@ -338,7 +346,7 @@ jobs:
       - name: engine logic (sites, settings, removal) with the Mac's own bash
         run: engine/tests/engine.sh
       - name: the old and the new engine answer the same
-        run: cargo build -p bhserve-core && engine/tests/compare.sh
+        run: cargo build -p bhserve-core -p bhserve-admin && engine/tests/compare.sh
       - name: they change the same files
         run: engine/tests/compare-files.sh && engine/tests/careful.sh && engine/tests/programs.sh && engine/tests/servers.sh && engine/tests/downloads.sh && engine/tests/commands.sh && NEW="$PWD/target.noindex/debug/bhserve-engine" engine/tests/engine.sh
       - name: the release build, and the engine in it
@@ -351,6 +359,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p bhserve-core -p bhserve-admin
       - run: macos/tests/nginx-as-user.sh
         env: { BHSERVE_E2E: 1, HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALL_CLEANUP: 1 }
 
