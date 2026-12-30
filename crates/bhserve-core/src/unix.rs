@@ -1,7 +1,7 @@
 //! The status on macOS and Linux: `api`, `status` and `doctor`.
 
 use crate::files::text as read;
-use crate::processes::{all_output, output_of, succeeds, Processes};
+use crate::processes::{all_output, output_of, test_folder, succeeds, Processes};
 use crate::site::{tool_version, uses_bare_php, SiteFile};
 use crate::{settings, versions, Ctx, Output, NOT_INITIALIZED};
 use serde_json::{json, Map, Value};
@@ -9,6 +9,7 @@ use std::ffi::CString;
 use std::fmt::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const MAC: bool = cfg!(target_os = "macos");
 const SUDOERS: &str = "/etc/sudoers.d/bhserve";
@@ -117,7 +118,10 @@ impl Packages {
         if !MAC {
             let list = output_of("dpkg-query", &["-W", "-f=${Package} ${Status}\n", "mariadb-server", "mysql-server*", "python3-venv"]);
             let dpkg = list.lines().filter(|l| l.contains("ok installed")).filter_map(|l| l.split(' ').next()).map(str::to_string);
-            return Packages { prefix: "/".into(), found: true, dpkg: dpkg.collect() };
+            return Packages { prefix: test_folder().unwrap_or_else(|| "/".into()), found: true, dpkg: dpkg.collect() };
+        }
+        if let Some(prefix) = test_folder() {
+            return Packages { prefix, found: true, dpkg: Vec::new() };
         }
         // An app opened from the Finder has no Homebrew in its PATH.
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -191,13 +195,7 @@ fn background(services: &[(Service, bool)]) -> Vec<String> {
         let running: Vec<&str> = launchd_running(&list).collect();
         return ours().filter(|s| running.contains(&s.formula.as_str())).map(|s| s.formula.clone()).collect();
     }
-    let unit = |s: &Service| match s.key.as_str() {
-        "mongodb" => "mongod".to_string(),
-        "redis" => "redis-server".into(),
-        k if k.starts_with("postgresql@") => "postgresql".into(),
-        k => k.into(),
-    };
-    let units: Vec<String> = ours().map(unit).collect();
+    let units: Vec<String> = ours().map(|s| unit(&s.key).to_string()).collect();
     if units.is_empty() {
         return Vec::new();
     }
@@ -205,6 +203,15 @@ fn background(services: &[(Service, bool)]) -> Vec<String> {
     args.extend(units.iter().map(String::as_str));
     let states = output_of("systemctl", &args);
     ours().zip(states.lines()).filter(|(_, state)| systemd_active(state)).map(|(s, _)| s.formula.clone()).collect()
+}
+/// Its name in systemd.
+pub fn unit(key: &str) -> &str {
+    match key {
+        "mongodb" => "mongod",
+        "redis" => "redis-server",
+        k if k.starts_with("postgresql@") => "postgresql",
+        k => k,
+    }
 }
 fn systemd_active(state: &str) -> bool {
     matches!(state.trim(), "active" | "reloading" | "refreshing")
@@ -221,42 +228,42 @@ fn launchd_running(list: &str) -> impl Iterator<Item = &str> {
 
 // ── everything that is asked once per snapshot ──────────────────────────────
 
-struct State<'a> {
+pub(crate) struct State<'a> {
     home: &'a Path,
     /// As written in our servers' command lines.
     home_text: String,
-    config: Value,
+    pub config: Value,
     packages: Packages,
     services: Vec<(Service, bool)>,
-    processes: Processes,
+    pub processes: Processes,
 }
 
 impl State<'_> {
-    fn new(ctx: &Ctx, config: Value) -> State<'_> {
+    pub fn new(ctx: &Ctx, config: Value) -> State<'_> {
         let packages = Packages::detect();
         let services = packages.services().into_iter().map(|s| { let i = packages.installed(&s); (s, i) }).collect();
         State { home: &ctx.home, home_text: format!("{}/", ctx.home.to_string_lossy()), config, packages, services, processes: Processes::now() }
     }
 
-    fn setting(&self, key: &str, default: &str) -> String {
+    pub fn setting(&self, key: &str, default: &str) -> String {
         settings::get(&self.config, key, default)
     }
-    fn is_installed(&self, key: &str) -> bool {
+    pub fn is_installed(&self, key: &str) -> bool {
         self.services.iter().any(|(s, i)| s.key == key && *i)
     }
     fn ours(&self, pid_file: &str) -> bool {
         self.processes.server(&self.home.join("run").join(pid_file), &self.home_text)
     }
 
-    fn php_running(&self, key: &str) -> bool {
+    pub fn php_running(&self, key: &str) -> bool {
         self.ours(&format!("php-{}.pid", php_label(key)))
     }
 
-    fn default_php(&self) -> String {
+    pub fn default_php(&self) -> String {
         default_php_key(&self.config)
     }
 
-    fn enabled(&self, key: &str, chosen: Option<&str>, default_php: &str) -> bool {
+    pub fn enabled(&self, key: &str, chosen: Option<&str>, default_php: &str) -> bool {
         match chosen {
             Some(list) => list.lines().any(|l| l == key),
             // Linux finds *.test through /etc/hosts and keeps dnsmasq off.
@@ -265,7 +272,7 @@ impl State<'_> {
     }
 
     /// Homebrew's unnumbered `php` is one of the numbered versions once more. It is hidden unless something uses it.
-    fn hide_bare_php(&self) -> bool {
+    pub fn hide_bare_php(&self) -> bool {
         let Some((bare, true)) = self.services.iter().find(|(s, _)| s.key == "php") else { return false };
         let mentions = |dir: &str, test: fn(&str) -> bool| {
             files(&self.home.join(dir), ".conf").iter().any(|(_, f)| read(f).is_some_and(|t| test(&t)))
@@ -364,9 +371,139 @@ impl State<'_> {
     }
 
     // ── macOS: ports 80 and 443 ─────────────────────────────────────────────
-    fn ports_ready(&self) -> bool {
+    pub fn ports_ready(&self) -> bool {
         ports_passed_on(self.home, &self.config)
     }
+
+    // ── for starting and stopping (`commands.rs`) ───────────────────────────
+
+    pub fn prefix(&self) -> String {
+        // Linux: the packages are in the system's own folders.
+        if MAC || self.packages.prefix != Path::new("/") { self.packages.prefix.to_string_lossy().into_owned() } else { String::new() }
+    }
+    pub fn program(&self, key: &str) -> String {
+        self.services.iter().find(|(s, _)| s.key == key).map(|(s, _)| s.bin.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+    pub fn is_known(&self, key: &str) -> bool {
+        self.services.iter().any(|(s, _)| s.key == key)
+    }
+    /// key, role
+    pub fn installed_rows(&self) -> Vec<(String, &'static str)> {
+        self.services.iter().filter(|(_, i)| *i).map(|(s, _)| (s.key.clone(), s.role)).collect()
+    }
+    /// What starts by itself. Without a list of the user it is the usual ones.
+    pub fn enabled_keys(&self) -> Vec<String> {
+        let default = self.default_php();
+        match read(self.home.join("config/enabled")) {
+            Some(list) => list.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
+            None => self.services.iter().filter(|(s, _)| self.enabled(&s.key, None, &default)).map(|(s, _)| s.key.clone()).collect(),
+        }
+    }
+    /// The versions that have settings of ours.
+    pub fn php_pools(&self) -> Vec<String> {
+        files(&self.home.join("php"), ".conf").iter().filter_map(|(n, _)| n.strip_prefix("php-")).map(key_of_label).collect()
+    }
+    /// The versions the sites use that are switched on.
+    pub fn site_php_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for (_, file) in files(&self.home.join("nginx/sites"), ".conf") {
+            let text = read(file).unwrap_or_default();
+            // Behind Apache or OpenLiteSpeed the socket is in their files: the first line has the version.
+            keys.push(SiteFile::parse(&text).php);
+            keys.extend(text.split("php-").skip(1).filter_map(|t| t.split_once(".sock")).map(|(label, _)| key_of_label(label)));
+        }
+        keys.retain(|k| settings::is_php_key(k));
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+    /// The program that serves this version's sites.
+    pub fn php_server(&self, key: &str) -> PathBuf {
+        if !MAC {
+            let version = if key == "php" { self.default_php() } else { key.into() };
+            return self.packages.prefix.join(format!("usr/sbin/php-fpm{}", php_label(&version)));
+        }
+        let formula = self.services.iter().find(|(s, _)| s.key == key).map_or(key, |(s, _)| s.formula.as_str());
+        match formula.rsplit('/').next() {
+            Some(keg) if key != "php" => self.packages.prefix.join("opt").join(keg).join("sbin/php-fpm"),
+            _ => self.packages.prefix.join("sbin/php-fpm"),
+        }
+    }
+
+    pub fn place(&self, c: &crate::programs::Computer) -> Result<crate::vhost::Place, String> {
+        Ok(crate::vhost::Place {
+            home: self.home.to_str().ok_or("BHServe's folder has a name that can't be written into nginx's files")?.into(),
+            prefix: c.prefix.clone(),
+            http: settings::port(&self.config, "http_port", 80),
+            https: settings::port(&self.config, "https_port", 443),
+            ports_passed_on: self.ports_ready(),
+            user: c.user.clone(),
+            group: c.group.clone(),
+        })
+    }
+
+    /// May nginx's ports only be used by the administrator, as things are?
+    pub fn needs_root_ports(&self) -> bool {
+        let port = |key, usual| settings::port(&self.config, key, usual);
+        if MAC {
+            return (port("http_port", 80) < 1024 || port("https_port", 443) < 1024) && !self.ports_ready();
+        }
+        let lowest = read("/proc/sys/net/ipv4/ip_unprivileged_port_start").and_then(|p| p.trim().parse().ok()).unwrap_or(1024);
+        port("http_port", 80) < lowest
+    }
+
+    /// Asked now, not from the start of this command.
+    pub fn is_running_now(&self, key: &str) -> bool {
+        let now = Processes::now();
+        match key {
+            "nginx" => !now.all_with("nginx: master", &format!("{}nginx/nginx.conf", self.home_text)).is_empty(),
+            "httpd" => now.server(&self.home.join("run/httpd.pid"), &self.home_text),
+            _ => openlitespeed_running(&now),
+        }
+    }
+    pub fn service_runs(&self, key: &str) -> bool {
+        self.services.iter().find(|(s, _)| s.key == key).is_some_and(|(s, _)| background(&self.services).contains(&s.formula))
+    }
+
+    /// Start or stop a database, a cache or Mailpit. What was said, and whether it worked.
+    pub fn control(&self, action: &str, key: &str) -> (String, bool) {
+        let formula = self.services.iter().find(|(s, _)| s.key == key).map(|(s, _)| s.formula.as_str()).unwrap_or_default();
+        let mut c = if MAC {
+            let bin = self.packages.prefix.join("bin");
+            let mut c = Command::new(bin.join("brew"));
+            // An app opened from the Finder has no Homebrew in its PATH.
+            let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+            c.args(["services", action, formula]).env("PATH", format!("{}:{}:{path}", bin.display(), self.packages.prefix.join("sbin").display()));
+            // Handed over from root we still have these. Homebrew would then use another place, which macOS refuses.
+            for name in ["SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND", "SUDO_HOME"] {
+                c.env_remove(name);
+            }
+            c.stdin(Stdio::null());
+            c
+        } else {
+            let sudo = std::env::var("BHSERVE_SUDO").unwrap_or_else(|_| "sudo".into());
+            let mut c = Command::new(sudo);
+            // Without a terminal nobody could type a password: it would wait for ever.
+            if std::env::var("BHSERVE_GUI").is_ok_and(|v| v == "1") {
+                c.arg("-n");
+            }
+            c.args(["systemctl", action, unit(key)]).stdin(Stdio::inherit());
+            c
+        };
+        match c.output() {
+            Ok(o) => (format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), o.status.success()),
+            Err(e) => (format!("Error: {e}"), false),
+        }
+    }
+}
+
+fn key_of_label(label: &str) -> String {
+    if label == "default" { "php".into() } else { format!("php@{label}") }
+}
+
+/// Is a site switched on that this server runs? ("apache", "ols")
+pub fn apache_sites(home: &Path, server: &str) -> bool {
+    files(&home.join("nginx/sites"), ".conf").iter().any(|(_, f)| read(f).is_some_and(|t| t.contains(&format!("server={server}"))))
 }
 
 /// The default PHP as a key: "8.5" and "php@8.5" are both allowed in the settings.

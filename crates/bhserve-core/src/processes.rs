@@ -19,10 +19,17 @@ struct Process {
 
 pub struct Processes(HashMap<u32, Process>);
 
+/// The folder of `engine/tests/commands.sh`, with stand-ins for the packages and for what asks after them. Only a build
+/// for development looks for it: a release never does.
+pub fn test_folder() -> Option<std::path::PathBuf> {
+    if cfg!(debug_assertions) { std::env::var_os("BHSERVE_TEST_PREFIX").map(Into::into) } else { None }
+}
+
 /// A system program from its usual place, whatever PATH says; no input, English output.
 pub fn system(name: &str) -> Command {
     let dirs = ["/bin", "/usr/bin", "/usr/sbin", "/sbin"];
-    let path = dirs.iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file());
+    let stand_in = test_folder().map(|t| t.join("fake").join(name)).filter(|p| p.is_file());
+    let path = stand_in.or_else(|| dirs.iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()));
     let mut c = Command::new(path.unwrap_or_else(|| name.into()));
     c.stdin(Stdio::null()).env("LC_ALL", "C");
     c

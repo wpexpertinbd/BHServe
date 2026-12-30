@@ -13,6 +13,13 @@ bh_new="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}
     case "$bh_code" in 0|1) exit "$bh_code" ;; esac
   fi ;;
 esac
+# These it does from the first word to the last. For what needs the administrator it calls this script (BHSERVE_OLD).
+[ "$EUID" = 0 ] || [ -n "${BHSERVE_OLD:-}" ] || case "${1:-}" in start|stop|restart|enable|disable)
+  if [ -x "$bh_new" ]; then
+    bh_code=0; "$bh_new" "$@" || bh_code=$?
+    case "$bh_code" in 0|1) exit "$bh_code" ;; esac
+  fi ;;
+esac
 
 # When launched from a .app bundle (Finder), PATH is minimal and lacks Homebrew.
 # Prepend the usual brew locations so `brew`, clients, etc. resolve either way.
@@ -142,6 +149,7 @@ bh_next(){
     names) site_names_changed "$2" || true ;;
     tld) tld_changed "$2" || true ;;
     ols-site) ols_site_file "$2" ;;
+    trust) if [ "$(uname)" = Linux ] && [ -f "$(_bh_mkcert_root)/rootCA.pem" ]; then _bh_ca_trust >/dev/null 2>&1 || true; fi ;;
   esac
 }
 ols_site_file(){ :; }   # Linux only
@@ -4378,6 +4386,7 @@ case "${1:-doctor}" in
   helper)  shift; cmd_helper "$@" ;;
   enable)  shift; cmd_enable "$@" ;;
   disable) shift; cmd_disable "$@" ;;
+  _next)   shift; bh_next "$@" ;;   # from the new engine
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac

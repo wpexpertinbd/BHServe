@@ -1,0 +1,606 @@
+//! Whole commands on macOS and Linux, from the first word to the exit code: `start`, `stop`, `restart`, `enable`,
+//! `disable`. They run as the user. A step that needs the administrator (or OpenLiteSpeed) is given back to the old
+//! engine, which lies beside this program; everything is printed as it happens.
+
+use crate::change::Change;
+use crate::processes::{output_of, succeeds, Processes};
+use crate::programs::{is_name, Computer, Done, Failed, Run};
+use crate::report::Report;
+use crate::sites::{write, Sites};
+use crate::unix::{app_settings, apache_sites, State};
+use crate::{db, files, half, settings, setup, tools, Ctx, NOT_INITIALIZED};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MAC: bool = cfg!(target_os = "macos");
+
+/// None: not a command that has moved, the old engine does all of it. Nothing was printed then.
+pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let known = matches!(words.as_slice(), ["start" | "stop" | "restart"] | ["start" | "stop" | "restart" | "enable" | "disable", _]);
+    let old = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("bhserve");
+    if !known || !old.is_file() || ctx.home.to_str().is_none() {
+        return None;
+    }
+    let mut report = Report::default();
+    if !ctx.initialized() {
+        report.no(NOT_INITIALIZED);
+        report.show();
+        return Some(1);
+    }
+    // Settings that can't be read: the old engine goes on with the usual ones.
+    let state = State::new(ctx, settings::read(&ctx.home).ok()?);
+    let mut work = Work { ctx, old, socket: None, run: Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer: Computer::of(&state), report, lock: None }, state };
+    let done = match words.as_slice() {
+        ["enable", key] => work.enable(key, true),
+        ["disable", key] => work.enable(key, false),
+        [verb] => work.all_or_one(verb, "all"),
+        [verb, what] => work.all_or_one(verb, what),
+        _ => return None,
+    };
+    work.show();
+    Some(i32::from(done.is_err()))
+}
+
+struct Work<'a> {
+    ctx: &'a Ctx,
+    /// The script of the old engine.
+    old: PathBuf,
+    state: State<'a>,
+    run: Run<'a>,
+    /// Asked once.
+    socket: Option<String>,
+}
+
+/// What `start` and `stop` take.
+enum What {
+    All,
+    Nginx,
+    Apache,
+    Php(String),
+    /// A database, a cache or Mailpit.
+    Service(String),
+    /// The names (`*.test`) and OpenLiteSpeed: the old engine's.
+    Old(&'static str),
+    Tool,
+}
+
+impl Work<'_> {
+    /// Print what was said since the last time, and let the servers follow.
+    fn show(&mut self) {
+        for next in self.run.report.show() {
+            let words: Vec<&str> = std::iter::once("_next").chain(next.splitn(2, ' ')).collect();
+            self.old(&words, true);
+        }
+    }
+
+    /// Give a step back to the old engine. It may ask for the administrator, so it keeps the terminal.
+    fn old(&mut self, words: &[&str], shown: bool) -> bool {
+        let text = self.run.report.show();
+        debug_assert!(text.is_empty(), "a next step before another one");
+        self.run.lock = None; // it waits for the same one
+        let mut c = Command::new("/bin/bash");
+        c.arg(&self.old).args(words).env("BHSERVE_OLD", "1").env("BHSERVE_HOME", &self.ctx.home);
+        if !shown {
+            c.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        c.status().is_ok_and(|s| s.success())
+    }
+
+    /// One step: alone with the servers, and shown when it is done.
+    fn step(&mut self, what: impl FnOnce(&mut Self) -> Done) -> Done {
+        match files::lock(&self.ctx.home, "programs.lock") {
+            Ok(one) => self.run.lock = Some(one),
+            Err(e) => return self.run.refuse(format!("another start or stop can't be waited for: {e}")),
+        }
+        let done = what(self);
+        self.run.lock = None;
+        self.show();
+        done
+    }
+
+    fn what(&self, name: &str) -> Option<What> {
+        Some(match name {
+            "all" => What::All,
+            "nginx" => What::Nginx,
+            "apache" | "httpd" => What::Apache,
+            "dnsmasq" => What::Old("dnsmasq"),
+            "ols" | "openlitespeed" if !MAC => What::Old("ols"),
+            "python" | "fnm" => What::Tool,
+            "mariadb" | "mysql" | "mongodb" | "redis" | "memcached" | "mailpit" => What::Service(name.into()),
+            _ if name.starts_with("postgresql@") => What::Service(name.into()),
+            _ if name.starts_with("php@") || name == "php" => What::Php(if MAC || name != "php" { name.into() } else { self.state.default_php() }),
+            _ => What::Php(format!("php@{}", name.strip_prefix("php")?)),
+        })
+    }
+
+    fn all_or_one(&mut self, verb: &str, name: &str) -> Done {
+        let Some(what) = self.what(name) else { return self.run.refuse(format!("{verb}: unknown target {name}")) };
+        if let What::Php(key) = &what {
+            if !settings::is_php_key(key) {
+                return self.run.refuse(format!("unknown PHP version: {key}"));
+            }
+        }
+        let stopped = if verb == "start" { Ok(()) } else { self.stop(name, &what) };
+        if verb == "stop" {
+            return stopped;
+        }
+        if verb == "restart" {
+            self.wait_until_stopped(&what);
+        }
+        self.start(name, &what)
+    }
+
+    fn start(&mut self, name: &str, what: &What) -> Done {
+        match what {
+            What::All => self.start_all(),
+            What::Nginx => self.nginx_start(),
+            What::Apache => self.apache_start(),
+            What::Php(key) => self.php_start(key),
+            What::Service(key) => self.service_start(key),
+            What::Old(word) => if self.old(&["start", word], true) { Ok(()) } else { Err(Failed) },
+            What::Tool => { self.run.report.ok(format!("{name} is a tool, not a daemon — it's ready once installed")); Ok(()) }
+        }
+    }
+    fn stop(&mut self, name: &str, what: &What) -> Done {
+        match what {
+            What::All => self.stop_all(),
+            What::Nginx => self.nginx_stop(),
+            What::Apache => self.step(|w| w.run.apache_stop()),
+            What::Php(key) => self.step(|w| w.run.php_stop(key)),
+            What::Service(key) => self.service_stop(key),
+            What::Old(word) => if self.old(&["stop", word], true) { Ok(()) } else { Err(Failed) },
+            What::Tool => { self.run.report.ok(format!("{name} is a tool, not a daemon — nothing to stop")); Ok(()) }
+        }
+    }
+
+    // ── everything ──────────────────────────────────────────────────────────
+
+    /// PHP first, so that its sockets are there when nginx passes requests on. One that fails does not hold up the rest.
+    fn start_all(&mut self) -> Done {
+        self.run.report.title("Starting enabled services");
+        self.show();
+        self.logins();
+        let mut failed: Vec<String> = Vec::new();
+        let default = self.state.default_php();
+        if self.state.php_pools().is_empty() {
+            self.set_php(&default);
+            let _ = self.step(|w| w.run.php_write(&default));
+        }
+        // Every version a site needs, chosen for the automatic start or not.
+        for key in self.state.site_php_keys() {
+            if self.state.is_installed(&key) && !self.state.php_running(&key) {
+                self.kept_going(&key, &mut failed, |w| w.php_start(&key));
+            }
+        }
+        // The root half of a start does these two (`sudo bhserve start all`).
+        let with_root = std::env::var_os("BHSERVE_SKIP_ROOT_ROLES").is_none();
+        let chosen = files::text(self.ctx.home.join("config/enabled"));
+        let hidden = self.state.hide_bare_php();
+        for (key, role) in self.state.installed_rows() {
+            if key == "php" && hidden {
+                let _ = self.step(|w| { let _ = w.run.php_stop("php"); w.run.report = Report::default(); Ok(()) });
+                continue;
+            }
+            // Names that were never set up are, chosen or not: without them no site opens at all.
+            let no_names = || MAC && !Path::new("/etc/resolver").join(self.state.setting("tld", "test")).is_file();
+            if !(self.state.enabled(&key, chosen.as_deref(), &default) || (role == "dns" && no_names())) {
+                continue;
+            }
+            match role {
+                "php" => self.kept_going(&key, &mut failed, |w| w.php_start(&key)),
+                "web" if key == "nginx" && with_root => self.kept_going("nginx", &mut failed, Work::nginx_start),
+                "web" if key == "httpd" => self.kept_going("apache", &mut failed, Work::apache_start),
+                "db" | "cache" | "mail" => self.kept_going(&key, &mut failed, |w| w.service_start(&key)),
+                "dns" if MAC && with_root && !own_names_running() && !self.old(&["start", "dnsmasq"], true) => {
+                    self.run.report.warn(format!("*.{} DNS needs a one-time admin step — click Start on dnsmasq", self.state.setting("tld", "test")));
+                }
+                _ => {}
+            }
+            self.show();
+        }
+        if apache_sites(&self.ctx.home, "apache") && !self.state.is_running_now("httpd") {
+            let quiet = std::mem::take(&mut self.run.report);
+            if self.apache_start().is_err() {
+                failed.push("apache".into());
+            }
+            self.run.report = quiet;
+        }
+        if !MAC {
+            // A browser installed since last time gets the certificate authority too.
+            self.old(&["_next", "trust"], false);
+            if apache_sites(&self.ctx.home, "ols") {
+                self.old(&["start", "ols"], false);
+            }
+        }
+        // At the start of the computer a failed one would make systemd stop everything that did start.
+        if failed.is_empty() || std::env::var_os("BHSERVE_OWNER_UID").is_some() {
+            return Ok(());
+        }
+        failed.sort();
+        failed.dedup();
+        self.run.refuse(format!("not started: {}", failed.join(" ")))
+    }
+
+    fn kept_going(&mut self, name: &str, failed: &mut Vec<String>, start: impl FnOnce(&mut Self) -> Done) {
+        if start(self).is_err() && !failed.iter().any(|f| f == name) {
+            failed.push(name.into());
+            self.run.report.warn(match name {
+                "nginx" => "nginx failed to start — check vhost configs (continuing)".into(),
+                _ => format!("{name} failed to start (continuing)"),
+            });
+        }
+        self.show();
+    }
+
+    /// First what is open to the internet, then the apps, the servers and the databases.
+    fn stop_all(&mut self) -> Done {
+        self.run.report.title("Stopping all services");
+        self.show();
+        let mut good = true;
+        let run = self.ctx.home.join("run");
+        for name in names_in(&run, "tunnel-", ".pid") {
+            if self.state.processes.server(&run.join(format!("tunnel-{name}.pid")), "cloudflared") {
+                good &= self.step(|w| w.run.tunnel_stop(&name)).is_ok();
+            }
+        }
+        for (folder, node) in [("node-sites", true), ("py-sites", false)] {
+            for file in names_in(&self.ctx.home.join(folder), "", ".json") {
+                let text = files::text(self.ctx.home.join(folder).join(format!("{file}.json"))).unwrap_or_default();
+                let name = app_settings(text)("name");
+                let parts = if node { vec![format!("node-{name}-fe"), format!("node-{name}-be")] } else { vec![format!("py-{name}")] };
+                if is_name(&name) && parts.iter().any(|p| self.state.processes.app(&self.run.pid_file(p))) {
+                    good &= self.step(|w| if node { w.run.node_stop(&name) } else { w.run.python_stop(&name) }).is_ok();
+                }
+            }
+        }
+        if std::env::var_os("BHSERVE_SKIP_ROOT_ROLES").is_none() {
+            good &= self.nginx_stop().is_ok();
+        }
+        if self.state.is_running_now("httpd") {
+            good &= self.step(|w| w.run.apache_stop()).is_ok();
+        }
+        for key in self.state.php_pools() {
+            good &= self.step(|w| w.run.php_stop(&key)).is_ok();
+        }
+        for (key, role) in self.state.installed_rows() {
+            if matches!(role, "db" | "cache" | "mail") {
+                good &= self.control("stop", &key).is_ok();
+            }
+        }
+        if !MAC && self.state.is_running_now("openlitespeed") {
+            good &= self.old(&["stop", "ols"], false);
+        }
+        if !good {
+            return self.run.refuse("not everything could be stopped");
+        }
+        self.run.report.ok("all services stopped");
+        Ok(())
+    }
+
+    /// The login files of the web tools, for copies older versions of BHServe installed.
+    fn logins(&mut self) {
+        let Ok(_one) = files::lock(&self.ctx.home, "files.lock") else { return };
+        let pma = self.ctx.home.join("apps/phpmyadmin");
+        let said = |f: &str| files::text(pma.join(f)).unwrap_or_default();
+        let old = pma.join("config.inc.php").is_file()
+            && !(said("config.inc.php").contains("['auth_type']      = 'signon'") && pma.join("bhserve-logout.php").is_file()
+                && ["END BH-LOCAL", "bhsPassword"].iter().all(|t| said("bhserve-signon.php").contains(t)));
+        let adminer = self.ctx.home.join("apps/adminer").is_dir();
+        if !old && !adminer {
+            return;
+        }
+        let socket = self.socket();
+        let template = self.old.with_file_name("adminer-login.php").to_string_lossy().into_owned();
+        let mut change = Change::default();
+        let mut done = if old { tools::phpmyadmin(&self.ctx.home, &socket, &template, &mut change).map(|_| ()) } else { Ok(()) };
+        if adminer {
+            let user = &self.run.computer.user;
+            let postgres = if MAC {
+                format!("'user' => '{user}', 'server' => '127.0.0.1', 'probe' => 'tcp://127.0.0.1:5432'")
+            } else {
+                format!("'user' => '{user}', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'")
+            };
+            done = done.and_then(|()| tools::adminer(&self.ctx.home, &socket, &template, &postgres, self.state.is_installed("mongodb"), &mut change));
+        }
+        match done {
+            Ok(()) => change.keep(),
+            Err(why) => self.run.report.warn(why),
+        }
+    }
+
+    // ── one of them ─────────────────────────────────────────────────────────
+
+    fn set_php(&mut self, key: &str) {
+        self.run.computer.fpm = self.state.php_server(key).to_string_lossy().into_owned();
+        self.run.computer.socket = self.socket();
+    }
+    fn php_start(&mut self, key: &str) -> Done {
+        self.set_php(key);
+        self.step(|w| w.run.php_start(key))
+    }
+
+    /// Where MariaDB or MySQL listens: what it says itself, or else the usual places.
+    fn socket(&mut self) -> String {
+        if let Some(s) = &self.socket {
+            return s.clone();
+        }
+        let prefix = &self.run.computer.prefix;
+        let usual = ["/run/mysqld/mysqld.sock".to_string(), "/var/run/mysqld/mysqld.sock".into(), "/tmp/mysql.sock".into(), format!("{prefix}/var/run/mariadb.sock"), "/tmp/mariadb.sock".into()];
+        let there = usual.iter().find(|s| std::fs::metadata(s).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())));
+        let client = ["mariadb", "mysql"].iter().map(|c| format!("{prefix}/{}/{c}", if MAC { "bin" } else { "usr/bin" })).find(|c| Path::new(c).is_file());
+        let own = client.and_then(|c| db::socket(self.ctx, &c, &self.run.computer.user));
+        let socket = own.or(there.cloned()).unwrap_or_else(|| if MAC { "/tmp/mysql.sock" } else { "/run/mysqld/mysqld.sock" }.into());
+        self.socket = Some(socket.clone());
+        socket
+    }
+
+    /// The ports it was made for need the administrator, and the one-time step that changes this was not done.
+    fn nginx_needs_root(&self) -> bool {
+        self.state.needs_root_ports()
+    }
+
+    fn nginx_start(&mut self) -> Done {
+        if self.nginx_needs_root() {
+            return if self.old(&["start", "nginx"], true) { Ok(()) } else { Err(Failed) };
+        }
+        if let Err(why) = self.nginx_files() {
+            return self.run.refuse(why);
+        }
+        self.show();
+        self.step(|w| w.run.nginx_start())?;
+        self.wait_for_ports();
+        self.show();
+        Ok(())
+    }
+
+    fn nginx_files(&mut self) -> Result<(), String> {
+        if MAC {
+            own_files(&self.ctx.home);
+        }
+        let _one = half::lock(self.ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
+        let place = self.state.place(&self.run.computer)?;
+        let mut change = Change::default();
+        setup::nginx_main(self.ctx, &place, &mut change, &mut self.run.report)?;
+        setup::addresses(self.ctx, &place, &mut change, &mut self.run.report)?;
+        change.keep();
+        Ok(())
+    }
+
+    /// macOS: does port 80 reach the nginx that runs as the user?
+    fn wait_for_ports(&mut self) {
+        if !self.state.ports_ready() {
+            return;
+        }
+        let port = settings::port(&self.state.config, "http_port", 80);
+        if !until(Duration::from_secs(3), || answers(port)) {
+            self.run.report.warn(format!("nginx runs, but macOS doesn't pass port {port} on to it. A VPN or firewall app may have removed BHServe's rule; it comes back by itself within a minute"));
+        }
+    }
+
+    fn nginx_stop(&mut self) -> Done {
+        if self.nginx_needs_root() && self.state.is_running_now("nginx") {
+            return if self.old(&["stop", "nginx"], true) { Ok(()) } else { Err(Failed) };
+        }
+        self.step(|w| w.run.nginx_stop())
+    }
+
+    fn apache_start(&mut self) -> Done {
+        // Up to 1.7.13 asking for Apache's version could start one with Homebrew's settings, on our port.
+        succeeds("pkill", &["-U", &user_id(), "-f", "httpd --version"]);
+        if let Err(why) = self.apache_files() {
+            self.run.report.warn(why);
+        }
+        self.step(|w| w.run.apache_start())
+    }
+
+    /// Files of older versions: without the line for HTTPS an app sends browsers in circles, and Apache did not know a
+    /// site's subdomains.
+    fn apache_files(&mut self) -> Result<(), String> {
+        let _one = half::lock(self.ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
+        let place = self.state.place(&self.run.computer)?;
+        let sites = Sites { home: &self.ctx.home, place: &place, folder: String::new() };
+        for name in names_in(&self.ctx.home.join("apache/sites"), "", ".conf") {
+            let text = files::text(sites.apache_file(&name)).unwrap_or_default();
+            let Ok(found) = sites.load(&name) else { continue };
+            let known = text.contains("ServerAlias") || found.site.names.len() < 2;
+            let Some(domain) = found.site.names.first().cloned().filter(|_| found.kind == "apache" && !(text.contains("X-Forwarded-Proto") && known)) else { continue };
+            let mut change = Change::default();
+            if sites.store(found, &domain, &mut change, &mut Report::default()).is_ok() {
+                change.keep();
+            }
+        }
+        Ok(())
+    }
+
+    // ── databases, caches, Mailpit ──────────────────────────────────────────
+
+    fn service_start(&mut self, key: &str) -> Done {
+        if !self.state.is_installed(key) {
+            self.run.report.warn(format!("{key} not installed"));
+            return Ok(());
+        }
+        if MAC && matches!(key, "mariadb" | "mysql") {
+            self.only_this_computer();
+        }
+        if !self.state.service_runs(key) {
+            self.control("start", key)?;
+        }
+        self.run.report.ok(format!("{key} start"));
+        self.show();
+        if key == "mongodb" { self.mongo_answers() } else { Ok(()) }
+    }
+
+    fn service_stop(&mut self, key: &str) -> Done {
+        if !self.state.is_installed(key) {
+            self.run.report.warn(format!("{key} not installed"));
+            return Ok(());
+        }
+        self.control("stop", key)?;
+        self.run.report.ok(format!("{key} stop"));
+        Ok(())
+    }
+
+    /// Through Homebrew on macOS, systemd on Linux: they also start it with the computer.
+    fn control(&mut self, action: &str, key: &str) -> Done {
+        let (said, good) = self.state.control(action, key);
+        if good {
+            return Ok(());
+        }
+        let why = said.lines().find(|l| l.starts_with("Error") || l.contains("failed")).unwrap_or_default();
+        // Stopped is what was wanted, whatever is said about it.
+        if action == "stop" && until(Duration::from_secs(5), || !self.state.service_runs(key)) {
+            return Ok(());
+        }
+        self.run.refuse(if MAC { format!("{key} {action} failed: {why}") } else { format!("{key} {action} failed — see: journalctl -u {}", crate::unix::unit(key)) })
+    }
+
+    /// Root has no password at first, and Homebrew's own settings open the server to the whole network.
+    fn only_this_computer(&self) {
+        let folder = Path::new(&self.run.computer.prefix).join("etc/my.cnf.d");
+        let file = folder.join("bhserve.cnf");
+        if files::text(&file).is_some_and(|t| t.contains("127.0.0.1")) {
+            return;
+        }
+        let mut change = Change::default();
+        if write(&mut change, &file, "# BHServe — keep the DB on localhost only (root has no password by default)\n[mysqld]\nbind-address = 127.0.0.1\n").is_ok() {
+            change.keep();
+        }
+    }
+
+    /// After a crash or an update it puts its data in order first, for up to a minute.
+    fn mongo_answers(&mut self) -> Done {
+        let conf = if MAC { format!("{}/etc/mongod.conf", self.run.computer.prefix) } else { "/etc/mongod.conf".into() };
+        let start = Instant::now();
+        while !answers(27017) {
+            let gone = start.elapsed() > Duration::from_secs(15) && !succeeds("pgrep", &["-x", "mongod"]);
+            if gone || start.elapsed() > Duration::from_secs(60) {
+                return self.run.refuse(format!("MongoDB was started but does not answer — see its log (the path is in {conf})"));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if files::text(&conf).unwrap_or_default().lines().any(open_to_all) {
+            self.run.report.warn(format!("MongoDB has no password and other computers on your network can open it — set bindIp to 127.0.0.1 in {conf}"));
+        }
+        Ok(())
+    }
+
+    /// Homebrew says "stopped" before the server is. One that still runs would make the start do nothing.
+    fn wait_until_stopped(&mut self, what: &What) {
+        let keys: Vec<String> = match what {
+            What::All => self.state.installed_rows().into_iter().filter(|(_, r)| matches!(*r, "db" | "cache" | "mail")).map(|(k, _)| k).collect(),
+            What::Service(key) => vec![key.clone()],
+            _ => return,
+        };
+        until(Duration::from_secs(20), || !keys.iter().any(|k| self.state.service_runs(k)));
+        self.state.processes = Processes::now();
+    }
+
+    // ── what "start all" starts ─────────────────────────────────────────────
+
+    fn enable(&mut self, key: &str, on: bool) -> Done {
+        if on && !self.state.is_known(key) {
+            return self.run.refuse(format!("unknown service: {key}"));
+        }
+        let done = files::lock(&self.ctx.home, "files.lock").map_err(|e| e.to_string()).and_then(|_one| {
+            let file = self.ctx.home.join("config/enabled");
+            let mut list = self.state.enabled_keys();
+            list.retain(|k| k != key);
+            if on {
+                list.push(key.into());
+            }
+            let mut change = Change::default();
+            write(&mut change, &file, &list.iter().map(|k| format!("{k}\n")).collect::<String>())?;
+            change.keep();
+            Ok(())
+        });
+        if let Err(why) = done {
+            return self.run.refuse(why);
+        }
+        self.run.report.ok(format!("{key} {}", if on { "will auto-start" } else { "won't auto-start" }));
+        Ok(())
+    }
+}
+
+/// macOS: BHServe's own dnsmasq runs as the user.
+fn own_names_running() -> bool {
+    succeeds("pgrep", &["-u", &user_id(), "-x", "dnsmasq"])
+}
+fn user_id() -> String {
+    // SAFETY: it takes nothing and can't fail.
+    unsafe { libc::getuid() }.to_string()
+}
+
+/// `bindIp: 0.0.0.0`, `bindIp: ::`, `bindIpAll: true`
+fn open_to_all(line: &str) -> bool {
+    let line = line.trim_start();
+    if let Some(v) = line.strip_prefix("bindIpAll:") {
+        return v.trim_start().starts_with("true");
+    }
+    let addresses = |v: &str| v.split([',', '"', '\'', ' ', '[', ']']).any(|a| matches!(a.trim(), "0.0.0.0" | "*" | "::"));
+    line.strip_prefix("bindIp:").is_some_and(|v| addresses(v.split('#').next().unwrap_or_default()))
+}
+
+/// The names between a start and an ending, in their order.
+fn names_in(folder: &Path, start: &str, ending: &str) -> Vec<String> {
+    let list = std::fs::read_dir(folder).map(|l| l.flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>());
+    let mut names: Vec<String> = list.unwrap_or_default().iter().filter(|n| !n.starts_with('.')).filter_map(|n| n.strip_prefix(start)?.strip_suffix(ending).map(str::to_string)).collect();
+    names.sort();
+    names
+}
+
+fn answers(port: u16) -> bool {
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(500)).is_ok()
+}
+
+fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while !done() {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
+/// macOS: logs and pid files from the time when nginx ran as root. The user can't write them, but may replace them.
+fn own_files(home: &Path) {
+    let me = user_id();
+    for folder in ["logs", "run"] {
+        let list = output_of("find", &[&home.join(folder).to_string_lossy(), "-type", "f", "!", "-user", &me]);
+        for file in list.lines() {
+            let new = format!("{file}.new");
+            // The end of a log is enough; it can be very large.
+            let copied = std::fs::File::open(file).and_then(|mut from| {
+                use std::io::{Seek, SeekFrom};
+                let size = from.metadata()?.len();
+                from.seek(SeekFrom::Start(size.saturating_sub(20_000_000)))?;
+                std::io::copy(&mut from, &mut std::fs::File::create(&new)?)
+            });
+            if copied.is_ok() {
+                let _ = std::fs::rename(&new, file);
+            } else {
+                let _ = std::fs::remove_file(&new);
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mongodb_for_everybody() {
+        for open in ["  bindIp: 0.0.0.0", "bindIpAll: true", "  bindIp: 127.0.0.1,::", "bindIp: \"*\"", "  bindIp: [127.0.0.1, 0.0.0.0]"] {
+            assert!(open_to_all(open), "{open}");
+        }
+        for own in ["  bindIp: 127.0.0.1, ::1", "# bindIp: 0.0.0.0", "bindIpAll: false", "  bindIp: 127.0.0.1 # not 0.0.0.0", "port: 27017"] {
+            assert!(!open_to_all(own), "{own}");
+        }
+    }
+}

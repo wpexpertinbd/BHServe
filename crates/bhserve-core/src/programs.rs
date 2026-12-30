@@ -27,9 +27,9 @@ pub(crate) struct Computer {
     pub apache: String,
     pub cloudflared: String,
     /// For PHP: its server program, Mailpit's (empty: not installed), and the socket of MariaDB or MySQL.
-    fpm: String,
+    pub fpm: String,
     mailpit: String,
-    socket: String,
+    pub socket: String,
 }
 
 pub(crate) struct Run<'a> {
@@ -40,6 +40,25 @@ pub(crate) struct Run<'a> {
     pub report: Report,
     /// One start or stop at a time: two at once would start it twice, and the first one would be forgotten.
     pub lock: Option<File>,
+}
+
+impl Computer {
+    /// Found by this engine itself. What depends on the PHP version is set before each start.
+    pub fn of(state: &crate::unix::State) -> Computer {
+        let word = |args: &[&str]| output_of("id", args).trim().to_string();
+        let prefix = state.prefix();
+        Computer {
+            user: word(&["-un"]),
+            group: word(&["-gn"]),
+            nginx: state.program("nginx"),
+            apache: state.program("httpd"),
+            cloudflared: format!("{prefix}/bin/cloudflared"),
+            mailpit: if state.is_installed("mailpit") { state.program("mailpit") } else { String::new() },
+            fpm: String::new(),
+            socket: String::new(),
+            prefix,
+        }
+    }
 }
 
 /// Said to the user already.
@@ -165,7 +184,7 @@ impl Run<'_> {
         let (folder, good) = ask(c, Duration::from_secs(10), Listen::ToEnd, everything);
         if good && !folder.trim().is_empty() { format!("{}/rootCA.pem", folder.trim()) } else { String::new() }
     }
-    fn node_stop(&mut self, name: &str) -> Done {
+    pub(crate) fn node_stop(&mut self, name: &str) -> Done {
         if !is_name(name) {
             return self.refuse("usage: bhserve nodesite stop <name>");
         }
@@ -197,7 +216,7 @@ impl Run<'_> {
         self.report.ok(format!("python site {name} → https://{}", get("domain")));
         Ok(())
     }
-    fn python_stop(&mut self, name: &str) -> Done {
+    pub(crate) fn python_stop(&mut self, name: &str) -> Done {
         if !is_name(name) {
             return self.refuse("usage: bhserve pysite stop <name>");
         }
@@ -281,7 +300,7 @@ impl Run<'_> {
         Processes::now().server(&file, &format!("{home}/php/php-{label}.conf")).then(|| pid_in(&file)).flatten()
     }
 
-    fn php_start(&mut self, key: &str) -> Done {
+    pub(crate) fn php_start(&mut self, key: &str) -> Done {
         let label = php_label(key).to_string();
         let conf = self.home.join(format!("php/php-{label}.conf"));
         if !Path::new(&self.computer.fpm).is_file() {
@@ -351,7 +370,7 @@ impl Run<'_> {
         result.map_or_else(|e| (e.to_string(), false), |good| (text, good))
     }
 
-    fn php_stop(&mut self, key: &str) -> Done {
+    pub(crate) fn php_stop(&mut self, key: &str) -> Done {
         let Some(pid) = self.php_pid(key) else {
             self.report.info(format!("php-fpm {key} not running"));
             return Ok(());
@@ -366,7 +385,7 @@ impl Run<'_> {
     }
 
     /// Write the settings of a version's server; one that runs starts again with them.
-    fn php_write(&mut self, key: &str) -> Done {
+    pub(crate) fn php_write(&mut self, key: &str) -> Done {
         if !Path::new(&self.computer.fpm).is_file() {
             self.report.warn(format!("{key} not installed; skipping pool"));
             return Err(Failed);

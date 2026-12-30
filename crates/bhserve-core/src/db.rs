@@ -194,6 +194,16 @@ impl<'a> Mysql<'a> {
     }
 }
 
+/// The socket the server itself says it listens on. None: it does not run, or lets us not in.
+pub fn socket(ctx: &Ctx, client: &str, user: &str) -> Option<String> {
+    let computer = Computer {
+        user: user.into(), mysql: client.into(), psql: String::new(), createdb: String::new(), dropdb: String::new(),
+        sudo: Vec::new(), mongo: Vec::new(), or_old: false,
+    };
+    let said = Mysql::open(ctx, &computer).ok()?.run("SHOW VARIABLES LIKE 'socket';");
+    said.out.split_whitespace().nth(1).filter(|s| s.starts_with('/')).map(str::to_string)
+}
+
 fn saved_password(home: &Path) -> Option<String> {
     crate::files::text(password_file(home)).filter(|p| !p.is_empty())
 }

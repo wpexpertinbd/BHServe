@@ -9,6 +9,9 @@ fn main() {
         println!("{}a name has characters that are not valid text (UTF-8)", if args.first().is_some_and(|a| a == "_files" || a == "_run") { "no " } else { "  " });
         std::process::exit(1);
     }
+    if let Some(code) = bhserve_core::Ctx::detect().and_then(|ctx| bhserve_core::act(&ctx, &args)) {
+        std::process::exit(code);
+    }
     let out = bhserve_core::Ctx::detect().and_then(|ctx| match args.split_first() {
         Some((first, rest)) if first == "_files" => bhserve_core::files(&ctx, rest),
         Some((first, rest)) if first == "_db" => bhserve_core::databases(&ctx, rest),

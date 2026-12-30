@@ -12,6 +12,8 @@
 mod certs;
 mod change;
 #[cfg(unix)]
+mod commands;
+#[cfg(unix)]
 mod db;
 mod db_rules;
 mod fetch;
@@ -173,6 +175,15 @@ pub fn downloads(ctx: &Ctx, args: &[String]) -> Option<Output> {
     return if unix::is_root() && !unix::is_of_root(&ctx.home) { None } else { get::run(ctx, args) };
     #[cfg(windows)]
     return win_get::run(ctx, args);
+}
+
+/// Whole commands that change something, done from the first word to the last (see `commands.rs`): its exit code. Only as
+/// a program of its own, never inside the app, and never as root. It prints by itself.
+pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
+    #[cfg(unix)]
+    return if unix::is_root() { None } else { commands::run(ctx, args) };
+    #[cfg(windows)]
+    return { let _ = (ctx, args); None };
 }
 
 /// Answer a reading command, or None: the old engine has to do it.
