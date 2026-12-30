@@ -158,12 +158,24 @@ impl Private {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let path = folder(&FOLDERID_ProgramFiles)?.join(format!("BHServe-setup-{}-{now}", std::process::id()));
         // A new one: nobody has put anything into it.
-        fs::create_dir(&path).ok().map(|()| Private(path))
+        fs::create_dir(&path).ok()?;
+        let new = Private(path);
+        fs::create_dir(new.temp()).ok().map(|()| new)
+    }
+    /// Of its own, one level down: Microsoft's setup also makes a folder beside it, whose name is one letter shorter.
+    fn temp(&self) -> PathBuf {
+        self.0.join("temp")
     }
 }
 impl Drop for Private {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // The setup is still closing its files when it has said that it is done.
+        for wait in [0, 500, 1000, 2000, 4000, 8000] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+        }
     }
 }
 
@@ -176,7 +188,7 @@ fn runtime() -> i32 {
         let windows = system.parent().unwrap_or(&system).to_path_buf();
         let mut c = Command::new(program);
         c.args(args).env_clear().current_dir(&d.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000);
-        c.env("SystemRoot", &windows).env("windir", &windows).env("PATH", &system).env("TEMP", &d.0).env("TMP", &d.0);
+        c.env("SystemRoot", &windows).env("windir", &windows).env("PATH", &system).env("TEMP", d.temp()).env("TMP", d.temp());
         if let Some(drive) = windows.components().next() {
             c.env("SystemDrive", drive.as_os_str());
         }
@@ -237,16 +249,40 @@ unsafe fn microsoft_signed(state: HANDLE) -> bool {
         let of = (*(*signer).pasCertChain).pCert;
         let size = CertGetNameStringW(of, CERT_NAME_ATTR_TYPE, 0, szOID_ORGANIZATION_NAME.cast(), name.as_mut_ptr(), name.len() as u32);
         let name = String::from_utf16_lossy(name.get(..(size as usize).saturating_sub(1)).unwrap_or_default());
-        let ask = CERT_CHAIN_POLICY_PARA { cbSize: size_of::<CERT_CHAIN_POLICY_PARA>() as u32, ..Default::default() };
-        let mut answer = CERT_CHAIN_POLICY_STATUS { cbSize: size_of::<CERT_CHAIN_POLICY_STATUS>() as u32, ..Default::default() };
-        let asked = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, (*signer).pChainContext, &ask, &mut answer);
-        name == "Microsoft Corporation" && asked != 0 && answer.dwError == 0
+        // Microsoft has one root for Windows itself and one for its other programs. Windows answers for one of them.
+        let root = |flags| {
+            let ask = CERT_CHAIN_POLICY_PARA { cbSize: size_of::<CERT_CHAIN_POLICY_PARA>() as u32, dwFlags: flags, ..Default::default() };
+            let mut answer = CERT_CHAIN_POLICY_STATUS { cbSize: size_of::<CERT_CHAIN_POLICY_STATUS>() as u32, ..Default::default() };
+            let asked = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, (*signer).pChainContext, &ask, &mut answer);
+            asked != 0 && answer.dwError == 0
+        };
+        name == "Microsoft Corporation" && (root(0) || root(MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BHSERVE_TEST_SIGNED: a program of Microsoft. BHSERVE_TEST_OTHER: one signed by somebody else.
+    #[test]
+    #[ignore = "needs two signed programs"]
+    fn only_microsofts_own_programs() {
+        let file = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        let good = file("BHSERVE_TEST_SIGNED");
+        assert!(by_microsoft(&good));
+        assert!(!by_microsoft(&file("BHSERVE_TEST_OTHER")));
+        assert!(!by_microsoft(&std::env::current_exe().unwrap()), "not signed at all");
+        let mut bytes = fs::read(&good).unwrap();
+        let middle = bytes.len() / 2;
+        *bytes.get_mut(middle).unwrap() ^= 1;
+        let changed = std::env::temp_dir().join("bhserve-changed.exe");
+        fs::write(&changed, bytes).unwrap();
+        let answer = by_microsoft(&changed);
+        fs::remove_file(&changed).unwrap();
+        assert!(!answer, "one bit is different");
+        assert!(!by_microsoft(Path::new("C:/not/there.exe")));
+    }
 
     #[test]
     fn only_our_lines_change() {

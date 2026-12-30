@@ -3,7 +3,7 @@ resolver = "2"
 members = ["app/src-tauri", "crates/bhserve-core", "crates/bhserve-admin"]
 
 [workspace.package]
-version = "2.6.0"
+version = "2.7.0"
 edition = "2021"
 license = "MIT"
 authors = ["BiswasHost"]

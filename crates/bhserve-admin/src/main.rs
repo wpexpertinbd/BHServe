@@ -25,7 +25,8 @@ fn main() {
         Err(_) => std::process::exit(bhserve_admin::tasks::UNKNOWN),
     };
     if args == ["--version"] {
-        println!("bhserve-admin {}", env!("CARGO_PKG_VERSION"));
+        // On Windows nobody may be there to read it.
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("bhserve-admin {}\n", env!("CARGO_PKG_VERSION")));
         std::process::exit(0);
     }
     std::process::exit(run(&args));
