@@ -1,6 +1,6 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 to 5 are out (versions 2.1 to 2.5, 2026-12-30). For the rest see "The last part" (draft, waiting for approval).**
+Status: **approved 2026-12-28. Steps 0 to 5 are out (versions 2.1 to 2.5, 2026-12-30). For the rest see "The last part" (approved 2026-12-31).**
 
 ## Why
 
@@ -76,7 +76,7 @@ Order: the safe, visible win comes first; root rights come last, when everything
 | 2.3 | 3 |
 | 2.4 | 4 |
 | 2.5 | 5 |
-| 2.6, 2.7, 3.0 | 6 + 7 and what is left of 4 and 5: see "The last part" (draft) |
+| 2.6, 2.7, 3.0 | 6 + 7 and what is left of 4 and 5: see "The last part" |
 
 Each version is complete and can be the last one for a while. A bug fix for users can go out between any two steps.
 
@@ -208,7 +208,7 @@ Tests: `engine/tests/downloads.sh` (real downloads by both engines, and download
 
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
-Status: **draft of 2026-12-31, waiting for approval.** It replaces "3.0 = steps 6 + 7" in the tables above.
+Status: **approved 2026-12-31; 2.6 is being made.** It replaces "3.0 = steps 6 + 7" in the tables above.
 
 ### What is left
 
@@ -277,7 +277,7 @@ What gets better with it (all of this is like that today):
 | Windows starts `mkcert.exe` as administrator from the user's folder, where any program can exchange it | `mkcert` runs as the user; only adding the certificate is done as administrator |
 | Windows starts the downloaded Microsoft runtime as administrator after reading the name in its certificate, not whether the signature fits the file | Windows itself checks the signature, on a copy nobody can exchange |
 | Linux installs fnm, Mailpit and the portable PHP as root without comparing a checksum | Compared where the makers publish one; otherwise it is said |
-| Linux without the password-less mode starts the servers as root, with settings the user can edit, also at boot | See decision 2 |
+| Linux without the password-less mode starts the servers as root, with settings the user can edit, also at boot | Always as the user (decision 2) |
 
 OpenLiteSpeed runs as root by design. Before its code moves it gets a test with the real server, on GitHub's machines only.
 
@@ -305,10 +305,10 @@ A BHServe that belongs to root itself (some WSL and server installs) keeps worki
    reviews of 2.4 and 2.5 only looked at correct behaviour.
 4. Updating is tested from 2.5 and from the version before, with password-less mode on and off, with a restart.
 
-### Decisions needed
+### Decided (2026-12-31)
 
-1. **Three versions (2.6, 2.7, 3.0) or all in one 3.0?** Recommended: three.
-2. **Linux: nginx and PHP always as the user?** Recommended: yes. The first start asks for the password once and sets it up,
+1. **Three versions:** 2.6, 2.7, 3.0.
+2. **Linux: nginx and PHP always run as the user** (comes with 2.7). The first start asks for the password once and sets it up,
    as macOS does. In return any program on that computer may use the ports from 80 on. Where the system refuses the setting,
    it stays as today.
 
