@@ -68,8 +68,8 @@ impl Run {
     }
     /// Under the lock. The mark some editors put before UTF-8 goes: PHP takes it for a part of the first line.
     fn save_ini(&self, ini: &Path, was: &str, new: &str) -> Result<(), String> {
-        let marked = files::bytes(ini).is_ok_and(|b| win_ini::raw(&b).starts_with(MARK));
-        if new == was && !marked { Ok(()) } else { save(ini, new) }
+        let marked = || files::bytes(ini).is_ok_and(|b| win_ini::raw(&b).strip_prefix(MARK) == Some(was));
+        if new == was && !marked() { Ok(()) } else { save(ini, new) }
     }
 
     /// Before every start. Only a missing runtime stops it: PHP also runs without the rest.

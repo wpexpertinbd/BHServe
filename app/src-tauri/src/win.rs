@@ -50,24 +50,26 @@ static ASKED: AtomicU32 = AtomicU32::new(0);
 /// What still has to come back, in this order.
 static BACK: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
 
-/// The end was cancelled: start what ran, and what an earlier cancelled end had not got to yet.
-fn bring_back(ran: Vec<Vec<String>>, asked: u32) {
-    let again = || ASKED.load(SeqCst) != asked;
+/// The end was cancelled: start what ran, and what an earlier cancelled end had not got to yet. Several can wait here, and
+/// an earlier stop can be the last to finish: each does all there is, one after the other.
+fn bring_back(ran: Vec<Vec<String>>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if let Ok(mut back) = BACK.lock() {
         let earlier: Vec<_> = back.drain(..).filter(|w| !ran.contains(w)).collect();
         *back = ran.into_iter().chain(earlier).collect();
     }
+    let _one = ONE.lock();
     while let Some(words) = BACK.lock().ok().and_then(|b| b.first().cloned()) {
-        if again() {
-            return;
+        let asked = ASKED.load(SeqCst);
+        if ENDING.load(SeqCst) {
+            return; // when this end is cancelled too, the next one goes on here
         }
         run_hidden(&words.join(" "), Duration::from_secs(60));
-        if let Ok(mut back) = BACK.lock() {
-            // Asked in the meantime: Windows may have ended it again.
-            if again() {
-                return;
+        // Asked in the meantime: Windows may have ended it again. It is started once more.
+        if ASKED.load(SeqCst) == asked {
+            if let Ok(mut back) = BACK.lock() {
+                back.retain(|w| *w != words);
             }
-            back.retain(|w| *w != words);
         }
     }
 }
@@ -136,8 +138,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // Cancelled: what was stopped comes back, and a later end may stop it again.
                 ENDING.store(false, SeqCst);
                 if let Some(stop) = g.take() {
-                    let asked = ASKED.load(SeqCst);
-                    std::thread::spawn(move || bring_back(stop.join().unwrap_or_default(), asked));
+                    std::thread::spawn(move || bring_back(stop.join().unwrap_or_default()));
                 }
             }
             0
