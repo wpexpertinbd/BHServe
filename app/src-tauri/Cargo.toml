@@ -26,6 +26,7 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
 
 [dependencies]
 bhserve-core = { path = "../../crates/bhserve-core" }
+bhserve-admin = { path = "../../crates/bhserve-admin" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"

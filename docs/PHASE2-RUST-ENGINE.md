@@ -247,6 +247,51 @@ Still open, all of it like before 2.6:
 
 Tests: `engine/tests/commands.sh` and `windows/tests/commands.ps1` (needs BHServe's ports free).
 
+## Step 6, second part (version 2.7): where the cut is
+
+**`bhserve-admin`** (`crates/bhserve-admin`) is the only program of ours that runs as administrator. The engine, bash or
+Rust, always runs as the user. For a step that needs the administrator it asks for one or more *tasks*.
+
+### The tasks
+
+| System | Tasks |
+| --- | --- |
+| Linux | `names NAME…`, `dns on TLD`, `dns off`, `ports on`, `ports off`, `boot on`, `boot off`, `trust`, `package install\|update\|remove KEY`, `service start\|stop\|restart KEY`, `ioncube X.Y…`, `web start`, `ols sites …`, `update NAME SIGNATURE` |
+| macOS | `ports on HTTP HTTPS`, `ports off`, `dns on TLD`, `dns off` |
+| Windows | `names +NAME… -NAME…`, `trust CERTIFICATE`, `runtime` |
+
+- Several tasks go in one call, with `+` between them: the first setup needs one password, however long the installation
+  takes. A task that fails does not hold up the next one; a line `@@task N ok|fail` says how each ended.
+- Every word is checked against the list before the first task starts. Anything else: nothing is done at all.
+- Whom it works for: `SUDO_UID`, else `PKEXEC_UID` (both set by the system's own programs, not by the caller). Neither: root
+  itself, for a BHServe that belongs to root.
+- What it needs from the user's folder it reads *as the user* (`trust`: the certificate). It writes nothing there.
+- `update` gets the package through its input, copies it into a folder of root, and checks our signature **there**. The name
+  is part of what is signed, so an older version can't be passed off as a new one.
+
+### Who asks for the password
+
+| Where | How |
+| --- | --- |
+| The app (macOS, Linux) | The engine asks the app through a connection only its own child has (`BHSERVE_ASK`). The app starts `pkexec` or the macOS password window. So the window comes only when a step really needs it, and polkit remembers the approval for the app, as before |
+| A terminal | `sudo bhserve-admin …` |
+| `sudo bhserve …`, an old boot unit, an older app that is still open after an update | The engine notices that it is root for somebody else and starts `bhserve-admin as-user`: this starts the engine again **as the user** and stays as the one it can ask |
+| Windows | The engine starts `bhserve-admin.exe` with the system's own prompt, as before |
+
+### What changes for the user on Linux
+
+- nginx, Apache and PHP always run as the user. The first start asks for the password once (`ports on`).
+- Where the system refuses the port setting, `web start` starts nginx as the user with one single right more: to use ports
+  below 1024 (`CAP_NET_BIND_SERVICE`). It asks for the password at every start, as today, but nginx is never root.
+- Start with the computer runs as the user. An old boot unit is replaced the first time it runs.
+- ionCube's file is kept in a folder of root. Today root's own `php` would load it from the user's folder.
+
+### What goes from the old code
+
+Everything in `engine/platform-linux.sh` that runs a program with `$SUDO` or expects to be root, the root half of the DNS and
+port code in `engine/bhserve`, `windows/src/BHServe.Elevate`, and the lists in the app of what needs a password.
+There is no old code to fall back on for this part: if `bhserve-admin` is missing or blocked, a message says so.
+
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
 Status: **approved 2026-12-31; 2.6.0 released 2026-12-31, next is 2.7.** It replaces "3.0 = steps 6 + 7" in the tables above.

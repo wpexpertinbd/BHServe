@@ -18,29 +18,11 @@ pub const RELEASES_PAGE: &str = "https://github.com/wpexpertinbd/BHServe/release
 /// Every official installer lives under this prefix. Being on GitHub is not enough: anyone can
 /// publish a release in their own repository.
 pub const ASSET_PREFIX: &str = "https://github.com/wpexpertinbd/BHServe/releases/download/";
-const LABEL: &[u8] = b"BHServe release installer v1\0";
 /// Automatic checks hit GitHub at most once per 30 min (unauthenticated API = 60 requests/hour/IP).
 pub const AUTO_CHECK_MIN_SECS: u64 = 30 * 60;
 const MAX_INSTALLER: u64 = 1_000_000_000;
 
-/// BiswasHost's update-signing public key (Ed25519). The private half never leaves the publisher's Mac.
-pub const SIGNING_KEY: [u8; 32] = include!("update_key.in");
-
-pub fn signed_message(name: &str, sha256: &[u8; 32]) -> Vec<u8> {
-    let mut m = LABEL.to_vec();
-    m.extend_from_slice(name.as_bytes());
-    m.push(0);
-    m.extend_from_slice(sha256);
-    m
-}
-
-pub fn signature_ok(name: &str, sha256: &[u8; 32], sig_b64: &str) -> bool {
-    use base64::Engine;
-    let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(sig_b64.trim()) else { return false };
-    let Ok(sig) = ed25519_dalek::Signature::from_slice(&raw) else { return false };
-    let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(&SIGNING_KEY) else { return false };
-    key.verify_strict(&signed_message(name, sha256), &sig).is_ok()
-}
+pub use bhserve_admin::signature::{signature_ok, signed_message, SIGNING_KEY};
 
 /// Numeric, component-wise; a pre-release suffix is ignored; rubbish counts as zero (no update).
 pub fn is_newer(candidate: &str, current: &str) -> bool {

@@ -242,6 +242,7 @@ name = "bhserve"
 version = "2.6.0"
 dependencies = [
  "base64 0.22.1",
+ "bhserve-admin",
  "bhserve-core",
  "ed25519-dalek",
  "glib",
@@ -258,6 +259,18 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "bhserve-admin"
+version = "2.6.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
  "windows-sys 0.61.2",
 ]
 
