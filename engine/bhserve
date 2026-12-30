@@ -1925,11 +1925,15 @@ site_install_wordpress(){
   bh_get wordpress "$root" "$db" || rc=$?
   [ "$rc" = 64 ] || return 0   # it said why; the site itself is there
   if [ -f "$root/wp-load.php" ]; then ok "WordPress already present"; return 0; fi
+  # Only BHServe's own first page may go, or WordPress' own from a try that was cut off.
+  if [ -e "$root/index.php" ] && ! grep -qE 'BHServe default page|wp-blog-header\.php' "$root/index.php"; then
+    no "the site is there, but not WordPress: $root/index.php belongs to another site, nothing was changed"; return 0
+  fi
   hdr "Downloading WordPress (latest)"
   local tmp; tmp="$(mktemp -d)"
   if ! curl -fsSL https://wordpress.org/latest.zip -o "$tmp/wp.zip"; then warn "WP download failed"; rm -rf "$tmp"; return 0; fi
   unzip -q "$tmp/wp.zip" -d "$tmp" || { warn "WP unzip failed"; rm -rf "$tmp"; return 0; }
-  cp -R "$tmp/wordpress/." "$root/"
+  cp -R "$tmp/wordpress/." "$root/" || { warn "WordPress could not be copied to $root"; rm -rf "$tmp"; return 0; }
   rm -f "$root/index.php.bhserve" 2>/dev/null || true
   rm -rf "$tmp"
   ok "WordPress extracted to $root"

@@ -356,7 +356,10 @@ pub fn adminer(home: &Path, dir: &Path) -> Result<Option<String>, String> {
     let mongo = adminer_driver(&new, &driver);
     // The driver of another version would break the page: it goes first and comes last.
     let (had, before) = (dir.join("mongo.php"), work.0.join("before.php"));
-    let kept = fs::copy(&had, &before).is_ok();
+    let kept = had.is_file();
+    if kept {
+        fs::copy(&had, &before).map_err(|e| format!("{} can't be read: {e}", had.display()))?;
+    }
     delete(&had)?;
     if let Err(why) = put(&new, &dir.join("adminer.php")) {
         return Err(if kept { put(&before, &had).err().map_or(why.clone(), |also| format!("{why}; and {also}")) } else { why });

@@ -60,6 +60,7 @@ wp() {
 }
 t "WordPress, with a difficult password" wp
 t "WordPress is not put over another site" 'mkdir "$H/w"; echo mine > "$H/w/index.php"; run new real_site_install_wordpress "$H/w" shop | grep "belongs to another site"; [ "$(ls "$H/w")" = index.php ] && [ "$(cat "$H/w/index.php")" = mine ]'
+t "the old code: WordPress is not put over another site" 'mkdir "$H/w"; echo mine > "$H/w/index.php"; run old real_site_install_wordpress "$H/w" shop | grep "belongs to another site"; [ "$(ls "$H/w")" = index.php ] && [ "$(cat "$H/w/index.php")" = mine ]'
 t "ionCube" 'both ioncube php_ioncube; nothing_left'
 t "WordPress that can't be downloaded: the site goes on" 'mkdir "$H/w"; wrong gone latest.zip real_site_install_wordpress "$H/w" shop | grep -q "not WordPress"; [ -z "$(ls "$H/w")" ] && nothing_left'
 t "half of WordPress is not WordPress" 'mkdir "$H/w"; wrong half latest.zip real_site_install_wordpress "$H/w" shop; [ -z "$(ls "$H/w")" ] && nothing_left'
