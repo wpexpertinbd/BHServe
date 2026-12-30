@@ -48,12 +48,14 @@ pub fn program(key: &str) -> Option<(&'static str, &'static str)> {
 /// Which to try, one after the other. `version`: of PHP, and the series of the PostgreSQL databases that are there. An update never goes
 /// back to the version named here.
 pub fn sources(key: &str, version: &str, installed: bool) -> Result<Vec<Source>, String> {
+    // The installed one can be newer than the version named here, and its databases too.
+    let unknown = || format!("the newest version of {key} can't be found out (no connection?), nothing was changed");
     let newest = |found: Option<String>, known: &str, address: &dyn Fn(&str) -> Source| {
         let mut v: Vec<Source> = found.iter().map(|n| address(n)).collect();
-        if found.as_deref() != Some(known) && (v.is_empty() || !installed) {
+        if found.as_deref() != Some(known) && !installed {
             v.push(address(known));
         }
-        v
+        if v.is_empty() { Err(unknown()) } else { Ok(v) }
     };
     let github = |repo: &str, fits: &dyn Fn(&str) -> bool, else_: Source| -> Vec<Source> {
         match github(repo, fits) {
@@ -66,12 +68,13 @@ pub fn sources(key: &str, version: &str, installed: bool) -> Result<Vec<Source>,
     Ok(match key {
         "nginx" => {
             let page = text("https://nginx.org/en/download.html").unwrap_or_default();
-            newest(highest(after(&page, "nginx-")), "1.27.4", &|v| Source::new(format!("https://nginx.org/download/nginx-{v}.zip")))
+            newest(highest(after(&page, "nginx-")), "1.27.4", &|v| Source::new(format!("https://nginx.org/download/nginx-{v}.zip")))?
         }
         "apache" => {
             let page = text("https://www.apachelounge.com/download/").unwrap_or_default();
             let known = "VS18/binaries/httpd-2.4.68-260617-Win64-VS18.zip".to_string();
-            vec![Source::new(format!("https://www.apachelounge.com/download/{}", apache(&page).unwrap_or(known)))]
+            let link = apache(&page).or_else(|| (!installed).then_some(known)).ok_or_else(unknown)?;
+            vec![Source::new(format!("https://www.apachelounge.com/download/{link}"))]
         }
         "php" => vec![php(&json("https://windows.php.net/downloads/releases/releases.json")?, version)?],
         "mariadb" => {
@@ -80,27 +83,32 @@ pub fn sources(key: &str, version: &str, installed: bool) -> Result<Vec<Source>,
             match found {
                 Some(f) if installed || f.url == known.url => vec![f],
                 Some(f) => vec![f, known],
+                None if installed => return Err(unknown()),
                 None => vec![known],
             }
         }
         "mysql" => newest(end_of_life("mysql", ""), "9.7.1", &|v| {
             let series: Vec<&str> = v.split('.').take(2).collect();
             Source::new(format!("https://dev.mysql.com/get/Downloads/MySQL-{}/mysql-{v}-winx64.zip", series.join(".")))
-        }),
+        })?,
         // The number behind the version is the maker's build; 1 is the usual one.
         "postgresql" => {
             let address = |v: &str| Source::new(format!("https://get.enterprisedb.com/postgresql/postgresql-{v}-1-windows-x64-binaries.zip"));
             if version.is_empty() {
-                newest(end_of_life("postgresql", ""), "16.4", &address)
+                newest(end_of_life("postgresql", ""), "16.4", &address)?
             } else {
                 // PostgreSQL 19 can't open the databases of 18: an update stays in its series.
                 vec![address(&end_of_life("postgresql", version).ok_or_else(|| format!("the newest PostgreSQL {version} is unknown (no connection?)"))?)]
             }
         }
-        "mongodb" => vec![json("https://downloads.mongodb.org/current.json").ok().and_then(|all| mongodb(&all)).unwrap_or_else(|| {
-            Source::new("https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-9.0.9.zip")
-                .with(Some("ca8fc7941378a7a18aeffcdf02761b13da0d5affc87972354e42fcdb4463efb8"))
-        })],
+        "mongodb" => {
+            let known = || {
+                Source::new("https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-9.0.9.zip")
+                    .with(Some("ca8fc7941378a7a18aeffcdf02761b13da0d5affc87972354e42fcdb4463efb8"))
+            };
+            let found = json("https://downloads.mongodb.org/current.json").ok().and_then(|all| mongodb(&all));
+            vec![found.or_else(|| (!installed).then(known)).ok_or_else(unknown)?]
+        }
         "redis" => github("tporadowski/redis", &|n| n.starts_with("redis-x64") && n.ends_with(".zip"), Source::new(
             "https://github.com/tporadowski/redis/releases/download/v5.0.14.1/Redis-x64-5.0.14.1.zip",
         ).with(Some("018ea18a35876383cbb5f4cd0258adfc87747cf9d619bce1cf73a2e36f720ccf"))),

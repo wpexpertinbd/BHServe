@@ -78,11 +78,10 @@ public static class Php
         if (dll is null)
         {
             // A stale/partial cache dir (InstallIoncube early-returns when the dir exists) can lack this
-            // version's DLL — e.g. an interrupted extract, or an AV that quarantined the file. Purge the
-            // cache and download the bundle fresh, ONCE, before giving up.
+            // version's DLL — e.g. an interrupted extract, or an AV that quarantined the file. Download the
+            // bundle fresh, ONCE, before giving up; the old one stays until then, other versions use it.
             log($"ionCube {vc} cache is missing the PHP {version} loader — re-downloading the bundle");
-            try { Directory.Delete(loadersDir, true); } catch { }
-            loadersDir = Downloader.InstallIoncube(vc).GetAwaiter().GetResult();
+            loadersDir = Downloader.InstallIoncube(vc, again: true).GetAwaiter().GetResult();
             dll = FindDll(loadersDir, version);
         }
         if (dll is null)

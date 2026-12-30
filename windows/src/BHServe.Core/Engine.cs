@@ -216,6 +216,12 @@ public sealed class Engine
         NeedInit();
         if (string.IsNullOrEmpty(tool)) throw new BhException("usage: bhserve update <tool>");
         var cfg = Config.Load();
+        if (tool == "all")
+        {
+            // One by one: each server stops for its own update only. The same ones as "install all".
+            foreach (var t in new[] { "nginx", $"php@{cfg.DefaultPhp}", "mariadb", "mkcert" }) Update(t);
+            return;
+        }
         var again = new List<Action>();
         Downloader.BeforeSwap = () =>
         {

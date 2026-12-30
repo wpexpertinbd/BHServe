@@ -21,4 +21,5 @@ site_install_wordpress(){ echo "wordpress in $1 with $2"; }   # the real one dow
 # Nothing in a test may become root or install something, also where sudo needs no password (GitHub).
 sudo(){ echo "sudo in a test: $*" >&2; return 1; }; SUDO=sudo; _apt(){ return 1; }; _apt_update_once(){ return 1; }; ols_install(){ return 1; }
 if [ "$(uname)" = Linux ]; then hosts_sync_all(){ :; }; _bh_other_user(){ return 1; }; fi
+PATH="${T_BIN:+$T_BIN:}$PATH"   # a test's own curl; the engine sets PATH itself on Linux
 "${T_ARGS[@]}"

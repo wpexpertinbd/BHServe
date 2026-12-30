@@ -31,7 +31,8 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         ["install", "php", v] if is_php_key(&format!("php@{v}")) => format!("php-{v}"),
         ["install", key] if *key != "php" && program(key).is_some() => key.to_string(),
         ["ioncube", vc @ ("vc15" | "vc16" | "vc17")] => format!("ioncube-{vc}"),
-        [what @ "phpmyadmin", _] | [what @ ("adminer" | "adminer-mongo"), _] | [what @ "wordpress", _, _] | [what @ "php-mongodb", _, _, _] => what.to_string(),
+        ["adminer" | "adminer-mongo", _] => "adminer".into(),
+        [what @ "phpmyadmin", _] | [what @ "wordpress", _, _] | [what @ "php-mongodb", _, _, _] => what.to_string(),
         ["node", "list"] => String::new(),
         ["node", "install" | "default" | "uninstall", v] if !v.starts_with('-') => "node".into(),
         _ => return None,
@@ -54,7 +55,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
         (_, ["adminer-mongo", dir]) => fetch::adminer_mongo(home, Path::new(dir)),
         (_, ["wordpress", root, database]) => {
             // An address, not a name: Windows tries IPv6 first for "localhost" and waits for it on every page.
-            fetch::wordpress(home, Path::new(root), database, &settings(home).root_password, Some("127.0.0.1"))
+            fetch::wordpress(home, Path::new(root), database, &settings(home).root_password, Some("127.0.0.1")).map(drop)
         }
         (_, ["php-mongodb", file, sha, to]) => php_mongodb(home, file, sha, Path::new(to), &what),
         (_, ["node", words @ ..]) => node(ctx, words),
@@ -74,10 +75,9 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
     let folder = if version.is_empty() { PathBuf::from(key) } else { Path::new(key).join(version) };
     let place = Place::new(&home.join("bin").join(&folder));
     place.mend()?;
-    let update = place.dir.is_dir();
     let installed = Machine::new(ctx).find(&folder.to_string_lossy(), exe).is_some();
-    // The databases that are there say which PostgreSQL can open them.
-    let series = if key == "postgresql" { files::text(home.join("pgdata").join("PG_VERSION")) } else { None };
+    let update = installed || place.dir.is_dir();
+    let series = if key == "postgresql" { postgresql_series(&home.join("pgdata"))? } else { None };
     let work = Work::new(home, name)?;
     let mut tries = sources(key, series.as_deref().unwrap_or(version).trim(), installed)?;
     let mut why = Vec::new();
@@ -103,6 +103,21 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
         ready()?;
     }
     place.swap(&place.fresh)
+}
+/// The databases that are there say which PostgreSQL can open them. None: there are none.
+fn postgresql_series(data: &Path) -> Result<Option<String>, String> {
+    if list(data)?.is_empty() {
+        return Ok(None);
+    }
+    let series = files::text(data.join("PG_VERSION")).map(|v| v.trim().to_string()).filter(|v| fetch::is_version(v));
+    series.map(Some).ok_or_else(|| format!("{} doesn't say which PostgreSQL its databases need, nothing was changed", data.display()))
+}
+/// What is in a folder; nothing when it is not there. What can't be read is an error: it would be lost without a word.
+fn list(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
+    match fs::read_dir(dir).and_then(|all| all.collect::<Result<Vec<_>, _>>()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        done => done.map_err(|e| format!("{} can't be read: {e}", dir.display())),
+    }
 }
 fn ready() -> Done {
     say("ready");
@@ -159,15 +174,17 @@ fn php(old: &Path, new: &Path) -> Done {
         return fs::write(&own, win_ini::for_new_build(&fs::read(&ini).map_err(failed)?, &has)).map_err(failed);
     }
     if !own.exists() {
-        if let Ok(text) = fs::read_to_string(new.join("php.ini-development")) {
-            fs::write(&own, win_ini::first(&text)).map_err(failed)?;
+        match fs::read(new.join("php.ini-development")) {
+            Ok(text) => fs::write(&own, win_ini::first(&String::from_utf8_lossy(&text))).map_err(failed)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(e)),
         }
     }
     Ok(())
 }
 /// The DLLs that are not in the new folder.
 fn take_along(from: &Path, to: &Path, wanted: &dyn Fn(&str) -> bool) -> Done {
-    for f in fs::read_dir(from).into_iter().flatten().flatten() {
+    for f in list(from)? {
         let (name, dest) = (f.file_name().to_string_lossy().to_lowercase(), to.join(f.file_name()));
         if name.ends_with(".dll") && wanted(&name) && !dest.exists() {
             fetch::make_folder(Some(to))?;
@@ -199,7 +216,7 @@ fn python_packages(old: &Path, new: &Path) -> Done {
     }
     for part in ["Lib\\site-packages", "Scripts"] {
         let (from, to) = (old.join(part), new.join(part));
-        for f in fs::read_dir(&from).into_iter().flatten().flatten() {
+        for f in list(&from)? {
             let (path, dest) = (f.path(), to.join(f.file_name()));
             // pip is newer in the new build; its folders must not be there twice.
             let pip = path.is_dir() && f.file_name().to_string_lossy().to_lowercase().starts_with("pip");

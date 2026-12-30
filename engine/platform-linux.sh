@@ -1043,7 +1043,10 @@ if [ "$(id -u)" = 0 ]; then bh_db_more=(--or-old yes); else bh_db_more=(--sudo "
 bh_get_ask(){
   if _bh_other_user; then
     _bh_own_home
-    case "$*" in *" -- wordpress "*) _bh_own_folder "${5:-}" ;; esac   # an OpenLiteSpeed site's folder was just made by root
+    case "$*" in *" -- wordpress "*) 
+      _bh_own_folder "${5:-}"   # an OpenLiteSpeed site's folder was just made by root
+      _bh_as_owner test -w "${5:-}" || return 64 ;;   # outside the user's home it stays root's: the old code can write there
+    esac
   fi
   _bh_as_owner env BHSERVE_HOME="$BH_HOME" "$bh_new" _get "$@" </dev/null
 }

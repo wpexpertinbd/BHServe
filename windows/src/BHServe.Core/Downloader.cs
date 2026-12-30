@@ -117,7 +117,9 @@ public static class Downloader
     }
 
     /// <summary>Called right before an installed tool is replaced: its processes have to end, or Windows keeps the files locked.</summary>
-    public static Action? BeforeSwap;
+    public static Action? BeforeSwap { get => _beforeSwap.Value; set => _beforeSwap.Value = value; }
+    /// <summary>Of this operation only: the app can run two at once.</summary>
+    private static readonly AsyncLocal<Action?> _beforeSwap = new();
 
     /// <summary>Install or update a tool: the new files are made beside the old ones, checked, and only then take
     /// their place. When any step fails the old ones stay (or come back).</summary>
@@ -638,10 +640,10 @@ public static class Downloader
     /// loader imports php8.dll. The plain `ioncube_loaders_win_<vc>_x86-64.zip` is the TS bundle,
     /// whose loader imports php8ts.dll and fails to load into NTS PHP (LoadLibrary error 126).
     /// Cached under a `nonts-<vc>` dir so an old (TS) `<vc>` cache is never reused.</summary>
-    public static async Task<string> InstallIoncube(string vc)
+    public static async Task<string> InstallIoncube(string vc, bool again = false)
     {
         var dir = Path.Combine(Paths.Bin, "ioncube", $"nonts-{vc}");
-        if (Directory.Exists(Path.Combine(dir, "ioncube"))) return dir;   // already extracted
+        if (!again && Directory.Exists(Path.Combine(dir, "ioncube"))) return dir;   // already extracted
         if (New("ioncube", vc)) return dir;
         var url = $"https://downloads.ioncube.com/loader_downloads/ioncube_loaders_win_nonts_{vc}_x86-64.zip";
         var zip = await DownloadToTmp(url, $"ioncube_nonts_{vc}.zip");

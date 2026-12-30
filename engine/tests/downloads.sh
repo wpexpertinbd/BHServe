@@ -32,7 +32,7 @@ esac ;; esac; fi
 if [ -n "$to" ]; then cat "$f" > "$to"; else cat "$f"; fi
 C
 chmod +x "$T/bin/curl"
-PATH="$T/bin:$PATH"
+export T_BIN="$T/bin"
 wrong() { FAKE="$1" AT="$2" run new "${@:3}"; }
 K=0; JOBS=()
 t() { case "$1" in *"${ONLY:-}"*) ;; *) return 0 ;; esac; K=$((K+1)); ( out="$(set -e; use "$K"; eval "$2" 2>&1)"; rc=$?; if [ "$rc" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1"; echo "$out" | tail -12; fi ) > "$T/result$K" 2>&1 & JOBS+=($!); }
@@ -59,6 +59,7 @@ wp() {
   diff -r "$H/by-old" "$H/w"; grep DB_PASSWORD "$H/w/wp-config.php"; grep -qF "'a\\'b\\\\c&/\$1 x'" "$H/w/wp-config.php"; nothing_left
 }
 t "WordPress, with a difficult password" wp
+t "WordPress is not put over another site" 'mkdir "$H/w"; echo mine > "$H/w/index.php"; run new real_site_install_wordpress "$H/w" shop | grep "belongs to another site"; [ "$(ls "$H/w")" = index.php ] && [ "$(cat "$H/w/index.php")" = mine ]'
 t "ionCube" 'both ioncube php_ioncube; nothing_left'
 t "WordPress that can't be downloaded: the site goes on" 'mkdir "$H/w"; wrong gone latest.zip real_site_install_wordpress "$H/w" shop | grep -q "not WordPress"; [ -z "$(ls "$H/w")" ] && nothing_left'
 t "half of WordPress is not WordPress" 'mkdir "$H/w"; wrong half latest.zip real_site_install_wordpress "$H/w" shop; [ -z "$(ls "$H/w")" ] && nothing_left'

@@ -355,8 +355,12 @@ pub fn adminer(home: &Path, dir: &Path) -> Result<Option<String>, String> {
     adminer_page(&new)?;
     let mongo = adminer_driver(&new, &driver);
     // The driver of another version would break the page: it goes first and comes last.
-    delete(&dir.join("mongo.php"))?;
-    put(&new, &dir.join("adminer.php"))?;
+    let (had, before) = (dir.join("mongo.php"), work.0.join("before.php"));
+    let kept = fs::copy(&had, &before).is_ok();
+    delete(&had)?;
+    if let Err(why) = put(&new, &dir.join("adminer.php")) {
+        return Err(if kept { put(&before, &had).err().map_or(why.clone(), |also| format!("{why}; and {also}")) } else { why });
+    }
     Ok(mongo.and_then(|()| put(&driver, &dir.join("mongo.php"))).err())
 }
 pub fn adminer_mongo(home: &Path, dir: &Path) -> Result<(), String> {
@@ -376,8 +380,13 @@ pub fn put(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-/// WordPress into a site's folder. `host`: another name for the database's computer.
-pub fn wordpress(home: &Path, root: &Path, database: &str, password: &str, host: Option<&str>) -> Result<(), String> {
+/// WordPress into a site's folder. `host`: another name for the database's computer. Ok(true): it wrote wp-config.php.
+pub fn wordpress(home: &Path, root: &Path, database: &str, password: &str, host: Option<&str>) -> Result<bool, String> {
+    // BHServe's own first page goes, and WordPress' from a try that was cut off; another one is a site of the user.
+    let index = root.join("index.php");
+    if fs::symlink_metadata(&index).is_ok() && !has(&index, "BHServe default page") && !has(&index, "wp-blog-header.php") {
+        return Err(format!("{} belongs to another site, nothing was changed", index.display()));
+    }
     let work = Work::new(home, "wordpress")?;
     let zip = work.0.join("wp.zip");
     file("https://wordpress.org/latest.zip", &zip, As::BHServe)?;
@@ -388,12 +397,16 @@ pub fn wordpress(home: &Path, root: &Path, database: &str, password: &str, host:
     rename(&last, &aside).map_err(|_| "the WordPress download is not complete".to_string())?;
     copy_into(&new, root, true)?;
     let config = root.join("wp-config.php");
-    if let (Ok(sample), false) = (fs::read_to_string(root.join("wp-config-sample.php")), config.exists()) {
+    let own = !config.exists();
+    if own {
+        let sample = fs::read_to_string(new.join("wp-config-sample.php")).map_err(|e| format!("WordPress' sample settings can't be read: {e}"))?;
         // Without an answer the sample's own words stay: WordPress then makes keys of its own.
         let keys = text("https://api.wordpress.org/secret-key/1.1/salt/").unwrap_or_default();
-        fs::write(&config, wp_config(&sample, database, password, host, &keys)).map_err(|e| format!("could not write {}: {e}", config.display()))?;
+        let made = work.0.join("wp-config.php");
+        fs::write(&made, wp_config(&sample, database, password, host, &keys)).map_err(|e| format!("could not write {}: {e}", made.display()))?;
+        put(&made, &config)?;
     }
-    put(&aside, &root.join("wp-load.php"))
+    put(&aside, &root.join("wp-load.php")).map(|()| own)
 }
 
 fn wp_config(sample: &str, database: &str, password: &str, host: Option<&str>, keys: &str) -> String {
@@ -413,10 +426,10 @@ fn wp_config(sample: &str, database: &str, password: &str, host: Option<&str>, k
         text.push_str(&if line.contains("'password_here'") {
             line.replace("'password_here'", &password)
         } else {
-            let line = line.replace("database_name_here", database).replace("username_here", "root");
             match host {
+                _ if line.contains("database_name_here") => line.replace("database_name_here", database),
                 Some(h) if line.contains("DB_HOST") => line.replace("localhost", h),
-                _ => line,
+                _ => line.replace("username_here", "root"),
             }
         });
     }

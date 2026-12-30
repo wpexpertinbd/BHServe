@@ -116,9 +116,9 @@ fn wordpress(home: &Path, root: &Path, database: &str) -> Done {
         f if f.is_file() => files::text(&f).ok_or("the saved root password can't be read")?,
         _ => String::new(),
     };
-    fetch::wordpress(home, root, database, password.trim_end_matches('\n'), None).map_err(|e| format!("the site is there, but not WordPress: {e}"))?;
+    let own = fetch::wordpress(home, root, database, password.trim_end_matches('\n'), None).map_err(|e| format!("the site is there, but not WordPress: {e}"))?;
     ok(&format!("WordPress extracted to {}", root.display()));
-    ok("wrote wp-config.php — visit the site and just set the title + admin user");
+    ok(if own { "wrote wp-config.php — visit the site and just set the title + admin user" } else { "the wp-config.php that was there is kept" });
     Ok(())
 }
 
@@ -233,7 +233,7 @@ impl Node<'_> {
     }
     fn ask(&self, args: &[&str]) -> Result<String, String> {
         let out = self.fnm(args)?.stderr(Stdio::null()).output().map_err(|e| format!("fnm can't be started: {e}"))?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("fnm {} failed", args.join(" "))) }
     }
     /// Its own words are shown while it works.
     fn show(&self, args: &[&str]) -> Result<bool, String> {
