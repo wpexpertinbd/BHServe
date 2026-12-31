@@ -1,30 +1,29 @@
-//! Databases on macOS and Linux: listing, making, deleting, passwords. The old engine calls it with what it knows about
-//! this computer, and the password in BHSERVE_DB_PASSWORD:
-//!   bhserve-engine _db --user U --mysql FILE --psql FILE --createdb FILE --dropdb FILE -- create shop --engine mysql
+//! Databases on macOS and Linux: listing, making, deleting, passwords. The commands around it are in `db_commands.rs`.
 //!
 //! It works through the databases' own clients. Neither a password nor SQL (it can hold one) is ever put on a command
 //! line, which other programs can read: SQL goes through the client's input, passwords through its environment.
 
 use crate::change::Change;
 use crate::db_rules::{engine, text, valid, Engine};
-use crate::{half, tools, Ctx, Output};
+use crate::{half, tools, Ctx};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const NEEDS_SERVER: &str = "(is the server running?)";
 
-/// What the old engine knows about this computer.
-struct Computer {
-    user: String,
-    mysql: String,
-    psql: String,
-    createdb: String,
-    dropdb: String,
+/// The databases' own programs on this computer.
+#[derive(Default)]
+pub struct Computer {
+    pub user: String,
+    pub mysql: String,
+    pub psql: String,
+    pub createdb: String,
+    pub dropdb: String,
     /// Linux: the words before the client's name that make it the system's administrator ("sudo -n").
-    sudo: Vec<String>,
+    pub sudo: Vec<String>,
     /// PHP with the MongoDB extension, the folder with its settings, and mongo-admin.php. Empty: no MongoDB here.
-    mongo: Vec<String>,
+    pub mongo: Vec<String>,
 }
 
 /// What a program said, and whether it was content.
@@ -59,7 +58,7 @@ fn talk(mut c: Command, input: &str) -> Said {
     }
 }
 
-/// Ready to print, in the old engine's look.
+/// Ready to print.
 #[derive(Default)]
 struct Answer(String);
 
@@ -80,9 +79,9 @@ impl Answer {
 type Done = Result<Answer, Refused>;
 
 /// The message for the user, and what the database's own program said about it.
-struct Refused {
-    why: String,
-    said: String,
+pub struct Refused {
+    pub why: String,
+    pub said: String,
 }
 impl<T: Into<String>> From<T> for Refused {
     fn from(why: T) -> Refused {
@@ -194,10 +193,7 @@ impl<'a> Mysql<'a> {
 
 /// The socket the server itself says it listens on. None: it does not run, or lets us not in.
 pub fn socket(ctx: &Ctx, client: &str, user: &str) -> Option<String> {
-    let computer = Computer {
-        user: user.into(), mysql: client.into(), psql: String::new(), createdb: String::new(), dropdb: String::new(),
-        sudo: Vec::new(), mongo: Vec::new(),
-    };
+    let computer = Computer { user: user.into(), mysql: client.into(), ..Computer::default() };
     let said = Mysql::open(ctx, &computer).ok()?.run("SHOW VARIABLES LIKE 'socket';");
     said.out.split_whitespace().nth(1).filter(|s| s.starts_with('/')).map(str::to_string)
 }
@@ -248,20 +244,8 @@ struct Db<'a> {
 }
 
 impl Db<'_> {
-    /// Is there a login of this name that BHServe or the server needs? It then never belongs to a database.
-    fn needed_login(&self, engine: Engine, name: &str) -> bool {
-        let needed: &[&str] = match engine {
-            Engine::Mysql => &["root", "mysql", &self.computer.user],
-            Engine::Postgres => &["postgres", &self.computer.user],
-            Engine::Mongo => &[],
-        };
-        needed.iter().any(|n| n.eq_ignore_ascii_case(name))
-    }
     fn may_get_password(&self, engine: Engine, name: &str) -> Result<(), Refused> {
-        if self.needed_login(engine, name) {
-            return Err(format!("'{name}' is also a login the database server or BHServe needs, so this database can't have a user with a password of its own — choose another name").into());
-        }
-        Ok(())
+        if needed_login(&self.computer.user, engine, name) { Err(no_password_for(name).into()) } else { Ok(()) }
     }
 
     fn list(&self, json: bool) -> Done {
@@ -381,7 +365,7 @@ impl Db<'_> {
                 let m = Mysql::open(self.ctx, &self.computer).map_err(|r| Refused { why: failed.clone(), said: r.said })?;
                 check(m.run(&format!("DROP DATABASE IF EXISTS `{name}`;")), &failed)?;
                 let forgotten = self.forget(&m, name);
-                let a = if self.needed_login(engine, name) {
+                let a = if needed_login(&self.computer.user, engine, name) {
                     a.ok(format!("dropped mysql db '{name}' (the login '{name}' stays: BHServe needs it)"))
                 } else {
                     check(m.run(&format!("DROP USER IF EXISTS '{name}'@'localhost';")), &format!("the database '{name}' is dropped, but its user is not"))?;
@@ -506,7 +490,7 @@ impl Db<'_> {
 
     /// root's password, and the copy phpMyAdmin and Adminer log in with: both or none.
     fn root_password(&self, socket: &str, template: &str) -> Done {
-        // The copy is one line of text for the old engine too.
+        // The copy is one line of text.
         if self.password.contains(['\n', '\r', '\0']) {
             return Err("the root password must not contain a line break".into());
         }
@@ -535,74 +519,61 @@ impl Db<'_> {
     }
 }
 
-/// None: not a command that has moved, the old engine does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let split = args.iter().position(|a| a == "--")?;
-    let (options, rest) = args.split_at(split);
-    let option = |name: &str| options.windows(2).find_map(|w| matches!(w, [n, _] if n == name).then(|| w.last().cloned())?);
-    let list = |name: &str| -> Vec<String> { option(name).unwrap_or_default().split('\n').filter(|w| !w.is_empty()).map(str::to_string).collect() };
-    let computer = Computer {
-        user: option("--user")?,
-        mysql: option("--mysql")?,
-        psql: option("--psql")?,
-        createdb: option("--createdb")?,
-        dropdb: option("--dropdb")?,
-        sudo: option("--sudo").unwrap_or_default().split_whitespace().map(str::to_string).collect(),
-        mongo: list("--mongo"),
-    };
-    let words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
-    let refused = |r: Refused| {
-        let mut o = Output::error(&r.why);
-        if !r.said.trim().is_empty() {
-            o.stderr = format!("{}\n", r.said.trim_end()).into_bytes();
-        }
-        o
-    };
-    let password = match std::env::var("BHSERVE_DB_PASSWORD") {
-        Err(std::env::VarError::NotUnicode(_)) => return Some(refused("the password has characters that are not valid text (UTF-8)".into())),
-        p => p.unwrap_or_default(),
-    };
+/// One of the words below. What comes back is ready to print.
+pub fn run(ctx: &Ctx, computer: Computer, password: String, words: &[&str]) -> Result<String, Refused> {
     let db = Db { ctx, computer, password };
-    let reading = matches!(words.as_slice(), ["list" | "root-status", ..]);
     // As for the files: one change at a time, and none while another command deletes a site with its database.
-    let _one = if reading { None } else {
-        let by = option("--by").unwrap_or_default();
-        match half::lock(ctx) {
-            Ok(f) => match half::removing(ctx, &by) {
-                Some(site) => return Some(refused(half::being_removed(&site).into())),
-                None => Some(f),
-            },
-            Err(e) => return Some(refused(format!("another change of BHServe can't be waited for: {e}").into())),
+    let _one = if matches!(words, ["list" | "root-status", ..]) { None } else {
+        let one = half::lock(ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
+        if let Some(site) = half::removing(ctx) {
+            return Err(half::being_removed(&site).into());
         }
+        Some(one)
     };
-    // The names are checked here in any case: the old code does not do it.
-    if let ["create" | "passwd" | "drop", name, e] = words.as_slice() {
-        let checked = engine(e).map_err(Refused::from).and_then(|e| valid(e, name).map_err(Refused::from).and_then(|()| {
-            if words.first() == Some(&"drop") || db.password.is_empty() { Ok(()) } else { db.may_get_password(e, name) }
-        }));
-        if let Err(r) = checked {
-            return Some(refused(r));
-        }
-    }
-    if let ["site-new" | "site-drop", _, name] = words.as_slice() {
-        if let Err(r) = valid(Engine::Mysql, name) {
-            return Some(refused(r.into()));
-        }
-    }
-    let done = match words.as_slice() {
+    match words {
         ["list"] => db.list(false),
         ["list", "--json"] => db.list(true),
-        ["create", name, e] => engine(e).map_err(Refused::from).and_then(|e| db.create(e, name)),
-        ["passwd", name, e] => engine(e).map_err(Refused::from).and_then(|e| db.set_password(e, name)),
-        ["drop", name, e] => engine(e).map_err(Refused::from).and_then(|e| db.drop(e, name)),
+        ["create", name, e] => db.create(engine(e)?, name),
+        ["passwd", name, e] => db.set_password(engine(e)?, name),
+        ["drop", name, e] => db.drop(engine(e)?, name),
         ["root-status"] => db.root_status(),
         ["root-ready"] => db.root_ready(),
         ["root-passwd", socket, template] => db.root_password(socket, template),
         ["site-new", site, name] => db.site_new(site, name),
         ["site-drop", site, name] => db.site_drop(site, name),
-        _ => return None,
+        ["mongo-series"] => check(db.computer.mongo(&["series"], ""), "MongoDB's data could not be changed to the new format").map(|_| Answer::default()),
+        _ => Err(format!("BHServe does not know this step: db {}", words.join(" ")).into()),
+    }
+    .map(|a| a.0)
+}
+
+/// Does MariaDB or MySQL let us in?
+pub fn opens(ctx: &Ctx, computer: &Computer) -> bool {
+    Mysql::open(ctx, computer).is_ok()
+}
+
+/// Before anything is started or asked for: can a database of this name be made, changed or deleted at all?
+pub fn may(user: &str, words: &[&str], password: bool) -> Result<(), String> {
+    let [verb @ ("create" | "passwd" | "drop"), name, e] = words else { return Ok(()) };
+    let e = engine(e)?;
+    valid(e, name)?;
+    if *verb != "drop" && password && needed_login(user, e, name) {
+        return Err(no_password_for(name));
+    }
+    Ok(())
+}
+
+/// Is there a login of this name that BHServe or the server needs? It then never belongs to a database.
+fn needed_login(user: &str, engine: Engine, name: &str) -> bool {
+    let needed: &[&str] = match engine {
+        Engine::Mysql => &["root", "mysql", user],
+        Engine::Postgres => &["postgres", user],
+        Engine::Mongo => &[],
     };
-    Some(done.map_or_else(refused, |a| Output::text(a.0)))
+    needed.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+fn no_password_for(name: &str) -> String {
+    format!("'{name}' is also a login the database server or BHServe needs, so this database can't have a user with a password of its own — choose another name")
 }
 
 #[cfg(test)]

@@ -1,15 +1,15 @@
-//! The BHServe engine in Rust. One area at a time moves here from `engine/bhserve` (bash, macOS and Linux) and
-//! `windows/src` (C#); see docs/PHASE2-RUST-ENGINE.md. Moved so far: reading the status and the logs, saving
-//! the settings, adding, changing and removing a site, databases, the logins of phpMyAdmin and Adminer, starting and
-//! stopping what needs no administrator. The files named `win_…` are the Windows ones.
+//! The BHServe engine. The files named `win_…` are the Windows ones; docs/PHASE2-RUST-ENGINE.md says how it came here
+//! from bash and C#.
 //!
 //! Rules of this crate:
 //! - Reading changes nothing: no file is written, no server started.
 //! - It runs inside the app, so it must not panic (the lints in Cargo.toml).
-//! - What it does not know, it does not guess: [`read`] answers `None` and the old engine does the work.
+//! - What it does not know, it does not guess.
 
 #[cfg(unix)]
 mod admin;
+#[cfg(unix)]
+mod app_commands;
 #[cfg(unix)]
 mod certs;
 mod change;
@@ -17,9 +17,13 @@ mod change;
 mod commands;
 #[cfg(unix)]
 mod db;
+#[cfg(unix)]
+mod db_commands;
 mod db_rules;
 mod fetch;
 mod files;
+#[cfg(unix)]
+mod follow;
 mod logs;
 #[cfg(unix)]
 mod packages;
@@ -42,6 +46,8 @@ mod site;
 #[cfg(unix)]
 mod site_change;
 #[cfg(unix)]
+mod site_commands;
+#[cfg(unix)]
 mod site_remove;
 #[cfg(unix)]
 mod sites;
@@ -50,9 +56,13 @@ mod processes;
 #[cfg(unix)]
 mod programs;
 #[cfg(unix)]
+mod tool_commands;
+#[cfg(unix)]
 mod tools;
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+mod usage;
 #[cfg(unix)]
 mod versions;
 #[cfg(unix)]
@@ -150,8 +160,7 @@ pub fn api(ctx: &Ctx) -> Result<Value, String> {
     return windows::api(ctx);
 }
 
-/// Can this program answer the command? Only as a normal user: work with administrator rights stays with the old
-/// engine until its own step.
+/// Does this command only read? Never as root for somebody else.
 fn moved(ctx: &Ctx, args: &[String]) -> bool {
     let verb = args.first().map(String::as_str).unwrap_or_default();
     #[cfg(unix)]
@@ -161,45 +170,23 @@ fn moved(ctx: &Ctx, args: &[String]) -> bool {
     return matches!((ctx, verb), (_, "api" | "logs"));
 }
 
-/// The file half of a command that changes something: only the old engine asks for it (see `half.rs`), never the app,
-/// and never as root.
-pub fn files(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    #[cfg(unix)]
-    return if unix::is_foreign_root(&ctx.home) { None } else { half::run(ctx, args) };
-    #[cfg(windows)]
-    return win_sites::run(ctx, args);
+/// Steps of the commands that are still in C# (bhserve.exe asks for them). None: not known here.
+#[cfg(windows)]
+pub fn step(ctx: &Ctx, kind: &str, args: &[String]) -> Option<Output> {
+    match kind {
+        "_files" => win_sites::run(ctx, args),
+        "_db" => win_db::run(ctx, args),
+        "_run" => win_run::run(ctx, args),
+        "_get" => win_get::run(ctx, args),
+        _ => None,
+    }
 }
 
-/// The database commands: only the old engine asks for them (see `db.rs`), and never as root.
-pub fn databases(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    #[cfg(unix)]
-    return if unix::is_foreign_root(&ctx.home) { None } else { db::run(ctx, args) };
-    #[cfg(windows)]
-    return win_db::run(ctx, args);
-}
-
-/// Starting and stopping: only the old engine asks for it (see `programs.rs`), and never as root.
-pub fn programs(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    #[cfg(unix)]
-    return if unix::is_foreign_root(&ctx.home) { None } else { programs::run(ctx, args) };
-    #[cfg(windows)]
-    return win_run::run(ctx, args);
-}
-
-/// Downloads: only the old engine asks for them (see `get.rs`, `win_get.rs`). As root only for root's own BHServe: in the
-/// folder of a user, a link he made would lead root somewhere else.
-pub fn downloads(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    #[cfg(unix)]
-    return if unix::is_foreign_root(&ctx.home) { None } else { get::run(ctx, args) };
-    #[cfg(windows)]
-    return win_get::run(ctx, args);
-}
-
-/// Whole commands that change something, done from the first word to the last (see `commands.rs`): its exit code. Only as
-/// a program of its own, never inside the app, and never as root. It prints by itself.
+/// A command that changes something, done from the first word to the last (see `commands.rs`): its exit code. Only as a
+/// program of its own, never inside the app. It prints by itself. None: [`read`] answers it.
 pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
     #[cfg(unix)]
-    return if unix::is_foreign_root(&ctx.home) { None } else { commands::run(ctx, args) };
+    return commands::run(ctx, args);
     #[cfg(windows)]
     return win_all::run(ctx, args);
 }
@@ -211,7 +198,13 @@ pub fn session_ends(ctx: &Ctx, ends: &dyn Fn() -> bool) -> Vec<Vec<String>> {
     win_all::session_ends(ctx, ends)
 }
 
-/// Answer a reading command, or None: the old engine has to do it.
+/// As root it works for root's own BHServe only: in the folder of a user, a link they made would lead root somewhere else.
+#[cfg(unix)]
+pub fn refused(ctx: &Ctx) -> Option<Output> {
+    unix::is_foreign_root(&ctx.home).then(|| Output::error("BHServe does not run as root for another user — run it without sudo"))
+}
+
+/// Answer a command that only reads. None: this one changes something.
 pub fn read(ctx: &Ctx, args: &[String]) -> Option<Output> {
     if !moved(ctx, args) {
         return None;
@@ -222,7 +215,7 @@ pub fn read(ctx: &Ctx, args: &[String]) -> Option<Output> {
             Ok(v) => Output::text(format!("{v}\n")),
             Err(e) => Output::error(&e),
         }),
-        "logs" => logs::run(ctx, rest),
+        "logs" => Some(logs::run(ctx, rest)),
         #[cfg(unix)]
         "status" => Some(unix::status(ctx)),
         #[cfg(unix)]

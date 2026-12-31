@@ -1,21 +1,17 @@
 #!/bin/bash
-# The old engine (bash) and the new one (Rust, crates/bhserve-core) must answer the same: the same command in the same
+# What only reads: the last engine that was a shell script and today's must answer the same. The same command in the same
 # scratch folder, then text and exit code are compared (JSON: its content). Reads only; nothing outside the folder.
 #   cargo build -p bhserve-core && engine/tests/compare.sh      (macOS and Linux)
 #   engine/tests/compare.sh --here                              also compares the status of this user's own BHServe
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
-# Linux has no old engine any more since 2.7: there OLD_ENGINE is the "engine" folder of version 2.6.0.
-OLD_ENGINE="${OLD_ENGINE:-$([ "$(uname)" = Linux ] || echo "$ROOT/engine")}"
-[ -n "$OLD_ENGINE" ] || { echo "SKIP  no old engine to compare with (OLD_ENGINE)"; exit 0; }
 export LC_ALL=C   # both sort names by their bytes then
 T="$(mktemp -d)" && [ -d "$T" ] && T="$(cd "$T" && pwd -P)" || { echo "no temporary folder"; exit 1; }
 PIDS=()
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null; wait 2>/dev/null; rm -rf "${T:?}"' EXIT
-# Alone in a folder: beside bhserve-engine it would ask the new engine.
-mkdir "$T/old-engine" && cp "$OLD_ENGINE"/{bhserve,platform-linux.sh} "$T/old-engine/" || exit 1
-OLD() { /bin/bash "$T/old-engine/bhserve" "$@"; }
+. "$ROOT/engine/tests/old-engine.sh"
+OLD() { /bin/bash "$T/script/bhserve" "$@"; }
 FAIL=0; O="$T"   # O: where the two answers go
 
 json_equal() { python3 - "$1" "$2" <<'PY'
@@ -139,13 +135,6 @@ for j in ${JOBS[@]+"${JOBS[@]}"}; do wait "$j"; done
 yes "nothing was written" '! find "$T" -path "*/written/*" | grep -q .'
 copies_done
 
-# The old engine's hand-over: 0 and 1 are answers, anything else means it does the work itself.
-F="$T/front"; mkdir "$F"; cp "$T/old-engine/bhserve" "$T/old-engine/platform-linux.sh" "$F/"; ln -s "$F/bhserve" "$T/linked"
-front() { printf '#!/bin/sh\n%s\n' "$1" > "$F/bhserve-engine"; chmod +x "$F/bhserve-engine"; /bin/bash "$T/linked" logs --list > "$T/answer" 2>/dev/null; C=$?; }
-front 'echo "new $*"';         yes "the new engine is asked, also through a link" '[ $C = 0 ] && [ "$(cat "$T/answer")" = "new logs --list" ]'
-front 'echo no; exit 1';       yes "its error is the answer"                      '[ $C = 1 ] && [ "$(cat "$T/answer")" = no ]'
-for end in 'exit 64' 'kill -9 $$'; do front "$end"; yes "the old one answers after '$end'" '[ $C = 0 ] && [ "$(cat "$T/answer")" = "[]" ]'; done
-
 copy 'printf "nginx\nphp@8.4\nredis\n" > "$H/config/enabled"' "chosen auto-start" api
 copy ': > "$H/config/enabled"' "nothing starts by itself" api
 for p in php php@8.4 9.9 ""; do
@@ -163,5 +152,4 @@ same "a log outside the folder is refused" logs ../config/bhserve.json; same "th
 # Wanted differences
 echo '{ "tld": "test", ' > "$H/config/bhserve.json"
 yes "a damaged settings file is named (bash printed JSON nobody could read)" '! "$NEW" api > "$T/new" && grep -q "bhserve.json is damaged" "$T/new"'
-yes "a command that has not moved is not answered" '"$NEW" site rm plain > "$T/new" 2>&1; [ $? = 64 ] && [ ! -s "$T/new" ] && [ -f "$S/plain.conf" ]'
 [ "$FAIL" = 0 ] && echo "all equal"; exit $FAIL

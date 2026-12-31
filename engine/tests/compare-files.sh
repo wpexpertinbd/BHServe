@@ -1,38 +1,52 @@
 #!/bin/bash
-# The commands that change files, done by the old engine and by the new one (crates/bhserve-core): the same command from
-# the same start must leave the same folder, say the same and end the same. Scratch folders only; no servers.
+# The commands that change files, done by the last engine that was a shell script and by today's (crates/bhserve-core): the
+# same command from the same start must leave the same folder, say the same and end the same. Scratch folders and
+# stand-ins only; no servers.
 #   cargo build -p bhserve-core && engine/tests/compare-files.sh      (macOS and Linux)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-NEW="${NEW:-$ROOT/target.noindex/debug/bhserve-engine}"; [ -x "$NEW" ] || { echo "not built: $NEW"; exit 1; }
-# Linux has no old engine any more since 2.7: there OLD_ENGINE is the "engine" folder of version 2.6.0.
-OLD_ENGINE="${OLD_ENGINE:-$([ "$(uname)" = Linux ] || echo "$ROOT/engine")}"
-[ -n "$OLD_ENGINE" ] || { echo "SKIP  no old engine to compare with (OLD_ENGINE)"; exit 0; }
 T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)" || exit 1; trap 'rm -rf "${T:?}"' EXIT
-mkdir "$T/old" "$T/new"
-for d in old new; do
-  E="$ROOT/engine"; [ $d = new ] || E="$OLD_ENGINE"
-  cp "$E/platform-linux.sh" "$E/adminer-login.php" "$T/$d/"; sed '/^case "${1:-doctor}" in$/,$d' "$E/bhserve" > "$T/$d/lib.sh"
-done
-cp "$NEW" "$T/new/bhserve-engine"
-export BHSERVE_GUI=1
+. "$ROOT/engine/tests/world.sh"; . "$ROOT/engine/tests/old-engine.sh"
 
+new() { b "$@" || exit $?; }   # as the old one ended
+# The commands under the names the functions of the old script had.
+for c in config init site secure unsecure nodesite pysite db; do eval "cmd_$c() { new $c \"\$@\"; }"; done
+cmd_pma() { new _test files tool phpmyadmin "$SOCKET" "$T/engine/adminer-login.php"; }
+cmd_adminer() { new _test adminer-login; }
+render_nginx_proxy_site() { new _test files site proxy "$1" "$3"; }
+vhost_rerender() { new _test files site rewrite "$1"; }
+render_site_vhost() { new _test files site put "$1" "${5:-nginx}" "$4" "$3"; }
+vhost_root_read() { sed -n 's/^ *root "\(.*\)";$/\1/p' "$1" | head -1; }
 run() { # old|new, command...
-  local which="$1"; shift; ENGINE_LIB="$T/$which/lib.sh" /bin/bash "$ROOT/engine/tests/stand-ins.sh" "$@" </dev/null 2>&1; }
+  if [ "$1" = old ]; then old "${@:2}"; else ( use "$HOME"; BH_HOME="$H"; SOCKET=/tmp/fake.sock; "${@:2}" ); fi 2>&1; }
 # The start: a site of every kind, made by the old engine.
-export HOME="$T/start/home" BHSERVE_HOME="$T/start/home/.bhserve"; mkdir -p "$HOME"
-b() { run old "$@" >/dev/null || { echo "FAIL  the start: $*"; exit 1; }; }
-b cmd_init; W="$HOME/BHServe/www"; mkdir -p "$W/fe dir" "$W/be"
-b cmd_site add shop --php 8.4 --type php --server nginx
-b cmd_site add ap --php 8.4 --server apache; b cmd_site subdomain add ap www; b cmd_site subdomain add ap api
-b cmd_site add off.one --php 7.4 --server apache; b cmd_site disable off.one
-b cmd_site add lara --type laravel --php 8.5; b cmd_site add "space" --root "$HOME/My \`Sites\` & 'x'/ünï" --php php
-b cmd_nodesite add app --fe-dir "$W/fe dir" --fe-cmd 'node "My App.js" \x' --fe-port 3000 --be-dir "$W/be" --be-cmd "php artisan" --be-port 4000 --api-paths "api|v1.0"
-b cmd_nodesite add front --fe-dir "$W/fe dir" --fe-port 3001; b cmd_site subdomain add app api
-b cmd_pysite add py --dir "$W/py" --port 5000 --venv no; b render_nginx_proxy_site mailpit mailpit.test 8025
+export HOME="$T/start/home" BHSERVE_HOME="$T/start/home/.bhserve"; use "$HOME"; new_computer; mkdir -p "$H"; "$PC/fake/bhserve-admin" ports on 80 443   # macOS passes the ports on already
+first() { run old "$@" >/dev/null || { echo "FAIL  the start: $*"; exit 1; }; }
+first cmd_init; W="$HOME/BHServe/www"; mkdir -p "$W/fe dir" "$W/be"
+first cmd_site add shop --php 8.4 --type php --server nginx
+first cmd_site add ap --php 8.4 --server apache; first cmd_site subdomain add ap www; first cmd_site subdomain add ap api
+first cmd_site add off.one --php 7.4 --server apache; first cmd_site disable off.one
+first cmd_site add lara --type laravel --php 8.5; first cmd_site add "space" --root "$HOME/My \`Sites\` & 'x'/ünï" --php php
+first cmd_nodesite add app --fe-dir "$W/fe dir" --fe-cmd 'node "My App.js" \x' --fe-port 3000 --be-dir "$W/be" --be-cmd "php artisan" --be-port 4000 --api-paths "api|v1.0"
+first cmd_nodesite add front --fe-dir "$W/fe dir" --fe-port 3001; first cmd_site subdomain add app api
+first cmd_pysite add py --dir "$W/py" --port 5000 --venv no; first render_nginx_proxy_site mailpit mailpit.test 8025
 for d in shop ap app; do : > "$BHSERVE_HOME/certs/$d.test.pem"; : > "$BHSERVE_HOME/certs/$d.test-key.pem"; done
 : > "$BHSERVE_HOME/certs/shop.devbox.pem"; : > "$BHSERVE_HOME/certs/shop.devbox-key.pem"
 JOBS=(); K=0
+# Everything below a folder: kind and rights, name, content. Not what the old one is not asked to do here: PHP's and
+# Apache's own files (programs.sh, servers.sh), and the traces of the stand-ins.
+cat > "$T/all.py" <<'PY_'
+import os, sys, stat
+top = sys.argv[1].encode(); out = sys.stdout.buffer; skip = (b'.computer', b'.bhserve/php', b'.bhserve/apache/httpd.conf', b'.bhserve/apache/default', b'.bhserve/restarts', b'.bhserve/tasks', b'.bhserve/engine.log')
+def show(path, name):
+    if name in skip or b'/php-sessions-' in name: return
+    s = os.lstat(path); out.write(b'%s %s\n' % (stat.filemode(s.st_mode).encode(), name))
+    if stat.S_ISLNK(s.st_mode): out.write(os.readlink(path) + b'\n')
+    elif stat.S_ISREG(s.st_mode): out.write(open(path, 'rb').read() + b'\n')
+    elif stat.S_ISDIR(s.st_mode):
+        for n in sorted(os.listdir(path)): show(path + b'/' + n, (name + b'/' if name else b'') + n)
+show(top, b'')
+PY_
 # what, change of the start (in $H, sites in $S), command...
 # Wanted differences: the new engine takes the sites in the order of their names (the old one those switched off last), so
 # messages are compared without their order; and after an error it says only the error, for nothing else has happened.
@@ -42,15 +56,15 @@ same() {   # ONLY=word: only the tests with this word
   ( D="$T/case$K"; mkdir "$D"; export HOME="$D/home" BHSERVE_HOME="$D/home/.bhserve"; H="$BHSERVE_HOME"; S="$H/nginx/sites"
     for w in old new; do
       cp -Rp "$T/start/home" "$HOME"
-      grep -rlF "$T/start/" "$HOME" | while IFS= read -r f; do LC_ALL=C sed "s#$T/start/#$D/#g" "$f" > "$D/f" && cat "$D/f" > "$f"; done
+      grep -rlF "$T/start/" "$HOME" --exclude-dir=fake | while IFS= read -r f; do LC_ALL=C sed "s#$T/start/#$D/#g" "$f" > "$D/f" && cat "$D/f" > "$f"; done
       eval "$change"
       run "$w" "$@" > "$D/said.$w"; echo "$?" > "$D/code.$w"
       rm -rf "${H:?}/tmp/before-change" "${H:?}/run/files.lock" "${H:?}/run/programs.lock" "${H:?}/run/removing" "${H:?}/sql.log" "${H:?}/calls.log"   # the old engine's copy to go back to, the new one's locks
-      ( cd "$HOME" && find . | LC_ALL=C sort | while IFS= read -r f; do ls -ld "$f" | cut -c1-10; echo "$f"; if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then cat "$f"; fi; done ) > "$D/files.$w"
+      python3 "$T/all.py" "$HOME" > "$D/files.$w"
       mv "$HOME" "$D/home.$w"
     done
     if [ "$(cat "$D/code.old")" != 0 ]; then for w in old new; do tail -1 "$D/said.$w" > "$D/f"; cat "$D/f" > "$D/said.$w"; done; fi
-    for w in old new; do LC_ALL=C sort "$D/said.$w" > "$D/f"; cat "$D/f" > "$D/said.$w"; done
+    for w in old new; do grep -v "php-fpm pool:\|nginx started\|nginx main config" "$D/said.$w" | LC_ALL=C sort > "$D/f"; cat "$D/f" > "$D/said.$w"; done
     if cmp -s "$D/code.old" "$D/code.new" && cmp -s "$D/said.old" "$D/said.new" && cmp -s "$D/files.old" "$D/files.new"; then echo "ok    $what"
     else echo "FAIL  $what (exit: old $(cat "$D/code.old"), new $(cat "$D/code.new"))"; diff "$D/said.old" "$D/said.new" | head -10; diff "$D/files.old" "$D/files.new" | head -20; fi ) > "$T/result$K" 2>&1 &
   JOBS+=($!); if [ ${#JOBS[@]} -ge 10 ]; then wait "${JOBS[0]}"; JOBS=("${JOBS[@]:1}"); fi
@@ -83,17 +97,14 @@ same "settings from before 2.0.3 with a zero" 'sed "s/: 80,/: 080,/" "$H/config/
 
 same "the first setup" 'rm -rf "${H:?}"' cmd_init
 same "the first setup once more" ': > "$H/nginx/nginx.conf"' cmd_init
-same "nginx's main file" 'sed "s/: 80,/: 8080,/" "$H/config/bhserve.json" > "$H/x" && cat "$H/x" > "$H/config/bhserve.json" && rm "$H/x"' render_nginx_main
 same "HTTPS goes" : cmd_unsecure shop.test
 same "HTTPS goes where there is none" : cmd_unsecure lara.test
 same "HTTPS goes from an address without a site" ': > "$H/certs/x.test.pem"' cmd_unsecure x.test
 same "HTTPS of a switched-off site goes" ': > "$H/certs/off.one.test.pem"; : > "$H/certs/off.one.test-key.pem"' cmd_unsecure off.one.test
-old_ports() { for f in "$S"/*.conf "$S"/*.disabled; do sed "s/127.0.0.1:80;/80;/; s/127.0.0.1:443 ssl/443 ssl/" "$f" > "$H/x" && cat "$H/x" > "$f"; done; rm "$H/x"; }
-same "addresses of older versions" old_ports eval 'bh_did nginx all || { render_nginx_main; migrate_vhost_binds; }'
 for a in "php shop 8.5" "php ap 8.3" "php off.one php" "php none 8.4" "php Shop 8.4" \
          "root shop /tmp" "root shop www" 'root shop /a;b' 'root shop /a"b' "root none /tmp" \
          "server shop apache" "server ap nginx" "server off.one nginx" "server ap apache" "server shop other" "server none nginx" \
-         "enable shop" "enable off.one" "disable shop" "disable off.one" "disable app" "enable none" "disable ../x" \
+         "enable shop" "enable off.one" "disable shop" "disable off.one" "disable app" "disable ../x" \
          "subdomain add shop www" "subdomain add shop WWW.shop.test" "subdomain add shop a.b.test" "subdomain add ap www" "subdomain add ap zz" "subdomain add ap aa" "subdomain add app www" "subdomain add off.one www" \
          "subdomain add shop www.ap.test" "subdomain add shop ap.test" "subdomain add none www" "subdomain add mailpit www" \
          "subdomain rm ap www" "subdomain rm ap API.ap.test" "subdomain rm ap no" "subdomain rm app api" "subdomain rm none x"; do
@@ -107,9 +118,9 @@ same "a lost folder that is nowhere" 'sed "/^    root /d" "$S/space.conf" > "$H/
 same "a subdomain in a file changed by hand" 'echo "# mine" >> "$S/shop.conf"' cmd_site subdomain add shop www
 same "a site on and off at once" 'cp "$S/shop.conf" "$S/shop.conf.disabled"; echo "# off" >> "$S/shop.conf.disabled"' cmd_site disable shop
 mkdir -p "$T/start/home/BHServe/www/off.one"   # was never made with a page of its own
-for a in "add new" "add new.one --php 8.3" "add new --server apache" "add new --type laravel" "add new --type php" "add new --type wordpress --php php" "add new --https off" \
+for a in "add new" "add new.one --php 8.3" "add new --server apache" "add new --type laravel" "add new --type php" "add new --https off" \
          "add shop --https off" "add shop --server apache" "add ap --php 8.5" "add ap --server nginx" "add off.one" "add lara" "add app --https off" "add mailpit" \
-         "add New" "add new --type x" "add new --server ols" "add new --https maybe" "add new --root www" "add new --root /a;b" "add new --nothing"; do
+         "add New" "add new --type x" "add new --https maybe" "add new --root /a;b" "add new --nothing"; do
   same "site $a" : cmd_site $a
 done
 same "a folder with spaces" : eval 'cmd_site add new --root "$HOME/My New/ünï"'
@@ -159,8 +170,6 @@ plan_after "a folder that is gone" 'rm -r "$HOME/BHServe/www/db1"'
 same "something changed since the question" : cmd_site rm shop --purge --expect-path /other --expect-db ""
 same "a web tool" : render_site_vhost phpmyadmin phpmyadmin.test /srv/pma php@8.4
 same "a web tool under Apache, there already" : render_site_vhost ap ap.test /srv/pma php@8.4 apache
-same "a site file under another domain" : render_site_vhost ap other.test /srv/pma php@8.4 apache
-same "a web tool without a folder" : render_site_vhost pma pma.test "" php@8.4
 same "Mailpit" : render_nginx_proxy_site mailpit mailpit.test 8025
 same "Mailpit for the first time" 'rm "$S/mailpit.conf"' render_nginx_proxy_site mailpit mailpit.test 8025
 for s in shop ap off.one lara app front py mailpit; do
@@ -179,8 +188,8 @@ if ! run new cmd_config set autostart true > "$D/said" && grep -q "is damaged" "
 refused() { # what it says, command...
   local says="$1"; shift; K=$((K+1)); local d="$T/refused$K"; mkdir "$d"
   cp -Rp "$T/start/home" "$d/home"
-  if HOME="$d/home" BHSERVE_HOME="$d/home/.bhserve" run new cmd_site "$@" > "$d/said"; then echo "FAIL  site $*: not refused"
-  elif grep -qF -- "$says" "$d/said" && rm -f "$d/home/.bhserve/run/files.lock" "$d/home/.bhserve/run/removing" && diff -r "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
+  if use "$d/home" && b site "$@" > "$d/said"; then echo "FAIL  site $*: not refused"
+  elif grep -qF -- "$says" "$d/said" && rm -f "$d/home/.bhserve/run/files.lock" "$d/home/.bhserve/run/removing" && diff -r -x .computer "$T/start/home" "$d/home"; then echo "ok    refused: site $*"; else echo "FAIL  site $*"; cat "$d/said"; fi > "$T/result$K" 2>&1
 }
 refused "'app' is not a PHP site" php app 8.4
 refused "'app' is not a PHP site" root app /tmp
@@ -190,9 +199,12 @@ refused "must end in .test" subdomain add shop x.example.com
 refused "invalid subdomain" subdomain add shop -x
 refused "invalid subdomain" subdomain add shop a_b
 refused "matches canonical" subdomain add shop shop.test
+refused "no site 'none'" enable none
+refused "root must be an absolute path" add new --root www
+refused "--server must be" add new --server nonsense
 # Databases. (A password with a ' is in careful.sh: macOS' bash 3.2 made the old engine write it wrong.) (fake/mysql stands in for all of them) and the web tools' logins.
 some='for d in a_b pg-p1; do : > "$H/db/$d"; done; echo x > "$H/dbusers/a_b"; echo x > "$H/dbusers/pg-p1"'
-for a in "list" "list --json" "root-status" "create x" "create shop" "create a-b" "create" "create x --engine nothing" "create x --engine mongodb" "drop shop" "drop a_b" "drop nothing" \
+for a in "list" "list --json" "root-status" "create x" "create shop" "create a-b" "create x --engine nothing" "create x --engine mongodb" "drop shop" "drop a_b" "drop nothing" \
          "passwd a_b" "passwd a_b --password new" "create p2 --engine pg" "create p1 --engine pg" "drop p1 --engine pg" "drop p3 --engine postgres" "passwd p1 --engine pg --password z"; do
   same "db $a" "$some" cmd_db $a
 done

@@ -1,7 +1,5 @@
 //! Starting and stopping what runs as the user on macOS and Linux: PHP, Node and Python apps, and the servers of
-//! [`crate::servers`]. The old engine calls it
-//! with what it knows about this computer, and carries out the `next` lines (see [`crate::report`]):
-//!   bhserve-engine _run --prefix P --user U --group G -- node start shop
+//! [`crate::servers`]. What has to happen next is in its report (see [`crate::report`]).
 //!
 //! A program is only stopped when it is surely ours: its command line names our folder, or it began at the time that
 //! was written down when we started it.
@@ -11,14 +9,14 @@ use crate::processes::{ask, birth_text, children, everything, output_of, Listen,
 use crate::report::Report;
 use crate::sites::write;
 use crate::unix::{app_settings, php_label};
-use crate::{files, settings, Ctx, Output};
+use crate::{files, settings};
 use std::fs::{File, OpenOptions};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// What the old engine knows about this computer.
+/// What this computer has.
 pub(crate) struct Computer {
     pub prefix: String,
     pub user: String,
@@ -52,7 +50,7 @@ impl Computer {
             group: word(&["-gn"]),
             nginx: state.program("nginx"),
             apache: state.program("httpd"),
-            cloudflared: format!("{prefix}/bin/cloudflared"),
+            cloudflared: if cfg!(target_os = "macos") { format!("{prefix}/bin/cloudflared") } else { state.home().join("bin/cloudflared").to_string_lossy().into_owned() },
             mailpit: if state.is_installed("mailpit") { state.program("mailpit") } else { String::new() },
             fpm: String::new(),
             socket: String::new(),
@@ -64,55 +62,6 @@ impl Computer {
 /// Said to the user already.
 pub(crate) struct Failed;
 pub(crate) type Done = Result<(), Failed>;
-
-/// None: not a command that has moved, the old engine does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let split = args.iter().position(|a| a == "--")?;
-    let (options, rest) = args.split_at(split);
-    let option = |name: &str| options.windows(2).find_map(|w| matches!(w, [n, _] if n == name).then(|| w.last().cloned())?);
-    let more = |name: &str| option(name).unwrap_or_default();
-    let computer = Computer {
-        prefix: option("--prefix")?, user: option("--user")?, group: option("--group")?,
-        fpm: more("--fpm"), mailpit: more("--mailpit"), socket: more("--socket"),
-        nginx: more("--nginx"), apache: more("--apache"), cloudflared: more("--cloudflared"),
-    };
-    let words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
-    let mut r = Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer, report: Report::default(), lock: None };
-    let known = matches!(words.as_slice(), ["node" | "python", "start" | "stop", _] | ["php", "start" | "stop" | "write", _]
-        | ["apache", "start" | "stop" | "reload" | "write"] | ["nginx", "start" | "stop" | "reload"] | ["tunnel", "start" | "stop", _]);
-    if !known {
-        return None;
-    }
-    let done = match crate::files::lock(&ctx.home, "programs.lock") {
-        Err(e) => {
-            r.report.no(format!("another start or stop can't be waited for: {e}"));
-            Err(Failed)
-        }
-        Ok(one) => { r.lock = Some(one); match words.as_slice() {
-            ["apache", "start"] => r.apache_start(),
-            ["apache", "stop"] => r.apache_stop(),
-            ["apache", "reload"] => r.apache_reload(),
-            ["apache", _] => r.apache_write(),
-            ["nginx", "start"] => r.nginx_start(),
-            ["nginx", "stop"] => r.nginx_stop(),
-            ["nginx", _] => r.nginx_reload(),
-            ["tunnel", "start", name] => r.tunnel_start(name),
-            ["tunnel", _, name] => r.tunnel_stop(name),
-            ["node", "start", name] => r.node_start(name),
-            ["node", _, name] => r.node_stop(name),
-            ["python", "start", name] => r.python_start(name),
-            ["python", _, name] => r.python_stop(name),
-            [_, verb, key] if settings::is_php_key(key) => match *verb {
-                "start" => r.php_start(key),
-                "stop" => r.php_stop(key),
-                _ => r.php_write(key),
-            },
-            [_, _, key] => r.refuse(format!("unknown PHP version: {key}")),
-            _ => Err(Failed),
-        } }
-    };
-    Some(Output { code: i32::from(done.is_err()), stdout: r.report.into_text().into_bytes(), stderr: Vec::new() })
-}
 
 /// One folder deep and nothing else: the name becomes part of file names.
 pub(crate) fn is_name(name: &str) -> bool {
@@ -143,7 +92,7 @@ impl Run<'_> {
 
     // ── apps ────────────────────────────────────────────────────────────────
 
-    fn app_file(&mut self, folder: &str, kind: &str, name: &str) -> Result<String, Failed> {
+    pub(crate) fn app_file(&mut self, folder: &str, kind: &str, name: &str) -> Result<String, Failed> {
         let text = is_name(name).then(|| files::text(self.home.join(folder).join(format!("{name}.json")))).flatten();
         text.ok_or_else(|| {
             let _ = self.refuse(format!("no {kind} site: {}", if name.is_empty() { "<name>" } else { name }));
@@ -151,14 +100,17 @@ impl Run<'_> {
         })
     }
 
-    fn node_start(&mut self, name: &str) -> Done {
-        let get = app_settings(self.app_file("node-sites", "node", name)?);
+    /// Where a Node site finds its programs. Laravel behind one runs with the default PHP.
+    pub(crate) fn node_path(&self) -> String {
         let prefix = &self.computer.prefix;
-        // Laravel behind a Node site runs with the default PHP.
         let all = settings::read(self.home).unwrap_or_default();
         let php = settings::get(&all, "default_php", "8.5");
         let php = php.strip_prefix("php@").unwrap_or(&php);
-        let path = format!("{}/bin:{prefix}/opt/php@{php}/bin:{prefix}/bin:/usr/bin:/bin:/usr/sbin:/sbin", self.home_text);
+        format!("{}/bin:{prefix}/opt/php@{php}/bin:{prefix}/bin:/usr/bin:/bin:/usr/sbin:/sbin", self.home_text)
+    }
+    pub(crate) fn node_start(&mut self, name: &str) -> Done {
+        let get = app_settings(self.app_file("node-sites", "node", name)?);
+        let path = self.node_path();
         let authority = self.certificate_authority();
         let mut begun = Vec::new();
         // The backend first: the frontend may ask it at once.
@@ -206,7 +158,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn python_start(&mut self, name: &str) -> Done {
+    pub(crate) fn python_start(&mut self, name: &str) -> Done {
         let get = app_settings(self.app_file("py-sites", "python", name)?);
         let prefix = &self.computer.prefix;
         let folder = get("dir");

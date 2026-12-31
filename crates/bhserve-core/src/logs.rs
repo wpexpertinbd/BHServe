@@ -4,27 +4,26 @@ use crate::{files, Ctx, Output, NOT_INITIALIZED};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
+pub fn run(ctx: &Ctx, args: &[String]) -> Output {
     let arg = |i: usize, default: &'static str| args.get(i).map(String::as_str).filter(|a| !a.is_empty()).unwrap_or(default);
     let list = arg(0, "") == "--list" || (cfg!(windows) && arg(0, "") == "list");
     // C# lists nothing before the first setup, bash refuses.
     if !ctx.initialized() && !(list && cfg!(windows)) {
-        return Some(Output::error(NOT_INITIALIZED));
+        return Output::error(NOT_INITIALIZED);
     }
     let dir = ctx.home.join("logs");
     if list {
-        return Some(Output::text(format!("{}\n", serde_json::Value::from(names(&dir)))));
+        return Output::text(format!("{}\n", serde_json::Value::from(names(&dir))));
     }
     let name = arg(0, "nginx-error.log");
     if name.contains('/') || name.contains("..") || (cfg!(windows) && name.contains(['\\', ':'])) {
-        return Some(Output::error("invalid log name"));
+        return Output::error("invalid log name");
     }
-    // `tail` knows more forms than a plain number (+5, 1k): the old engine passes them on.
     let lines = arg(1, "200");
     let lines = match lines.parse::<usize>() {
         Ok(n) if lines.bytes().all(|b| b.is_ascii_digit()) => n,
         _ if cfg!(windows) => 200,
-        _ => return None,
+        _ => return Output::error(&format!("'{lines}' is not a number of lines — bhserve logs [file.log|--list] [lines]")),
     };
     let mut file = dir.join(name);
     if cfg!(windows) && !file.is_file() {
@@ -32,10 +31,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
     }
     if !file.is_file() {
         let pad = if cfg!(windows) { "    " } else { "" };
-        return Some(Output::text(format!("{pad}(no log yet: {name})\n")));
+        return Output::text(format!("{pad}(no log yet: {name})\n"));
     }
-    let stdout = tail(&file, lines).ok()?;
-    Some(Output { code: 0, stdout, stderr: Vec::new() })
+    match tail(&file, lines) {
+        Ok(stdout) => Output { code: 0, stdout, stderr: Vec::new() },
+        Err(e) => Output::error(&format!("{name} can't be read: {e}")),
+    }
 }
 
 fn names(dir: &Path) -> Vec<String> {

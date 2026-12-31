@@ -1,0 +1,47 @@
+#!/bin/bash
+# Stands in for the programs of a computer that the engine asks: Homebrew, launchd, systemd, nginx, Apache, PHP, sudo, the
+# administrator … (world.sh puts it there under their names). Nothing starts and nothing is installed. What the
+# administrator was asked is in $BHSERVE_HOME/tasks, every start of nginx in $BHSERVE_HOME/restarts; the files
+# "nginx-fails" and "ols-fails" there make these go wrong, "fake-nginx" is a program to ask instead.
+H="$BHSERVE_HOME"; me="${0##*/}"; SYS="$BHSERVE_TEST_PREFIX/system"
+one() {
+  echo "$*" >> "$H/tasks"
+  case "$1 $2 $(uname)" in
+    "ols sites Linux") [ ! -e "$H/ols-fails" ] ;;
+    "trust  Linux") for d in "$HOME/.local/share/mkcert/rootCA.pem" "$SYS/usr/local/share/ca-certificates/bhserve.crt"; do
+        mkdir -p "${d%/*}"; printf -- '-----BEGIN CERTIFICATE-----\nMIIAAjAA\n-----END CERTIFICATE-----\n' > "$d"; done ;;
+    "names "*) shift; mkdir -p "$SYS/etc"; { echo "# BHSERVE-START"; for n in "$@"; do echo "127.0.0.1 $n"; done; echo "# BHSERVE-END"; } > "$SYS/etc/hosts" ;;
+    "ports on Darwin") mkdir -p "$SYS/etc/pf.anchors" "$SYS/Library/LaunchDaemons"; : > "$SYS/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist"
+      { echo "# BHServe: these ports of this computer go to nginx, which runs as you instead of root."; echo "# Remove with: sudo bhserve helper uninstall"
+        for p in "$3" "$4"; do echo "rdr on lo0 inet proto tcp from any to 127.0.0.1 port $p -> 127.0.0.1 port $((20000+p))"; done
+        for p in "$3" "$4"; do echo "block return in quick on lo0 inet proto tcp from any to 127.0.0.1 port $((20000+p)) user != $(id -u)"; done; } > "$SYS/etc/pf.anchors/com.biswashost.bhserve" ;;
+  esac
+}
+case "$me" in
+  nginx) [ ! -x "$H/fake-nginx" ] || exec "$H/fake-nginx" "$@"
+    case " $* " in *" -t "*) exit 0 ;; esac
+    [ ! -e "$H/nginx-fails" ] || { echo "nginx: [emerg] a test says no" >&2; exit 1; }
+    echo restarted >> "$H/restarts" ;;
+  php*) case "$1 $me" in
+    "-m "*) echo mysqli; [ ! -e "$H/has-mongodb" ] || [ -e "$H/php-without" ] || echo mongodb ;;
+    "-v "*) echo "PHP 8.4.1 (cli)" ;;
+    *" php-fpm"*) ;;   # started
+    *) case " $* " in
+      *PHP_MAJOR_VERSION*) v="${0#*php@}"; [ "$v" != "$0" ] || v="${me#php}"; echo "${v%%/*}" ;;
+      *mongo-admin.php*) exec "$(dirname "$(readlink "$0")")/php" "$@" ;;
+      *) exit 1 ;; esac ;;
+    esac ;;
+  sudo) [ "$1" != -n ] || shift; case "$1" in "$BHSERVE_TEST_PREFIX"/*) exec "$@" ;; esac; echo "sudo in a test: $*" >&2; exit 1 ;;
+  launchctl) [ "$1" = print ] || exit 1 ;;
+  systemctl) if [ "$1" = is-active ]; then shift; for u in "$@"; do echo active; done; fi ;;
+  dpkg-query) echo "mariadb-server install ok installed" ;;
+  bhserve-admin)
+    case " $* " in *" + "*) ;; *) one "$@"; exit ;; esac
+    n=0; rc=0; words=()
+    for w in "$@" +; do
+      if [ "$w" != + ]; then words+=("$w"); continue; fi
+      n=$((n+1)); echo "@@task $n run"; if one "${words[@]}"; then echo "@@task $n ok"; else echo "@@task $n fail"; rc=1; fi; words=()
+    done
+    exit $rc ;;
+esac
+exit 0

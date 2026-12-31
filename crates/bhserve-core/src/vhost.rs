@@ -421,32 +421,17 @@ http {
 "#;
 
 #[cfg(all(test, unix))]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
 
-    /// The old engine's functions write every kind of file into a scratch folder.
-    const OLD: &str = r#"
-        set --; . "$LIB"; set -euo pipefail
-        BREW_PREFIX=/opt/homebrew; USER_NAME=me; GROUP_NAME=staff; OLS_PORT=8088
-        ports_ready(){ [ "$PASSED_ON" = true ]; }
-        . "$LINUX"
-        php="$ROOT_DIR"; d=test
-        render_nginx_php_vhost plain plain.$d "$php" php@8.4
-        render_nginx_php_vhost secure secure.$d "$php" php
-        render_apache_vhost plain plain.$d "$php" php@8.4
-        render_apache_vhost secure secure.$d "$php" php
-        render_nginx_proxy_vhost apache apache.$d "$php" php@7.4
-        render_nginx_ols_proxy_vhost ols ols.$d "$php" php@8.5
-        render_nginx_proxy_site mailpit mailpit.$d 8025
-        render_nginx_node_vhost node node.$d 3000 8000 'api|v1.0|up'
-        render_nginx_node_vhost odd odd.$d 3000 8000 'a.b|(x)'
-        render_nginx_node_vhost alone alone.$d 3001 "" 'api|up'
-        render_nginx_node_vhost py py.$d 5000 "" "" python
-        render_nginx_main "$(jget http_port 80)"
-    "#;
+    /// What the last bash engine wrote (`OpenLiteSpeed`: 2.6.0). `=== http https passed-on file`, then the file, with @HOME@
+    /// for BHServe's folder. The second and the third computer only have the files that differ from the first one's.
+    const EXPECTED: &str = include_str!("vhost_expected.txt");
+
+    fn expected() -> Vec<(&'static str, &'static str)> {
+        EXPECTED.split("=== ").skip(1).map(|part| part.split_once('\n').unwrap()).collect()
+    }
 
     fn site(home: &str, root: &str, name: &str, php: &str, aliases: &[&str], secure: bool) -> Site {
         let label = if php == "php" { "default" } else { php.strip_prefix("php@").unwrap_or(php) };
@@ -460,75 +445,48 @@ mod tests {
         }
     }
 
-    fn compare(dir: &Path, http: u16, https: u16, passed_on: bool) {
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine");
-        let home = dir.join("my home/.bhserve");
-        for d in ["config", "nginx/sites", "apache/sites", "certs"] {
-            std::fs::create_dir_all(home.join(d)).unwrap();
-        }
-        let h = home.to_str().unwrap();
-        let root = format!("{h}/www/My Site & \"x\" @name@ $1 `y` ünï");
-        std::fs::write(home.join("config/bhserve.json"), format!("{{\n  \"http_port\": {http},\n  \"https_port\": {https}\n}}\n")).unwrap();
-        std::fs::write(home.join("nginx/sites/secure.conf"), "server_name secure.test api.secure.test www.secure.test;\n").unwrap();
-        for f in ["secure.test.pem", "secure.test-key.pem", "plain.test.pem"] {
-            std::fs::write(home.join("certs").join(f), "").unwrap(); // a certificate without its key does not count
-        }
-        let engine = std::fs::read_to_string(repo.join("bhserve")).unwrap();
-        let (functions, _) = engine.split_once("\ncase \"${1:-doctor}\" in\n").unwrap();
-        std::fs::write(dir.join("lib.sh"), functions).unwrap();
-        let old = Command::new("/bin/bash")
-            .args(["-c", OLD])
-            .env("LIB", dir.join("lib.sh"))
-            .env("LINUX", repo.join("tests/old-ols-site.sh"))
-            .env("BHSERVE_HOME", &home)
-            .env("ROOT_DIR", &root)
-            .env("PASSED_ON", passed_on.to_string())
-            .output()
-            .unwrap();
-        assert!(old.status.success(), "{}{}", String::from_utf8_lossy(&old.stdout), String::from_utf8_lossy(&old.stderr));
-
-        let place = Place {
-            home: h.into(),
-            prefix: "/opt/homebrew".into(),
-            http,
-            https,
-            ports_passed_on: passed_on,
-            user: "me".into(),
-            group: "staff".into(),
-        };
-        let s = |name, php| site(h, &root, name, php, &[], false);
-        let secure = site(h, &root, "secure", "php", &["api.secure.test", "www.secure.test"], true);
-        let new = [
-            ("nginx/sites/plain.conf", place.nginx_php(&s("plain", "php@8.4"))),
-            ("nginx/sites/secure.conf", place.nginx_php(&secure)),
-            ("apache/sites/plain.conf", place.apache(&s("plain", "php@8.4"))),
-            ("apache/sites/secure.conf", place.apache(&secure)),
-            ("nginx/sites/apache.conf", place.nginx_before_apache(&s("apache", "php@7.4"))),
-            ("nginx/sites/ols.conf", place.nginx_before_ols(&s("ols", "php@8.5"))),
-            ("nginx/sites/mailpit.conf", place.nginx_proxy(&s("mailpit", "-"), 8025)),
-            ("nginx/sites/node.conf", place.nginx_app(&s("node", "-"), "node", 3000, Some((8000, "api|v1.0|up")))),
-            ("nginx/sites/odd.conf", place.nginx_app(&s("odd", "-"), "node", 3000, Some((8000, "a.b|(x)")))),
-            ("nginx/sites/alone.conf", place.nginx_app(&s("alone", "-"), "node", 3001, None)),
-            ("nginx/sites/py.conf", place.nginx_app(&s("py", "-"), "python", 5000, None)),
-            ("nginx/nginx.conf", place.nginx_main()),
-        ];
-        for (file, text) in &new {
-            let old = std::fs::read_to_string(home.join(file)).unwrap();
-            assert!(old.len() > 200, "{file}: the old engine wrote almost nothing");
-            assert_eq!(&old, text, "{file} (http {http}, passed on: {passed_on})");
-        }
-        let written = ["nginx/sites", "apache/sites"].iter().map(|d| std::fs::read_dir(home.join(d)).unwrap().count()).sum::<usize>();
-        assert_eq!(written + 1, new.len(), "a file of the old engine was not compared");
-    }
-
     #[test]
     fn the_same_files_as_the_old_engine() {
-        for (i, (http, https, passed_on)) in [(80, 443, true), (80, 443, false), (8080, 8443, true)].into_iter().enumerate() {
-            let dir = std::env::temp_dir().join(format!("bhserve-vhost-{}-{i}", std::process::id()));
-            std::fs::create_dir(&dir).unwrap();
-            compare(&dir.canonicalize().unwrap(), http, https, passed_on);
-            std::fs::remove_dir_all(&dir).unwrap();
+        let expected = expected();
+        let first = "80 443 true";
+        let mut used = 0;
+        for (http, https, passed_on) in [(80, 443, true), (80, 443, false), (8080, 8443, true)] {
+            let h = "/Users/me/my home/.bhserve";
+            let root = format!("{h}/www/My Site & \"x\" @name@ $1 `y` ünï");
+            let place = Place {
+                home: h.into(),
+                prefix: "/opt/homebrew".into(),
+                http,
+                https,
+                ports_passed_on: passed_on,
+                user: "me".into(),
+                group: "staff".into(),
+            };
+            let s = |name, php| site(h, &root, name, php, &[], false);
+            let secure = site(h, &root, "secure", "php", &["api.secure.test", "www.secure.test"], true);
+            let new = [
+                ("nginx/sites/plain.conf", place.nginx_php(&s("plain", "php@8.4"))),
+                ("nginx/sites/secure.conf", place.nginx_php(&secure)),
+                ("apache/sites/plain.conf", place.apache(&s("plain", "php@8.4"))),
+                ("apache/sites/secure.conf", place.apache(&secure)),
+                ("nginx/sites/apache.conf", place.nginx_before_apache(&s("apache", "php@7.4"))),
+                ("nginx/sites/ols.conf", place.nginx_before_ols(&s("ols", "php@8.5"))),
+                ("nginx/sites/mailpit.conf", place.nginx_proxy(&s("mailpit", "-"), 8025)),
+                ("nginx/sites/node.conf", place.nginx_app(&s("node", "-"), "node", 3000, Some((8000, "api|v1.0|up")))),
+                ("nginx/sites/odd.conf", place.nginx_app(&s("odd", "-"), "node", 3000, Some((8000, "a.b|(x)")))),
+                ("nginx/sites/alone.conf", place.nginx_app(&s("alone", "-"), "node", 3001, None)),
+                ("nginx/sites/py.conf", place.nginx_app(&s("py", "-"), "python", 5000, None)),
+                ("nginx/nginx.conf", place.nginx_main()),
+            ];
+            for (file, text) in &new {
+                let case = format!("{http} {https} {passed_on} {file}");
+                let of = |name: &str| expected.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
+                let old = of(&case).inspect(|_| used += 1).or_else(|| of(&format!("{first} {file}"))).unwrap();
+                assert!(old.len() > 200, "{case}: almost nothing is expected");
+                assert_eq!(&old.replace("@HOME@", h), text, "{case}");
+            }
         }
+        assert_eq!(used, expected.len(), "an expected file was not compared");
     }
 
     #[test]

@@ -5,10 +5,11 @@
 //! here is decided which tasks, so that one command asks once.
 
 use crate::admin::{self, task, Event, Not, Task};
+use crate::report::print;
 use crate::change::Change;
-use crate::commands::{answers, names_in, own_files, until, user_id, Work};
+use crate::commands::{answers, names_in, own_files, until, Work};
 use crate::half::nginx_complaint;
-use crate::processes::{all_output, birth_text, output_of, succeeds};
+use crate::processes::{all_output, output_of, succeeds};
 use crate::programs::{Done, Failed};
 use crate::sites::write;
 use crate::unix::{self, is_root, php_label, system_file};
@@ -26,18 +27,14 @@ const DNSMASQ: &str = "/etc/dnsmasq.d/bhserve.conf";
 const RESOLVED: &str = "/etc/systemd/resolved.conf.d/bhserve.conf";
 const AUTHORITIES: &str = "/usr/local/share/ca-certificates";
 const RELEASES: &str = "https://github.com/wpexpertinbd/BHServe/releases";
-/// Set while the first setup runs: names that no site has yet are there on purpose.
-const SETUP: &str = "BHSERVE_SETUP";
-/// The number of the program the user started: all its helpers are one command.
-pub const BY: &str = "BHSERVE_BY";
 
 /// Is this a command of this file, here?
 pub fn known(words: &[&str]) -> bool {
     !MAC && matches!(words,
-        ["install" | "update" | "uninstall" | "bootstrap" | "_admin", _, ..] | ["bootstrap" | "self-update" | "self_update" | "selfupdate"]
+        ["install" | "update" | "uninstall" | "bootstrap", _, ..] | ["bootstrap" | "self-update" | "self_update" | "selfupdate"]
         | ["php"] | ["php", "status"] | ["php", "ioncube"] | ["php", "ioncube", _]
         | ["helper"] | ["helper", "status" | "install" | "uninstall"] | ["loginitem"] | ["loginitem", "enable" | "disable" | "status"]
-        | ["dns"] | ["dns", "hosts" | "wildcard"] | ["_step", "names" | "trust" | "ols" | "web"])
+        | ["dns"] | ["dns", "hosts" | "wildcard"])
 }
 
 /// What one command remembers about the administrator.
@@ -58,6 +55,12 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
+    /// Another start or stop of the same command. A no counts for all of them.
+    pub fn anew(&mut self, again: bool) {
+        self.again = again;
+        self.web = false;
+        self.failed.clear();
+    }
     pub fn gone_wrong(&self, key: &str) -> bool {
         self.failed.iter().any(|k| k == key)
     }
@@ -97,14 +100,6 @@ impl Work<'_> {
             }
             ["dns", "wildcard"] => self.all_names(),
             ["dns", ..] => self.names_of_sites(),
-            ["_step", "names"] => self.names(),
-            ["_step", "trust"] => self.trust(),
-            ["_step", "ols"] => self.ols_sites(),
-            ["_step", ..] => self.web_follows(),
-            ["_admin", words @ ..] => {
-                let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-                self.asked(&[words])
-            }
             ["bootstrap", options @ ..] => self.first_setup(options),
             _ => self.self_update(),
         }
@@ -114,9 +109,9 @@ impl Work<'_> {
 
     /// One question for all of these tasks. What they say is shown as it comes.
     fn ask(&mut self, all: &[Task]) -> Result<(), Not> {
-        self.ask_with(all, None, &mut |e| if let Event::Text(t) = e { admin::show(t) })
+        self.ask_with(all, None, &mut |e| if let Event::Text(t) = e { print(t) })
     }
-    fn asked(&mut self, all: &[Task]) -> Done {
+    pub fn asked(&mut self, all: &[Task]) -> Done {
         self.ask(all).map_err(|_| Failed)
     }
     fn ask_with(&mut self, all: &[Task], input: Option<std::fs::File>, hear: &mut dyn FnMut(Event)) -> Result<(), Not> {
@@ -126,14 +121,12 @@ impl Work<'_> {
         self.show();
         // An installation takes minutes, and somebody may think long about the password: nobody waits for us meanwhile.
         self.run.lock = None;
-        if self.said_no() {
+        if self.permit.no {
             return Err(Not::Declined);
         }
         let done = admin::with(all, input, hear);
-        if done == Err(Not::Declined) {
-            self.permit.no = true;
-            let _ = std::fs::write(self.no_file(), command_now());
-        }
+        // The user closed the window: the same command does not open it again.
+        self.permit.no = done == Err(Not::Declined);
         done
     }
     /// Which of them were done. What they say is only shown when it is needed: this command has its own words.
@@ -141,28 +134,19 @@ impl Work<'_> {
         let mut good = vec![false; all.len()];
         let mut said = Vec::new();
         let done = self.ask_with(all, None, &mut |e| match e {
-            Event::Text(t) if shown => admin::show(t),
+            Event::Text(t) if shown => print(t),
             Event::Text(t) => said.extend_from_slice(t),
             Event::Ended(n, ok) => if let Some(g) = n.checked_sub(1).and_then(|n| good.get_mut(n)) { *g = ok },
             Event::Begins(_) => {}
         });
         if done == Err(Not::Declined) {
-            admin::show(&said);
+            print(&said);
         }
         // A single one has no beginning and end of its own.
         if let [one] = good.as_mut_slice() {
             *one = done.is_ok();
         }
         good
-    }
-
-    fn no_file(&self) -> PathBuf {
-        self.ctx.home.join("run/said-no")
-    }
-    /// The user closed the window already, in this program or in another part of the same command.
-    fn said_no(&mut self) -> bool {
-        self.permit.no = self.permit.no || files::text(self.no_file()).is_some_and(|t| t == command_now());
-        self.permit.no
     }
 
     /// From now on nginx may use its ports and the user may start and stop the databases. Asked once per command.
@@ -380,7 +364,7 @@ impl Work<'_> {
     }
 
     /// After a change of a site: its name leads here, and nginx knows it.
-    fn web_follows(&mut self) -> Done {
+    pub fn web_follows(&mut self) -> Done {
         let was = self.end_servers_of_root(true)?;
         let back = self.start_again(&was);
         let named = self.names().and(back);
@@ -407,7 +391,7 @@ impl Work<'_> {
         want.dedup();
         let hosts = files::text(system_file("/etc/hosts")).unwrap_or_default();
         let have = hosts_names(&hosts);
-        let differs = if std::env::var_os(SETUP).is_some() { want.iter().any(|n| !have.contains(n)) } else { want != have };
+        let differs = if self.meanwhile.setup { want.iter().any(|n| !have.contains(n)) } else { want != have };
         let mut all = Vec::new();
         if differs {
             all.push(std::iter::once("names".to_string()).chain(want).collect());
@@ -419,7 +403,7 @@ impl Work<'_> {
         }
         Ok(all)
     }
-    fn names(&mut self) -> Done {
+    pub fn names(&mut self) -> Done {
         match self.name_tasks(&[]) {
             Err(why) => {
                 self.run.report.warn(format!("/etc/hosts was left as it is: {why}"));
@@ -460,7 +444,7 @@ impl Work<'_> {
 
     fn trust_tasks(&self) -> Vec<Task> {
         let mut all = Vec::new();
-        if !Path::new("/usr/bin/certutil").is_file() {
+        if !system_file("/usr/bin/certutil").is_file() {
             all.push(task(&["package", "install", "certutil"]));
         }
         if !system_trusts(authority().and_then(|f| tasks::certificate_in(&files::text(f)?))) {
@@ -469,7 +453,7 @@ impl Work<'_> {
         all
     }
     /// This computer and its browsers believe the certificates of our sites.
-    fn trust(&mut self) -> Done {
+    pub fn trust(&mut self) -> Done {
         if !self.state.is_installed("mkcert") {
             return Ok(());
         }
@@ -480,7 +464,7 @@ impl Work<'_> {
     /// Browsers have lists of their own, in folders of the user.
     pub fn browsers(&mut self, told: bool) -> Done {
         let Some((file, pem)) = authority().and_then(|f| Some((f.clone(), files::bytes(&f).ok()?))) else { return Err(Failed) };
-        if !Path::new("/usr/bin/certutil").is_file() {
+        if !system_file("/usr/bin/certutil").is_file() {
             if told {
                 self.run.report.warn("certutil missing — browsers won't trust *.test (sudo apt install libnss3-tools)");
             }
@@ -528,7 +512,7 @@ impl Work<'_> {
         }
         Ok(all)
     }
-    fn ols_sites(&mut self) -> Done {
+    pub fn ols_sites(&mut self) -> Done {
         if !self.state.is_installed("openlitespeed") {
             return Ok(());
         }
@@ -606,23 +590,16 @@ impl Work<'_> {
         if key.starts_with("php@") {
             let chosen = settings::php_key(&self.state.setting("default_php", "8.5"));
             if !self.state.is_installed(&chosen) {
-                self.old(&["config", "set", "default_php", key], false);
-                self.reread();
-                self.run.report.info(format!("default PHP set to {}", php_label(key)));
+                match self.quiet(|w| w.files(&["config", "set", "default_php", key])) {
+                    Ok(()) => self.run.report.info(format!("default PHP set to {}", php_label(key))),
+                    Err(_) => self.run.report.warn(format!("sites still use {chosen}, which is not installed — run: bhserve config set default_php {key}")),
+                }
             }
         }
         match key {
             "mkcert" => self.browsers(true),
-            "mongodb" => {
-                self.show();
-                if self.old(&["_next", "mongo-setup"], true) { Ok(()) } else { Err(Failed) }
-            }
+            "mongodb" => { self.mongo_setup(); Ok(()) }
             _ => Ok(()),
-        }
-    }
-    fn reread(&mut self) {
-        if let Ok(config) = settings::read(&self.ctx.home) {
-            self.state.config = config;
         }
     }
 
@@ -781,7 +758,7 @@ impl Work<'_> {
         self.show();
         let name = format!("bhserve_{latest}_{}.deb", output_of("dpkg", &["--print-architecture"]).trim());
         match self.download(&latest, &name) {
-            Ok((package, signature, _work)) => self.ask_with(&[task(&["update", &name, &signature])], Some(package), &mut |e| if let Event::Text(t) = e { admin::show(t) }).map_err(|_| Failed),
+            Ok((package, signature, _work)) => self.ask_with(&[task(&["update", &name, &signature])], Some(package), &mut |e| if let Event::Text(t) = e { print(t) }).map_err(|_| Failed),
             Err(why) => self.run.refuse(why),
         }
     }
@@ -812,9 +789,12 @@ impl Work<'_> {
             Ok(o) => o,
             Err(why) => return self.run.refuse(why),
         };
+        if !self.ctx.initialized() {
+            self.quiet(|w| w.files(&["init"]))?;
+        }
         let log = self.ctx.home.join("logs/setup.log");
         let _ = std::fs::remove_file(&log);
-        std::env::set_var(SETUP, "1");
+        self.meanwhile.setup = true;
         // apt removes the one when the other comes.
         let has = |k: &str| self.state.is_installed(k);
         let (db, kept) = match o.db {
@@ -873,7 +853,7 @@ impl Work<'_> {
         let mut told = vec![false; parts.len()];
         let asked = self.ask_with(&all, None, &mut |e| match e {
             // Before the first one begins, only a refusal has something to say.
-            Event::Text(t) if begun => admin::show(t),
+            Event::Text(t) if begun => print(t),
             Event::Text(t) => steps.screen.say(t),
             Event::Begins(n) => {
                 begun = true;
@@ -908,19 +888,18 @@ impl Work<'_> {
         let done = |steps: &Steps, key: &str| !steps.failed.iter().any(|k| k == key);
         if done(&steps, "web") {
             let on = o.web != "apache" || self.enable("httpd", true).is_ok();
-            let good = self.old_now(&["config", "set", "default_web", o.web]) && on;
+            let good = self.files(&["config", "set", "default_web", o.web]).is_ok() && on;
             self.not_saved(&mut steps, "web", good);
         }
         if done(&steps, "php") {
             let on = self.enable(&php, true).is_ok();
-            let good = self.old_now(&["config", "set", "default_php", &php]) && on;
+            let good = self.files(&["config", "set", "default_php", &php]).is_ok() && on;
             self.not_saved(&mut steps, "php", good);
         }
         if db != "none" && done(&steps, "db") {
             let good = self.enable(db, true).is_ok(); // "start all" starts MySQL only when it was chosen
             self.not_saved(&mut steps, "db", good);
         }
-        self.reread();
         if done(&steps, "https") {
             let good = self.browsers(true).is_ok();
             self.finish(&mut steps, "https", good);
@@ -928,19 +907,19 @@ impl Work<'_> {
         steps.begin("start");
         let good = self.all_running(o.web, &php, db);
         self.finish(&mut steps, "start", good);
-        for (key, words) in [("phpmyadmin", ["pma", "install"]), ("adminer", ["adminer", "install"])] {
+        for key in ["phpmyadmin", "adminer"] {
             if o.tools.contains(&key) {
                 steps.begin(key);
-                let good = self.old_now(&words);
+                let good = self.web_tool(key, &["install"]).is_ok();
                 self.finish(&mut steps, key, good);
             }
         }
         if o.tools.contains(&"mailpit") && done(&steps, "mailpit") {
-            let good = self.old_now(&["mailpit", "setup"]);
+            let good = self.mailpit().is_ok();
             self.finish(&mut steps, "mailpit", good);
         }
         if boot && done(&steps, "boot") {
-            let good = self.at_the_login(o.boot).is_ok() && self.old_now(&["config", "set", "autostart", if o.boot { "true" } else { "false" }]);
+            let good = self.at_the_login(o.boot).is_ok() && self.files(&["config", "set", "autostart", if o.boot { "true" } else { "false" }]).is_ok();
             self.finish(&mut steps, "boot", good);
         } else if o.boot && !boot {
             steps.begin("boot");
@@ -963,10 +942,6 @@ impl Work<'_> {
     fn finish(&mut self, steps: &mut Steps, key: &str, good: bool) {
         self.show();
         steps.end(key, good);
-    }
-    fn old_now(&mut self, words: &[&str]) -> bool {
-        self.show();
-        self.old(words, true)
     }
     fn all_running(&mut self, web: &str, php: &str, db: &str) -> bool {
         let _ = self.all_or_one("start", "all");
@@ -1109,11 +1084,6 @@ fn starts_with_computer() -> bool {
 fn user_home() -> PathBuf {
     std::env::var_os("HOME").unwrap_or_default().into()
 }
-/// The command the user gave: a number can come again, its beginning can't.
-fn command_now() -> String {
-    let by = std::env::var(BY).ok().and_then(|b| b.parse().ok()).unwrap_or_else(std::process::id);
-    format!("{} {by} {}", user_id(), birth_text(by).trim())
-}
 
 /// Every name nginx answers for: of all blocks in the file.
 fn server_names(text: &str) -> Vec<String> {
@@ -1130,7 +1100,7 @@ fn hosts_names(text: &str) -> Vec<String> {
 }
 
 /// The certificate authority mkcert made for this user.
-fn authority() -> Option<PathBuf> {
+pub fn authority() -> Option<PathBuf> {
     Some(user_home().join(".local/share/mkcert/rootCA.pem")).filter(|f| f.is_file())
 }
 fn system_trusts(certificate: Option<Vec<u8>>) -> bool {

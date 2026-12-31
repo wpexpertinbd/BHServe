@@ -5,6 +5,7 @@ use crate::change::Change;
 use crate::commands::Work;
 use crate::processes::{all_output, ask, everything, succeeds, Listen};
 use crate::programs::{is_name, Done, Failed};
+use crate::report::print;
 use crate::sites::write;
 use crate::unix::{php_label, State};
 use crate::{files, get, settings, versions};
@@ -20,7 +21,7 @@ const LOGIN: &str = "com.biswashost.bhserve.login";
 pub fn known(words: &[&str]) -> bool {
     match words {
         ["php", "ini", "path" | "reload"] | ["php", "ini", "path" | "reload", _] | ["tunnel"] | ["tunnel", "list" | "status"] | ["tunnel", "url", _] => true,
-        ["install" | "update" | "uninstall", _, ..] | ["php"] | ["php", "status"] | ["php", "ioncube"] | ["php", "ioncube", _] | ["tunnel", "install"] => MAC,
+        ["install" | "update" | "uninstall", _, ..] | ["php"] | ["php", "status"] | ["php", "ioncube"] | ["php", "ioncube", _] => MAC,
         ["loginitem"] | ["loginitem", "enable" | "disable" | "status"] => MAC,
         _ => false,
     }
@@ -43,7 +44,6 @@ impl Work<'_> {
             ["php", "ini", what, rest @ ..] => self.php_settings(what, rest.first().copied().unwrap_or("default")),
             ["php", "ioncube", rest @ ..] => self.ioncube(rest.first().copied().unwrap_or("all")),
             ["php", ..] => self.php_versions(),
-            ["tunnel", "install"] => self.cloudflared(),
             ["tunnel", "url", name] => {
                 let url = is_name(name).then(|| files::text(self.ctx.home.join(format!("run/tunnel-{name}.url")))).flatten();
                 self.print(url.unwrap_or_default().trim());
@@ -64,7 +64,7 @@ impl Work<'_> {
     pub fn print(&mut self, text: &str) {
         self.show();
         if !text.is_empty() {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{text}\n").as_bytes());
+            print(format!("{text}\n").as_bytes());
         }
     }
 
@@ -145,8 +145,7 @@ impl Work<'_> {
             if self.state.is_installed(key) {
                 self.run.report.ok(format!("{key} installed"));
                 if key == "mongodb" {
-                    self.show();
-                    self.old(&["_next", "mongo-setup"], true);
+                    self.mongo_setup();
                 }
             } else {
                 self.run.report.no(format!("brew install {formula} failed"));
@@ -306,15 +305,31 @@ impl Work<'_> {
         }
         let version = versions::of(&[PathBuf::from(self.state.program(key))]).pop().unwrap_or_default();
         self.run.report.ok(format!("{key} now {version}"));
-        self.show();
         match key {
-            "mariadb" | "mysql" => { self.old(&["_next", "db-upgraded"], true); }
-            "mongodb" => { self.old(&["_next", "mongo-upgraded"], true); }
+            "mariadb" | "mysql" => self.database_upgraded(),
+            "mongodb" => self.mongo_upgraded(),
             _ => {}
         }
+        self.show();
     }
 
-    fn cloudflared(&mut self) -> Done {
+    /// The usual set, on a Mac with nothing yet.
+    pub fn core_stack(&mut self) -> Done {
+        if !self.state.has_brew() {
+            return self.run.refuse("Homebrew required first — install from https://brew.sh");
+        }
+        self.init()?;
+        self.run.report.title("Installing core services");
+        self.install(&["nginx", "php@8.5", "mariadb", "mkcert", "dnsmasq", "mailpit"])?;
+        self.run.report.ok("core stack installed — add a site, then 'bhserve dns' + Start All");
+        Ok(())
+    }
+
+    /// The program that opens a site to the internet.
+    pub fn cloudflared(&mut self) -> Done {
+        if !MAC {
+            return self.get(&["cloudflared"]);
+        }
         if Path::new(&self.run.computer.prefix).join("bin/cloudflared").is_file() {
             self.run.report.ok("cloudflared already installed");
             return Ok(());
@@ -402,7 +417,8 @@ impl Work<'_> {
     pub fn php_rows(&self) -> Vec<String> {
         self.state.installed_rows().into_iter().filter(|(_, r)| *r == "php").map(|(k, _)| k).collect()
     }
-    fn php_folder(&self, key: &str) -> PathBuf {
+    /// Where BHServe switches extensions on. (Linux: apt does it.)
+    pub fn php_folder(&self, key: &str) -> PathBuf {
         self.ctx.home.join("php/conf.d").join(php_label(key))
     }
 
@@ -535,7 +551,7 @@ fn php_info(server: &Path) -> Option<String> {
     good.then_some(said)
 }
 /// 8.5
-fn php_number(php: &str) -> String {
+pub fn php_number(php: &str) -> String {
     let mut c = Command::new(php);
     // Its warnings go where its answers go.
     c.args(["-d", "error_reporting=0", "-d", "display_errors=0", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"]).stderr(Stdio::null());

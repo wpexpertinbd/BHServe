@@ -1,7 +1,7 @@
 #!/bin/bash
-# start, stop, restart, enable and disable, whole, as the new engine does them. Real nginx and PHP of this computer in a
-# scratch folder (ports 18090 and 18091); databases, caches, Homebrew and systemd are stand-ins, and so is the old
-# script: it only writes down what it was asked. Needs a development build: only that one looks at BHSERVE_TEST_PREFIX.
+# start, stop, restart, enable, disable, packages and the first setup, whole. Real nginx and PHP of this computer in a
+# scratch folder (ports 18090 and 18091); databases, caches, Homebrew and systemd are stand-ins.
+# Needs a development build: only that one looks at BHSERVE_TEST_PREFIX.
 #   cargo build -p bhserve-core && engine/tests/commands.sh        (macOS and Linux)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -10,7 +10,7 @@ T="$(mktemp -d /tmp/bhcmd.XXXXXX)" && T="$(cd "$T" && pwd -P)" || exit 1
 MAC=no; [ "$(uname)" = Darwin ] && MAC=yes
 P="$T/prefix"; export HOME="$T/home" BHSERVE_HOME="$T/home/.bhserve" BHSERVE_GUI=1 BHSERVE_TEST_PREFIX="$P" BH_T="$T"
 H="$BHSERVE_HOME"; W="$HOME/BHServe/www"
-mkdir -p "$T/engine" "$P/fake" "$P/bin" "$P/etc" "$P/usr/sbin" "$P/usr/bin" "$P/usr/local/bin" "$W/shop"; touch "$T/running" "$T/asked" "$T/old"
+mkdir -p "$T/engine" "$P/fake" "$P/bin" "$P/etc" "$P/usr/sbin" "$P/usr/bin" "$P/usr/local/bin" "$W/shop"; touch "$T/running" "$T/asked"
 # A release build would work with the real Homebrew of this computer.
 grep -q BHSERVE_TEST_PREFIX "$NEW" || { echo "$NEW is not a development build"; exit 1; }
 cp "$NEW" "$T/engine/bhserve-engine" || exit 1; cp "$ROOT/engine/adminer-login.php" "$T/engine/"
@@ -18,11 +18,7 @@ end() { pkill -f "^$P/sbin/dnsmasq"; for f in "$H"/run/*.pid; do [ -f "$f" ] && 
 trap end EXIT
 
 # ── stand-ins ──
-cat > "$T/engine/bhserve" <<'S'
-echo "$*" >> "$BH_T/old"
-case "$*" in "_next reload nginx") kill -HUP "$(cat "$BHSERVE_HOME/run/nginx.pid")" 2>/dev/null ;; esac
-[ ! -e "$BH_T/old-fails" ]
-S
+
 control() { cat <<'S'
 [ ! -e "$BH_T/fails-$2" ] || { echo "Error: $2 does not want to"; exit 1; }
 case "$1" in start) echo "$2" >> "$BH_T/running" ;; stop) { grep -vxF "$2" "$BH_T/running" > "$BH_T/r"; mv "$BH_T/r" "$BH_T/running"; } ;; esac
@@ -107,17 +103,17 @@ if [ $MAC = yes ]; then
 else
   NGINX=/usr/sbin/nginx; ln -s /etc/nginx "$P/etc/nginx"; ln -s "$NGINX" "$P/usr/sbin/nginx"
   for V in 8.5 8.4 8.3 8.2; do [ -x "/usr/sbin/php-fpm$V" ] && { ln -s "/usr/sbin/php-fpm$V" "$P/usr/sbin/php-fpm$V"; break; }; done
-  FPM="$P/usr/sbin/php-fpm$V"; put usr/sbin/mariadbd; put usr/bin/redis-server; put usr/bin/memcached; REDIS=redis-server
+  FPM="$P/usr/sbin/php-fpm$V"; put usr/sbin/mariadbd; put system/usr/bin/certutil; put fake/certutil; put usr/bin/redis-server; put usr/bin/memcached; REDIS=redis-server
 fi
 chmod +x "$P"/fake/* "$P/bin/brew"
 if [ ! -x "$NGINX" ] || [ ! -x "$FPM" ]; then echo "SKIP  no nginx or PHP on this computer"; exit 0; fi
 
 n() { "$T/engine/bhserve-engine" "$@" </dev/null 2>&1; }
-FAIL=0; yes() { if O="$(eval "$2" 2>&1)"; then echo "ok    $1"; else echo "FAIL  $1"; printf '%s\n' "$O" | tail -15; FAIL=1; fi; }
+FAIL=0; yes() { if O="$(eval "$2" 2>&1 </dev/null)"; then echo "ok    $1"; else echo "FAIL  $1"; printf '%s\n' "$O" | tail -15; FAIL=1; fi; }
 runs() { grep -qxF "$1" "$T/running"; }
-fresh() { : > "$T/asked"; : > "$T/old"; }
+fresh() { : > "$T/asked"; }
 yes "without the first setup it says so" '! n start all > "$T/said" && grep -i "init" "$T/said"'
-"$ROOT/target.noindex/debug/bhserve-engine" _files init >/dev/null 2>&1 || true
+yes "the first setup's folders and settings" 'n init && [ -f "$H/config/bhserve.json" ] && [ -f "$H/nginx/nginx.conf" ]'
 mkdir -p "$H"/{config,nginx/sites,php,run,logs,certs,apache/sites}
 printf '{\n"tld": "test",\n"http_port": "18090",\n"https_port": "18091",\n"default_php": "%s",\n"sites_root": "%s"\n}\n' "$V" "$W" > "$H/config/bhserve.json"
 echo '<?php echo "php says ", 40+2;' > "$W/shop/index.php"
@@ -157,11 +153,14 @@ touch "$T/running"; n start redis >/dev/null; touch "$T/fails-$REDIS"
 yes "one that did not stop is not called restarted" '! n restart redis > "$T/said" && ! grep "redis start$" "$T/said" && runs $REDIS'
 rm "$T/fails-$REDIS"; n stop redis >/dev/null
 
-# ── the script asks the new engine first ──
-mkdir -p "$T/crash"; cp "$ROOT/engine/bhserve" "$ROOT/engine/platform-linux.sh" "$T/crash/"; printf '#!/bin/bash\n[ "$1" = _ ] && exit 64\necho half done; exit 101\n' > "$T/crash/bhserve-engine"; chmod +x "$T/crash/bhserve-engine"
-yes "after a crash the old code does not do it again" '! bash "$T/crash/bhserve" enable nothing-at-all > "$T/said" 2>&1; R=$?; cat "$T/said"; [ $R = 0 ] && grep "ended unexpectedly (101)" "$T/said" && ! grep "unknown service" "$T/said"'
-printf '#!/bin/bash\nexit 101\n' > "$T/crash/bhserve-engine"
-yes "an engine that does not run at all: the old code does it, and Linux says so" '! bash "$T/crash/bhserve" enable nothing-at-all > "$T/said" 2>&1; cat "$T/said"; if [ $MAC = yes ]; then grep "unknown" "$T/said"; else grep "install it again" "$T/said"; fi'
+# engine/bhserve, the few lines that start the program
+mkdir -p "$T/start"; cp "$ROOT/engine/bhserve" "$T/start/"; B="$T/start/bhserve"; E="$T/start/bhserve-engine"
+printf '#!/bin/bash\necho "$# words, the last is <${!#}>"; echo "PATH=$PATH SUDO=${SUDO_USER:-none}"; cat; exit 7\n' > "$E"; chmod +x "$E"; ln -s "$B" "$T/link"
+yes "the script gives the program every word, its input and its answer" 'for s in "$B" "$T/link"; do O="$(echo typed | bash "$s" db create "a  b")"; [ $? = 7 ] || exit 1; echo "$O"; echo "$O" | grep "3 words, the last is <a  b>" && echo "$O" | grep -x typed || exit 1; done'
+yes "with the little an app from the Finder brings along" 'O="$(env -i PATH=/usr/bin:/bin SUDO_USER=x /bin/bash "$B" status)"; echo "$O"; if [ $MAC = yes ]; then [ "$O" != "${O#*PATH=/opt/homebrew/bin:}" ] && { [ "$(id -u)" = 0 ] || echo "$O" | grep "SUDO=none"; }; else echo "$O" | grep "PATH=/usr/local/sbin:"; fi'
+if [ "$(id -u)" = 0 ]; then yes "as root for another user: that user does it" 'printf "#!/bin/bash\necho \"admin \$*\"\n" > "$T/bhserve-admin"; chmod +x "$T/bhserve-admin"; SUDO_UID=501 bash "$B" status | grep "admin as-user status"; R=$?; rm "$T/bhserve-admin"; [ $R = 0 ] && ! SUDO_UID=501 bash "$B" status > "$T/said" 2>&1 && grep "run it without sudo" "$T/said"'; fi
+yes "a program that does not run here is told" 'printf "\177ELFnonsense" > "$E"; ! bash "$B" status > "$T/said" 2>&1; cat "$T/said"; grep "a part of BHServe does not run on this computer" "$T/said" && chmod -x "$E" && ! bash "$B" status > "$T/said" 2>&1 && grep "does not run on this computer" "$T/said"'
+yes "and one that is missing" 'rm "$E"; ! bash "$B" status > "$T/said" 2>&1; cat "$T/said"; grep "a part of BHServe is missing: $E" "$T/said" && grep "virus scanner" "$T/said"'
 fresh
 yes "two at once don't get in each other's way" 'n start all > "$T/one" & n start all > "$T/two"; R=$?; wait $! && [ $R = 0 ] && [ "$(get)" = "php says 42" ] && [ "$(pgrep -f "nginx: master.* $H/nginx/nginx.conf" | wc -l | tr -d " ")" = 1 ]'
 n stop all >/dev/null
@@ -174,7 +173,7 @@ yes "a version that is not here" '! n php ini path 9.9'
 yes "no tunnel, no list" '[ -z "$(n tunnel list)" ]'
 
 # ── the administrator (macOS) ──
-tasks() { cat "$T/tasks" 2>/dev/null; }; again() { rm -f "$T/tasks" "$T/no"; : > "$T/asked"; : > "$T/old"; }
+tasks() { cat "$T/tasks" 2>/dev/null; }; again() { rm -f "$T/tasks" "$T/no"; : > "$T/asked"; }
 if [ $MAC = yes ]; then
   yes "nothing so far needed a question" '! cat "$T/tasks"'
   names() { pgrep -f "^$P/sbin/dnsmasq .*$H/dns/bhserve-dns.conf"; }; mkdir -p "$P/sbin"
@@ -189,7 +188,7 @@ if [ $MAC = yes ]; then
   yes "a service of root from an old version goes first" 'again; touch "$P/system/Library/LaunchDaemons/homebrew.mxcl.dnsmasq.plist" 2>/dev/null || { mkdir -p "$P/system/Library/LaunchDaemons"; touch "$P/system/Library/LaunchDaemons/homebrew.mxcl.dnsmasq.plist"; }; n start dnsmasq; [ "$(tasks)" = "dns on test" ] && names'
   n stop all >/dev/null; n stop dnsmasq >/dev/null; rm -r "$P/system/etc/resolver"; low 90 91
   yes "somebody who says no is asked once, the rest starts" 'again; touch "$T/says-no"; ! n start all > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no" | tr -d " ")" = 1 ] && grep "not started: dnsmasq nginx" "$T/said" && runs mariadb && ! serves 20090'
-  yes "a port that can't be passed on: nginx does not run as root instead" 'again; touch "$T/no-ports"; ! n start nginx > "$T/said"; R=$?; rm "$T/no-ports"; cat "$T/said"; [ $R = 0 ] && grep "port 90 can.t be passed on" "$T/said" && [ "$(tasks)" = "ports on 90 91" ] && [ ! -s "$T/old" ]'
+  yes "a port that can't be passed on: nginx does not run as root instead" 'again; touch "$T/no-ports"; ! n start nginx > "$T/said"; R=$?; rm "$T/no-ports"; cat "$T/said"; [ $R = 0 ] && grep "port 90 can.t be passed on" "$T/said" && [ "$(tasks)" = "ports on 90 91" ]'
   yes "ports and names: one question for both" 'again; n start all > "$T/said"; R=$?; cat "$T/said"; tasks; [ $R = 0 ] && [ "$(tasks)" = "ports on 90 91 + dns on test" ] && names && serves 20090 && ! grep "@@task" "$T/said"'
   yes "nothing is asked any more" 'again; n restart all; n restart nginx; [ ! -e "$T/tasks" ] && serves 20090'
   yes "password-less control goes, and nginx with it" 'again; n helper uninstall; [ "$(tasks)" = "ports off" ] && ! serves 20090 && n helper status | grep "not installed"'
@@ -242,15 +241,15 @@ web start" ] && runs mariadb'
   yes "a stop asks for all services at once" 'echo mariadb >> "$T/running"; echo '"$REDIS"' >> "$T/running"; n stop all; tasks; [ "$(tasks)" = "service stop mariadb + service stop redis" ] && [ ! -s "$T/running" ]'
   yes "one that fails there is told" 'again; touch "$T/fails-mariadb"; echo mariadb > "$T/running"; ! n stop mariadb > "$T/said"; R=$?; rm "$T/fails-mariadb"; : > "$T/running"; cat "$T/said"; [ $R = 0 ] && grep "journalctl -u mariadb" "$T/said"'
   rm -f "$T/no-rule"; again
-  yes "names: only when they changed" 'n _step names && [ "$(tasks)" = "names shop.test" ] && again && n _step names && [ ! -e "$T/tasks" ]'
-  yes "a new site is served at once" 'n start php$V; n start nginx; again; sed "s/shop.test/blog.test www.blog.test/" "$H/nginx/sites/shop.conf" > "$H/nginx/sites/blog.conf"; n _step web && [ "$(tasks)" = "names blog.test shop.test www.blog.test" ] && [ "$(curl -s -m 5 -H "Host: www.blog.test" http://127.0.0.1:18090/)" = "php says 42" ]; R=$?; rm "$H/nginx/sites/blog.conf"; n _step web; [ $R = 0 ]'
-  yes "names that nobody wrote are told, the site stays" 'touch "$T/says-no"; sed -i "s/shop.test/shop.test new.test/" "$H/nginx/sites/shop.conf"; ! n _step web > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && grep "won.t open yet" "$T/said" && [ "$(curl -s -m 5 -H "Host: new.test" http://127.0.0.1:18090/)" = "php says 42" ]'
-  yes "no site left, no name left" 'again; mv "$H/nginx/sites/shop.conf" "$T/shop.conf"; n _step names; mv "$T/shop.conf" "$H/nginx/sites/"; [ "$(tasks)" = "names" ] && ! grep test "$P/system/etc/hosts"'
-  yes "a site that can't be read: no list is made without it" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _step names > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "shop can.t be read" "$T/said" && [ ! -e "$T/tasks" ]'
+  yes "names: only when they changed" 'n _test names && [ "$(tasks)" = "names shop.test" ] && again && n _test names && [ ! -e "$T/tasks" ]'
+  yes "a new site is served at once" 'n start php$V; n start nginx; again; sed "s/shop.test/blog.test www.blog.test/" "$H/nginx/sites/shop.conf" > "$H/nginx/sites/blog.conf"; n _test web && [ "$(tasks)" = "names blog.test shop.test www.blog.test" ] && [ "$(curl -s -m 5 -H "Host: www.blog.test" http://127.0.0.1:18090/)" = "php says 42" ]; R=$?; rm "$H/nginx/sites/blog.conf"; n _test web; [ $R = 0 ]'
+  yes "names that nobody wrote are told, the site stays" 'touch "$T/says-no"; sed -i "s/shop.test/shop.test new.test/" "$H/nginx/sites/shop.conf"; ! n _test web > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && grep "won.t open yet" "$T/said" && [ "$(curl -s -m 5 -H "Host: new.test" http://127.0.0.1:18090/)" = "php says 42" ]'
+  yes "no site left, no name left" 'again; mv "$H/nginx/sites/shop.conf" "$T/shop.conf"; n _test names; mv "$T/shop.conf" "$H/nginx/sites/"; [ "$(tasks)" = "names" ] && ! grep test "$P/system/etc/hosts"'
+  yes "a site that can't be read: no list is made without it" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _test names > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "shop can.t be read" "$T/said" && [ ! -e "$T/tasks" ]'
   put usr/local/lsws/bin/lswsctrl; sed "s/shop.test/ls.test/; s/server=nginx/server=ols/" "$H/nginx/sites/shop.conf" > "$H/nginx/sites/ls.conf"
-  if [ "$(id -u)" != 0 ]; then yes "and none from a folder that shows only its names" 'again; chmod 444 "$H/nginx/sites"; ! n _step names > "$T/said"; R=$?; chmod 755 "$H/nginx/sites"; cat "$T/said"; [ $R = 0 ] && [ ! -e "$T/tasks" ]'; fi
-  yes "OpenLiteSpeed gets the list of its sites" 'again; n _step ols; tasks; [ "$(tasks)" = "ols sites ls ls.test,new.test $W/shop $V" ]'
-  yes "and none, when one of the sites can't be read" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _step ols > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "left as it is" "$T/said" && [ ! -e "$T/tasks" ]'
+  if [ "$(id -u)" != 0 ]; then yes "and none from a folder that shows only its names" 'again; chmod 444 "$H/nginx/sites"; ! n _test names > "$T/said"; R=$?; chmod 755 "$H/nginx/sites"; cat "$T/said"; [ $R = 0 ] && [ ! -e "$T/tasks" ]'; fi
+  yes "OpenLiteSpeed gets the list of its sites" 'again; n _test ols; tasks; [ "$(tasks)" = "ols sites ls ls.test,new.test $W/shop $V" ]'
+  yes "and none, when one of the sites can't be read" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _test ols > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "left as it is" "$T/said" && [ ! -e "$T/tasks" ]'
   yes "start all says that it did not start" 'touch "$T/fails-ols"; ! n start all > "$T/said"; R=$?; rm "$T/fails-ols"; cat "$T/said"; [ $R = 0 ] && grep "not started: openlitespeed" "$T/said"'
   yes "the last of its sites can be taken from it" 'rm "$H/nginx/sites/ls.conf"; again; n start ols; tasks; [ "$(tasks)" = "ols sites + service start openlitespeed" ]'
   rm -rf "$P/usr/local/lsws"; again; touch "$T/no-fnm"
@@ -269,6 +268,7 @@ ports off" ]'
   yes "everything, where MySQL is: MariaDB does not take its place" 'printf "#!/bin/bash\necho \"mysql-server-8.0 install ok installed\"\n" > "$P/fake/dpkg-query"; again; n install all >/dev/null; tasks | tee "$T/said"; grep "package install nginx\|package install httpd" "$T/said" && ! grep "mariadb\|mysql" "$T/said"'
   n stop all >/dev/null
 fi
-yes "damaged settings: nothing is started, and it says why" 'C="$H/config/bhserve.json"; cp "$C" "$T/c.json"; echo "{" > "$C"; : > "$T/old"; ! n start nginx > "$T/said"; R=$?; cp "$T/c.json" "$C"; [ $R = 0 ] && grep "bhserve.json is damaged" "$T/said" && [ ! -s "$T/old" ]'
-yes "more words than it knows are not its" 'n start nginx extra; [ $? = 64 ]'
+yes "damaged settings: nothing is started, and it says why" 'C="$H/config/bhserve.json"; cp "$C" "$T/c.json"; echo "{" > "$C"; ! n start nginx > "$T/said"; R=$?; cp "$T/c.json" "$C"; [ $R = 0 ] && grep "bhserve.json is damaged" "$T/said"'
+yes "more words than it knows: it says how it is written" '! n start nginx extra > "$T/said" && grep "usage: bhserve start" "$T/said"'
+yes "a word it does not know: the list" '! n nonsense > "$T/said" && grep "not a command" "$T/said" && grep "bhserve site add" "$T/said"'
 exit $FAIL

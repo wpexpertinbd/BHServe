@@ -1,22 +1,20 @@
 //! What is downloaded as the user on macOS and Linux: phpMyAdmin, Adminer, WordPress, ionCube, PHP's MongoDB extension
-//! (macOS), and the Node versions. The old engine calls it; servers and site files are its half:
-//!   bhserve-engine _get -- phpmyadmin update
+//! (macOS), cloudflared (Linux), and the Node versions.
 //!
 //! A download takes a while, so every message is printed at once and as the user sees it. What Homebrew and apt install
-//! is not here: that belongs to the administrator's step (docs/PHASE2-RUST-ENGINE.md, step 5).
+//! is not here (`packages.rs`, `linux.rs`).
 
 use crate::fetch::{self, As, Place, Work, PHPMYADMIN};
-use crate::{db, files, Ctx, Output};
+use crate::report::print;
+use crate::{db, files};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Done = Result<(), String>;
 
 fn say(text: &str) {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    print(text.as_bytes());
 }
 fn title(text: &str) {
     say(&format!("\n\x1b[1m{text}\x1b[0m\n"));
@@ -31,41 +29,32 @@ fn info(text: &str) {
     say(&format!("  \x1b[2m{text}\x1b[0m\n"));
 }
 
-/// None: not a command that has moved, the old engine does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let split = args.iter().position(|a| a == "--")?;
-    let (options, rest) = args.split_at(split);
-    let option = |name: &str| options.windows(2).find_map(|w| matches!(w, [n, _] if n == name).then(|| w.last().cloned())?).unwrap_or_default();
-    let words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
-    let home = ctx.home.as_path();
-    let node = Node { fnm: option("--fnm"), home };
+/// `fnm`: the program that has the Node versions.
+pub fn run(home: &Path, fnm: &str, words: &[&str]) -> Done {
+    let node = Node { fnm: fnm.into(), home };
     // Two that write the same folder wait for each other. Reading the list must not wait for a download.
-    let one = match words.as_slice() {
-        ["node", "list" | "remote", ..] => Ok(None),
-        [what @ ("phpmyadmin" | "adminer" | "wordpress" | "ioncube" | "php-mongodb" | "node"), ..] => files::lock(home, &format!("get-{what}.lock")).map(Some),
-        _ => return None,
+    let _one = match words {
+        ["node", "list" | "remote", ..] => None,
+        [what, ..] => Some(files::lock(home, &format!("get-{what}.lock")).map_err(|e| format!("another download of BHServe can't be waited for: {e}"))?),
+        [] => None,
     };
-    let done = match (one, words.as_slice()) {
-        (Err(e), _) => Err(format!("another download of BHServe can't be waited for: {e}")),
-        (_, ["node", _, v, ..]) if v.starts_with('-') && *v != "--json" => Err(format!("not a Node version: {v}")),
-        (_, ["phpmyadmin", how @ ("install" | "update")]) => phpmyadmin(home, *how == "update"),
-        (_, ["adminer", how @ ("install" | "update"), mongo]) => adminer(home, *how == "update", *mongo == "mongo"),
-        (_, ["wordpress", root, database]) => wordpress(home, Path::new(root), database),
-        (_, ["ioncube", cpu]) => ioncube(home, cpu),
+    match words {
+        ["node", _, v, ..] if v.starts_with('-') && *v != "--json" => Err(format!("not a Node version: {v}")),
+        ["phpmyadmin", how @ ("install" | "update")] => phpmyadmin(home, *how == "update"),
+        ["adminer", how @ ("install" | "update"), mongo] => adminer(home, *how == "update", *mongo == "mongo"),
+        ["wordpress", root, database] => wordpress(home, Path::new(root), database),
         #[cfg(target_os = "macos")]
-        (_, ["php-mongodb", version, bin, label, prefix]) => php_mongodb(home, version, Path::new(bin), label, prefix),
-        (_, ["node", "list"]) => node.list(false),
-        (_, ["node", "list", "--json"]) => node.list(true),
-        (_, ["node", "remote"]) => node.remote(),
-        (_, ["node", "install", v]) => node.install(v),
-        (_, ["node", "use", v]) => node.choose(v),
-        (_, ["node", "uninstall", v]) => node.uninstall(v),
-        _ => return None,
-    };
-    Some(match done {
-        Ok(()) => Output::text(""),
-        Err(why) => Output::error(&why),
-    })
+        ["php-mongodb", version, bin, label, prefix] => php_mongodb(home, version, Path::new(bin), label, prefix),
+        #[cfg(target_os = "linux")]
+        ["cloudflared"] => cloudflared(home),
+        ["node", "list"] => node.list(false),
+        ["node", "list", "--json"] => node.list(true),
+        ["node", "remote"] => node.remote(),
+        ["node", "install", v] => node.install(v),
+        ["node", "use", v] => node.choose(v),
+        ["node", "uninstall", v] => node.uninstall(v),
+        _ => Err(format!("BHServe does not know this download: {}", words.join(" "))),
+    }
 }
 
 // ── web tools ───────────────────────────────────────────────────────────────
@@ -162,7 +151,26 @@ fn ioncube(home: &Path, cpu: &str) -> Done {
     Ok(())
 }
 
-/// Built from the makers' release for exactly this PHP. The old engine then asks PHP whether it can use it.
+/// In the user's own folder, so that the first tunnel needs no administrator.
+#[cfg(target_os = "linux")]
+fn cloudflared(home: &Path) -> Done {
+    let cpu = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "arm" => "arm",
+        _ => "amd64",
+    };
+    title(&format!("Installing cloudflared  (linux-{cpu})"));
+    let work = Work::new(home, "cloudflared")?;
+    let file = work.0.join("cloudflared");
+    fetch::file(&format!("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{cpu}"), &file, As::BHServe)?;
+    let program = home.join("bin/cloudflared");
+    fetch::put(&file, &program)?;
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| format!("{}: {e}", program.display()))?;
+    ok(&format!("cloudflared installed ({})", program.display()));
+    Ok(())
+}
+
+/// Built from the makers' release for exactly this PHP. Whether PHP can use it is asked after this.
 #[cfg(target_os = "macos")]
 fn php_mongodb(home: &Path, version: &str, bin: &Path, label: &str, prefix: &str) -> Done {
     let minor = version.strip_prefix("8.").and_then(|m| m.parse::<u32>().ok());

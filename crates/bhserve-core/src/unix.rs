@@ -45,7 +45,7 @@ fn caller() -> Option<String> {
 pub fn system_file(path: &str) -> PathBuf {
     test_folder().map_or_else(|| path.into(), |t| t.join("system").join(path.trim_start_matches('/')))
 }
-fn executable(p: &Path) -> bool {
+pub fn is_program(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else { return false };
     // SAFETY: `c` is a valid, ended string for the whole call.
     p.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
@@ -145,7 +145,7 @@ impl Packages {
         // An app opened from the Finder has no Homebrew in its PATH.
         let path = std::env::var_os("PATH").unwrap_or_default();
         let usual = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"].map(PathBuf::from);
-        let brew = usual.into_iter().chain(std::env::split_paths(&path)).find(|d| executable(&d.join("brew")));
+        let brew = usual.into_iter().chain(std::env::split_paths(&path)).find(|d| is_program(&d.join("brew")));
         let prefix = brew.as_deref().and_then(Path::parent).map(Path::to_path_buf);
         Packages { found: prefix.is_some(), prefix: prefix.unwrap_or_else(|| "/opt/homebrew".into()), dpkg: Vec::new() }
     }
@@ -170,7 +170,7 @@ impl Packages {
             "mariadb" if !MAC => has(|d| d == "mariadb-server"),
             "mysql" if !MAC => has(|d| d.starts_with("mysql-server")),
             "python" if !MAC => has(|d| d == "python3-venv"),
-            _ => executable(&s.bin),
+            _ => is_program(&s.bin),
         }
     }
 }
@@ -179,7 +179,7 @@ impl Packages {
 fn postgres_version() -> String {
     let installed = std::fs::read_dir("/usr/lib/postgresql").ok().and_then(|d| {
         d.flatten()
-            .filter(|v| executable(&v.path().join("bin/postgres")))
+            .filter(|v| is_program(&v.path().join("bin/postgres")))
             .filter_map(|v| v.file_name().to_string_lossy().parse::<u32>().ok())
             .max()
     });
@@ -264,6 +264,9 @@ impl State<'_> {
         State { home: &ctx.home, home_text: format!("{}/", ctx.home.to_string_lossy()), config, packages, services, processes: Processes::now() }
     }
 
+    pub fn home(&self) -> &Path {
+        self.home
+    }
     pub fn setting(&self, key: &str, default: &str) -> String {
         settings::get(&self.config, key, default)
     }
@@ -469,15 +472,7 @@ impl State<'_> {
     }
 
     pub fn place(&self, c: &crate::programs::Computer) -> Result<crate::vhost::Place, String> {
-        Ok(crate::vhost::Place {
-            home: self.home.to_str().ok_or("BHServe's folder has a name that can't be written into nginx's files")?.into(),
-            prefix: c.prefix.clone(),
-            http: settings::port(&self.config, "http_port", 80),
-            https: settings::port(&self.config, "https_port", 443),
-            ports_passed_on: self.ports_ready(),
-            user: c.user.clone(),
-            group: c.group.clone(),
-        })
+        place(self.home, &self.config, c)
     }
 
     /// May nginx's ports only be used by the administrator, as things are?
@@ -571,12 +566,25 @@ pub fn default_php_key(config: &Value) -> String {
     }
     let v = v.strip_prefix("php@").unwrap_or(&v);
     // Linux: the default may not exist for this release. Then it is the newest installed one.
-    if !MAC && !executable(Path::new(&format!("/usr/sbin/php-fpm{v}"))) {
+    if !MAC && !is_program(Path::new(&format!("/usr/sbin/php-fpm{v}"))) {
         if let Some(v) = newest_php(Path::new("/usr/sbin")) {
             return format!("php@{v}");
         }
     }
     format!("php@{v}")
+}
+
+/// What the servers' files are made from.
+pub fn place(home: &Path, config: &Value, c: &crate::programs::Computer) -> Result<crate::vhost::Place, String> {
+    Ok(crate::vhost::Place {
+        home: home.to_str().ok_or("BHServe's folder has a name that can't be written into nginx's files")?.into(),
+        prefix: c.prefix.clone(),
+        http: settings::port(config, "http_port", 80),
+        https: settings::port(config, "https_port", 443),
+        ports_passed_on: ports_passed_on(home, config),
+        user: c.user.clone(),
+        group: c.group.clone(),
+    })
 }
 
 /// macOS sends ports 80 and 443 to nginx, which then runs as the user.
@@ -693,7 +701,7 @@ pub fn api(ctx: &Ctx) -> Result<Value, String> {
         "sites": s.sites_json(),
         "helper": if MAC { ready || sudoers } else { linux_without_password() },
         "brew": s.packages.found,
-        "cloudflared": executable(&cloudflared),
+        "cloudflared": is_program(&cloudflared),
         "loginitem": login,
         "dbfast": fast,
         "dbfastSupported": MAC && s.is_installed("mariadb"),
@@ -754,6 +762,12 @@ pub fn status(ctx: &Ctx) -> Output {
             line(&mut p, &format!("php-fpm {key}"), &format!("php-{label}.pid"));
         }
     }
+    p.0.push_str(&site_list(ctx));
+    Output::text(p.0)
+}
+
+pub fn site_list(ctx: &Ctx) -> String {
+    let mut p = Page(String::new());
     p.title("BHServe sites");
     let sites = files(&ctx.home.join("nginx/sites"), ".conf");
     for (name, file) in &sites {
@@ -764,7 +778,7 @@ pub fn status(ctx: &Ctx) -> Output {
     if sites.is_empty() {
         p.info("no sites yet — bhserve site add <name>");
     }
-    Output::text(p.0)
+    p.0
 }
 
 pub fn doctor(ctx: &Ctx) -> Output {

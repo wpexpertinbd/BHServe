@@ -1,68 +1,66 @@
-//! Whole commands on macOS and Linux, from the first word to the exit code: `start`, `stop`, `restart`, `enable`,
-//! `disable`. They run as the user; `bhserve-admin` does what needs the administrator (see `linux.rs` and `mac.rs`).
-//! Everything is printed as it happens.
+//! The commands on macOS and Linux, from the first word to the exit code. Which file does what: here starting and
+//! stopping, `follow.rs` what comes after a change, `site_commands.rs` sites and HTTPS, `app_commands.rs` Node and Python,
+//! `db_commands.rs` databases, `tool_commands.rs` the web tools and the settings, `packages.rs`, `linux.rs` and `mac.rs`
+//! the rest. They run as the user; `bhserve-admin` does what needs the administrator. Everything is printed as it happens.
 
 use crate::change::Change;
+use crate::follow::Meanwhile;
 use crate::processes::{output_of, succeeds, Processes};
 use crate::programs::{is_name, Computer, Done, Failed, Run};
-use crate::report::Report;
+use crate::report::{print, Report};
 use crate::sites::{write, Sites};
 use crate::unix::{app_settings, apache_sites, State};
-use crate::{admin, db, files, half, linux, mac, packages, settings, setup, tools, Ctx, NOT_INITIALIZED};
+use crate::{db, files, half, linux, mac, packages, settings, setup, tools, usage, Ctx, NOT_INITIALIZED};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-/// None: not a command that has moved, the old engine does all of it. Nothing was printed then.
+/// None: it only reads, and `lib.rs` answers it. Nothing was printed then.
 pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["start" | "stop" | "restart"] | ["start" | "stop" | "restart" | "enable" | "disable", _]) || packages::known(&words) || linux::known(&words) || mac::known(&words);
-    let old = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("bhserve");
-    if !known || !old.is_file() || ctx.home.to_str().is_none() {
-        return None;
+    let (verb, rest) = words.split_first()?;
+    match *verb {
+        "api" | "status" | "doctor" | "logs" => None,
+        "help" | "-h" | "--help" => {
+            print(usage::ALL.as_bytes());
+            Some(0)
+        }
+        _ => Some(whole(ctx, verb, rest, &words)),
     }
+}
+
+fn whole(ctx: &Ctx, verb: &str, rest: &[&str], words: &[&str]) -> i32 {
     let mut report = Report::default();
-    // All programs of this command know that they belong together.
-    if std::env::var_os(linux::BY).is_none() {
-        std::env::set_var(linux::BY, std::process::id().to_string());
-    }
-    if !MAC && !ctx.initialized() && words.first() == Some(&"bootstrap") {
-        old_engine(&old, ctx).arg("init").stdout(Stdio::null()).status().ok()?;
-    }
-    if !ctx.initialized() && !(!MAC && (words.first().is_some_and(|w| w.starts_with("self")) || taken_back(&words))) {
-        report.no(NOT_INITIALIZED);
+    let refused = |mut report: Report, why: &str| { report.no(why); report.show(); 1 };
+    if !usage::is_verb(verb) && !(cfg!(debug_assertions) && verb == "_test") {
+        report.no(format!("bhserve {} — not a command", words.join(" ")));
         report.show();
-        return Some(1);
+        print(usage::ALL.as_bytes());
+        return 1;
+    }
+    let Some(home_text) = ctx.home.to_str() else { return refused(report, "BHServe's folder has a name that is not valid text (UTF-8)") };
+    let Some(folder) = std::env::current_exe().ok().and_then(|p| Some(p.canonicalize().ok()?.parent()?.to_path_buf())) else {
+        return refused(report, "BHServe does not find its own folder — install it again");
+    };
+    let first = matches!(verb, "init" | "bootstrap") || (!MAC && (verb.starts_with("self") || taken_back(words)));
+    if !ctx.initialized() && !first {
+        return refused(report, NOT_INITIALIZED);
     }
     // Guessing here could start the wrong servers, or ask for ports nobody wants.
     let config = match ctx.initialized().then(|| settings::read(&ctx.home)) {
         None => serde_json::json!({}),
         Some(Ok(config)) => config,
-        // What is taken back before the package goes needs none of them.
-        Some(Err(_)) if taken_back(&words) => serde_json::json!({}),
-        Some(Err(why)) => {
-            report.no(format!("BHServe's settings: {why}"));
-            report.show();
-            return Some(1);
-        }
+        // What is taken back before the package goes needs none of them, and looking at them must be possible.
+        Some(Err(_)) if taken_back(words) || matches!(words, ["config"] | ["config", "show"]) => serde_json::json!({}),
+        Some(Err(why)) => return refused(report, &format!("BHServe's settings: {why}")),
     };
     let state = State::new(ctx, config);
-    let mut work = Work { ctx, old, socket: None, permit: linux::Asked::default(), run: Run { home: &ctx.home, home_text: ctx.home.to_str()?, computer: Computer::of(&state), report, lock: None }, state };
-    let done = match words.as_slice() {
-        ["enable", key] => work.enable(key, true),
-        ["disable", key] => work.enable(key, false),
-        _ if linux::known(&words) => work.linux(&words),
-        _ if mac::known(&words) => work.mac(&words),
-        _ if packages::known(&words) => work.packages(&words),
-        [verb] => work.all_or_one(verb, "all"),
-        [verb, what] => work.all_or_one(verb, what),
-        _ => return None,
-    };
-    work.show();
-    Some(i32::from(done.is_err()))
+    let run = Run { home: &ctx.home, home_text, computer: Computer::of(&state), report, lock: None };
+    let mut work = Work { ctx, folder, socket: None, permit: linux::Asked::default(), meanwhile: Meanwhile::default(), run, state };
+    let done = work.command(verb, rest, words);
+    i32::from(work.follow().and(done).is_err())
 }
 
 /// Linux: what the package's removal asks for.
@@ -72,20 +70,14 @@ fn taken_back(words: &[&str]) -> bool {
 
 pub(crate) struct Work<'a> {
     pub ctx: &'a Ctx,
-    /// The script of the old engine.
-    old: PathBuf,
+    /// Where this program is, with the files it brings along.
+    folder: PathBuf,
     pub state: State<'a>,
     pub run: Run<'a>,
-    /// Asked once.
-    socket: Option<String>,
+    /// Where the database listens. Asked again after one was started or stopped.
+    pub socket: Option<String>,
     pub permit: linux::Asked,
-}
-
-fn old_engine(script: &Path, ctx: &Ctx) -> Command {
-    let mut c = Command::new("/bin/bash");
-    c.arg(script).env("BHSERVE_OLD", "1").env("BHSERVE_HOME", &ctx.home);
-    admin::pass_on(&mut c);
-    c
+    pub meanwhile: Meanwhile,
 }
 
 /// What `start` and `stop` take.
@@ -102,25 +94,58 @@ enum What {
 }
 
 impl Work<'_> {
-    /// Print what was said since the last time, and let the servers follow.
-    pub fn show(&mut self) {
-        for next in self.run.report.show() {
-            let words: Vec<&str> = std::iter::once("_next").chain(next.splitn(2, ' ')).collect();
-            self.old(&words, true);
+    fn command(&mut self, verb: &str, rest: &[&str], words: &[&str]) -> Done {
+        match (verb, rest) {
+            ("init", []) => self.init(),
+            ("config", _) => self.settings(rest),
+            ("site", _) => self.site(rest),
+            ("secure" | "unsecure" | "resecure", [domain]) => self.https(verb, domain),
+            ("db", _) => self.databases(rest),
+            ("node", _) => self.node(rest),
+            ("nodesite", _) => self.node_site(rest),
+            ("pysite", _) => self.python_site(rest),
+            ("pma", _) => self.web_tool("phpmyadmin", rest),
+            ("adminer", _) => self.web_tool("adminer", rest),
+            ("mailpit", [] | ["setup"]) => self.mailpit(),
+            ("tunnel", ["start", name]) => self.tunnel_start(name),
+            ("tunnel", ["stop", name]) => self.tunnel_stop(name),
+            ("tunnel", ["install"]) => self.cloudflared(),
+            ("php", ["mongodb"]) => self.php_mongodb("default"),
+            ("php", ["mongodb", version]) => self.php_mongodb(version),
+            ("reload", []) => if MAC { self.step(|w| w.run.nginx_reload()) } else { self.web_follows() },
+            ("enable", [key]) => self.enable(key, true),
+            ("disable", [key]) => self.enable(key, false),
+            ("bootstrap", _) if MAC => self.core_stack(),
+            #[cfg(debug_assertions)]
+            ("_test", _) => self.part(rest),
+            _ if linux::known(words) => self.linux(words),
+            _ if mac::known(words) => self.mac(words),
+            _ if packages::known(words) => self.packages(words),
+            ("start" | "stop" | "restart", []) => self.all_or_one(verb, "all"),
+            ("start" | "stop" | "restart", [what]) => self.all_or_one(verb, what),
+            _ => self.wrong_words(verb),
         }
     }
-
-    /// Give a step back to the old engine. It may ask for the administrator, so it keeps the terminal.
-    pub fn old(&mut self, words: &[&str], shown: bool) -> bool {
-        let text = self.run.report.show();
-        debug_assert!(text.is_empty(), "a next step before another one");
-        self.run.lock = None; // it waits for the same one
-        let mut c = old_engine(&self.old, self.ctx);
-        c.args(words);
-        if !shown {
-            c.stdout(Stdio::null()).stderr(Stdio::null());
+    /// For the tests: one part of a command alone. A release has no such word.
+    #[cfg(debug_assertions)]
+    fn part(&mut self, words: &[&str]) -> Done {
+        match words {
+            ["files", words @ ..] => self.files(words),
+            ["get", words @ ..] => self.get(words),
+            ["db", words @ ..] => self.database(words),
+            ["php", key] => self.php_write(key),
+            ["apache"] => self.step(|w| w.run.apache_reload()),
+            ["names"] => self.names(),
+            ["web"] => self.web_now(),
+            ["ols"] => self.tell_ols(),
+            ["adminer", how] => self.adminer_files(how),
+            ["adminer-login"] => self.adminer_login(),
+            _ => self.run.refuse("no such part"),
         }
-        c.status().is_ok_and(|s| s.success())
+    }
+    /// They are not the words of any command.
+    pub fn wrong_words(&mut self, verb: &str) -> Done {
+        self.run.refuse(usage::of(verb))
     }
 
     /// One step: alone with the servers, and shown when it is done.
@@ -131,6 +156,7 @@ impl Work<'_> {
         }
         let done = what(self);
         self.run.lock = None;
+        self.state.processes = Processes::now();
         self.show();
         done
     }
@@ -163,6 +189,8 @@ impl Work<'_> {
     }
 
     pub fn all_or_one(&mut self, verb: &str, name: &str) -> Done {
+        // One command can do this several times. Whether the user said no is remembered longer.
+        self.permit.anew(verb == "restart");
         let Some(what) = self.what(name) else { return self.run.refuse(format!("{verb}: unknown target {name}")) };
         if let What::Php(key) = &what {
             if !settings::is_php_key(key) {
@@ -173,7 +201,6 @@ impl Work<'_> {
             What::All | What::Nginx | What::Apache | What::Php(_) => self.not_as_root(verb, &what)?,
             _ => Ok(()),
         };
-        self.permit.again = verb == "restart";
         let nginx_again = matches!(what, What::Nginx) || (matches!(what, What::All) && self.chosen("nginx"));
         if verb == "restart" && nginx_again && !self.may_start_again() {
             return self.run.refuse("nothing was stopped: it runs as before");
@@ -391,16 +418,11 @@ impl Work<'_> {
             return;
         }
         let socket = self.socket();
-        let template = self.old.with_file_name("adminer-login.php").to_string_lossy().into_owned();
+        let template = self.brought("adminer-login.php");
         let mut change = Change::default();
         let mut done = if old { tools::phpmyadmin(&self.ctx.home, &socket, &template, &mut change).map(|_| ()) } else { Ok(()) };
         if adminer {
-            let user = &self.run.computer.user;
-            let postgres = if MAC {
-                format!("'user' => '{user}', 'server' => '127.0.0.1', 'probe' => 'tcp://127.0.0.1:5432'")
-            } else {
-                format!("'user' => '{user}', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'")
-            };
+            let postgres = self.postgres_login();
             done = done.and_then(|()| tools::adminer(&self.ctx.home, &socket, &template, &postgres, self.state.is_installed("mongodb"), &mut change));
         }
         match done {
@@ -411,6 +433,20 @@ impl Work<'_> {
 
     // ── one of them ─────────────────────────────────────────────────────────
 
+    /// A file that comes with this program.
+    pub fn brought(&self, name: &str) -> String {
+        self.folder.join(name).to_string_lossy().into_owned()
+    }
+    /// Who Adminer logs in as.
+    pub fn postgres_login(&self) -> String {
+        let user = &self.run.computer.user;
+        if MAC {
+            format!("'user' => '{user}', 'server' => '127.0.0.1', 'probe' => 'tcp://127.0.0.1:5432'")
+        } else {
+            format!("'user' => '{user}', 'server' => ':/var/run/postgresql', 'probe' => 'unix:///var/run/postgresql/.s.PGSQL.5432'")
+        }
+    }
+
     fn set_php(&mut self, key: &str) {
         self.run.computer.fpm = self.state.php_server(key).to_string_lossy().into_owned();
         self.run.computer.socket = self.socket();
@@ -419,9 +455,14 @@ impl Work<'_> {
         self.set_php(key);
         self.step(|w| w.run.php_start(key))
     }
+    /// Its settings anew; one that runs starts again with them.
+    pub fn php_write(&mut self, key: &str) -> Done {
+        self.set_php(key);
+        self.step(|w| w.run.php_write(key))
+    }
 
     /// Where MariaDB or MySQL listens: what it says itself, or else the usual places.
-    fn socket(&mut self) -> String {
+    pub fn socket(&mut self) -> String {
         if let Some(s) = &self.socket {
             return s.clone();
         }
@@ -525,7 +566,8 @@ impl Work<'_> {
 
     // ── databases, caches, Mailpit ──────────────────────────────────────────
 
-    fn service_start(&mut self, key: &str) -> Done {
+    pub fn service_start(&mut self, key: &str) -> Done {
+        self.socket = None;
         if !self.state.is_installed(key) {
             self.run.report.warn(format!("{key} not installed"));
             return Ok(());
@@ -542,6 +584,7 @@ impl Work<'_> {
     }
 
     fn service_stop(&mut self, key: &str) -> Done {
+        self.socket = None;
         if !self.state.is_installed(key) {
             self.run.report.warn(format!("{key} not installed"));
             return Ok(());
@@ -582,7 +625,7 @@ impl Work<'_> {
     }
 
     /// After a crash or an update it puts its data in order first, for up to a minute.
-    fn mongo_answers(&mut self) -> Done {
+    pub fn mongo_answers(&mut self) -> Done {
         let conf = if MAC { format!("{}/etc/mongod.conf", self.run.computer.prefix) } else { "/etc/mongod.conf".into() };
         let start = Instant::now();
         while !answers(27017) {
@@ -660,6 +703,10 @@ pub fn names_in(folder: &Path, start: &str, ending: &str) -> Vec<String> {
 }
 
 pub fn answers(port: u16) -> bool {
+    // A test says itself what answers: other programs of this computer can have the same port.
+    if let Some(ports) = crate::processes::test_folder().map(|t| t.join("system/ports")).filter(|p| p.is_dir()) {
+        return ports.join(port.to_string()).exists();
+    }
     TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(500)).is_ok()
 }
 

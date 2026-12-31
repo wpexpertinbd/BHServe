@@ -26,12 +26,6 @@ pub fn begin() {
     let _ = ASK.set(given);
 }
 
-/// The old engine may ask too.
-pub fn pass_on(c: &mut Command) {
-    if let Some(Some(fd)) = ASK.get() {
-        ask::pass_on(c, *fd);
-    }
-}
 
 /// Why a task was not done.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,11 +52,6 @@ pub fn task(words: &[&str]) -> Task {
     words.iter().map(|w| w.to_string()).collect()
 }
 
-pub fn show(text: &[u8]) {
-    // Somebody who no longer listens must not end it half way.
-    let mut out = io::stdout();
-    let _ = out.write_all(text).and_then(|()| out.flush());
-}
 
 /// Do these tasks, with one question for all of them.
 pub fn with(all: &[Task], input: Option<File>, hear: &mut dyn FnMut(Event)) -> Result<(), Not> {

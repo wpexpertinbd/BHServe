@@ -36,7 +36,7 @@ pub fn valid_root(root: &str) -> Result<(), String> {
 }
 
 /// Nothing of ours makes a folder as administrator: the user does it, with a command that can be copied.
-fn not_yours(folder: &str) -> String {
+pub fn not_yours(folder: &str) -> String {
     format!("the folder {folder} can't be made here by you — make it first: sudo install -d -o \"$USER\" '{}'", folder.replace('\'', "'\\''"))
 }
 

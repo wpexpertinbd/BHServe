@@ -1,10 +1,11 @@
 #!/bin/bash
-# Runs one function of the engine ($ENGINE_LIB: the engine without its last part) with stand-ins for databases, servers
-# and tools. For the tests beside this file.
+# Runs one function of the last engine that was a shell script ($ENGINE_LIB: it without its last part), with stand-ins for
+# databases, servers and tools. For old-engine.sh.
 T_ARGS=("$@"); set --
 . "$ENGINE_LIB"
 set -euo pipefail
-if [ "$(uname)" = Linux ]; then BREW_PREFIX=""; fi
+# The same computer of stand-ins that today's engine sees (world.sh).
+BREW_PREFIX="$HOME/.computer"; PORTS_RULES="$BREW_PREFIX/system/etc/pf.anchors/com.biswashost.bhserve"; PORTS_DAEMON="$BREW_PREFIX/system/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist"
 # stand-ins
 # databases are files: see fake/mysql. The real ones of this computer are never reached.
 _fake="$(cd "$(dirname "$0")/fake" && pwd)"
@@ -19,7 +20,7 @@ render_fpm_pool(){ :; }; fpm_start(){ :; }; apache_start(){ :; }; apache_running
 nginx_running(){ return 1; }; nginx_start(){ :; }; nginx_restart(){ echo restarted >> "$BHSERVE_HOME/restarts"; }; nginx_reload(){ :; }
 maybe_reload_nginx(){ :; }; NGINX_BIN(){ echo "$BHSERVE_HOME/fake-nginx"; }; brew(){ :; }; cmd_cert(){ :; }
 mac_ca_trust(){ :; }; _bh_trust(){ :; }; _bh_ca_trust(){ :; }   # never the trust of this computer
-node_secure(){ mkdir -p "$BH_HOME/certs"; echo cert > "$BH_HOME/certs/$1.pem"; echo key > "$BH_HOME/certs/$1-key.pem"; }
+node_secure(){ :; }
 site_install_wordpress(){ echo "wordpress in $1 with $2"; }   # the real one downloads it: downloads.sh
 # Nothing in a test may become root or install something, also where sudo needs no password (GitHub).
 sudo(){ echo "sudo in a test: $*" >&2; return 1; }; ols_install(){ return 1; }

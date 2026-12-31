@@ -1,0 +1,897 @@
+=== 80 443 true nginx/sites/plain.conf
+# BHServe site: plain  (plain.test)  php=php@8.4 server=nginx
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure plain.test
+    server_name plain.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";
+    index index.php index.html index.htm;
+
+    access_log @HOME@/logs/plain-access.log;
+    error_log  @HOME@/logs/plain-error.log;
+
+    location / { try_files $uri $uri/ /index.php?$query_string; }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /opt/homebrew/etc/nginx/fastcgi_params;
+        fastcgi_param SERVER_PORT $bh_port;
+        fastcgi_pass unix:@HOME@/run/php-8.4.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+    }
+
+    location ~ /\.(?!well-known).* { deny all; }
+}
+=== 80 443 true nginx/sites/secure.conf
+# BHServe site: secure  (secure.test)  php=php server=nginx
+server {
+    listen 127.0.0.1:20080;
+    listen 127.0.0.1:20443 ssl;
+    ssl_certificate @HOME@/certs/secure.test.pem;
+    ssl_certificate_key @HOME@/certs/secure.test-key.pem;
+    server_name secure.test api.secure.test www.secure.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";
+    index index.php index.html index.htm;
+
+    access_log @HOME@/logs/secure-access.log;
+    error_log  @HOME@/logs/secure-error.log;
+
+    location / { try_files $uri $uri/ /index.php?$query_string; }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /opt/homebrew/etc/nginx/fastcgi_params;
+        fastcgi_param SERVER_PORT $bh_port;
+        fastcgi_pass unix:@HOME@/run/php-default.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+    }
+
+    location ~ /\.(?!well-known).* { deny all; }
+}
+=== 80 443 true apache/sites/plain.conf
+# BHServe Apache backend: plain (plain.test) php=php@8.4
+<VirtualHost 127.0.0.1:8080>
+    ServerName plain.test
+    # TLS terminates at nginx; mark proxied-https requests so PHP sees $_SERVER['HTTPS'].
+    # Without this, https-enforcing apps (FOSSBilling/WHMCS/WordPress) see plain HTTP and
+    # redirect to https forever (ERR_TOO_MANY_REDIRECTS).
+    SetEnvIf X-Forwarded-Proto "https" HTTPS=on
+    DocumentRoot "@HOME@/www/My Site & "x" @name@ $1 `y` ünï"
+    <Directory "@HOME@/www/My Site & "x" @name@ $1 `y` ünï">
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+    <FilesMatch \.php$>
+        SetHandler "proxy:unix:@HOME@/run/php-8.4.sock|fcgi://localhost/"
+    </FilesMatch>
+    ErrorLog "@HOME@/logs/plain-apache-error.log"
+</VirtualHost>
+=== 80 443 true apache/sites/secure.conf
+# BHServe Apache backend: secure (secure.test) php=php
+<VirtualHost 127.0.0.1:8080>
+    ServerName secure.test
+    ServerAlias api.secure.test www.secure.test
+    # TLS terminates at nginx; mark proxied-https requests so PHP sees $_SERVER['HTTPS'].
+    # Without this, https-enforcing apps (FOSSBilling/WHMCS/WordPress) see plain HTTP and
+    # redirect to https forever (ERR_TOO_MANY_REDIRECTS).
+    SetEnvIf X-Forwarded-Proto "https" HTTPS=on
+    DocumentRoot "@HOME@/www/My Site & "x" @name@ $1 `y` ünï"
+    <Directory "@HOME@/www/My Site & "x" @name@ $1 `y` ünï">
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+    <FilesMatch \.php$>
+        SetHandler "proxy:unix:@HOME@/run/php-default.sock|fcgi://localhost/"
+    </FilesMatch>
+    ErrorLog "@HOME@/logs/secure-apache-error.log"
+</VirtualHost>
+=== 80 443 true nginx/sites/apache.conf
+# BHServe site: apache  (apache.test)  php=php@7.4 server=apache
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure apache.test
+    server_name apache.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";   # served by Apache (:8080); kept for tooling/metadata
+
+    access_log @HOME@/logs/apache-access.log;
+    error_log  @HOME@/logs/apache-error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/sites/ols.conf
+# BHServe site: ols  (ols.test)  php=php@8.5 server=ols
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure ols.test
+    server_name ols.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";   # served by OpenLiteSpeed (:8088); kept for tooling/metadata
+
+    access_log @HOME@/logs/ols-access.log;
+    error_log  @HOME@/logs/ols-error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/sites/mailpit.conf
+# BHServe site: mailpit  (mailpit.test)  php=- server=proxy
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure mailpit.test
+    server_name mailpit.test;
+    location / {
+        proxy_pass http://127.0.0.1:8025;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/sites/node.conf
+# BHServe site: node  (node.test)  php=- server=node
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure node.test
+    server_name node.test;
+    access_log @HOME@/logs/node-access.log;
+    error_log  @HOME@/logs/node-error.log;
+    client_max_body_size 2048m;
+
+    location ~ ^/(api|v1\.0|up)(/|$) {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/sites/odd.conf
+# BHServe site: odd  (odd.test)  php=- server=node
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure odd.test
+    server_name odd.test;
+    access_log @HOME@/logs/odd-access.log;
+    error_log  @HOME@/logs/odd-error.log;
+    client_max_body_size 2048m;
+
+    location ~ ^/(a.b|(x))(/|$) {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/sites/alone.conf
+# BHServe site: alone  (alone.test)  php=- server=node
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure alone.test
+    server_name alone.test;
+    access_log @HOME@/logs/alone-access.log;
+    error_log  @HOME@/logs/alone-error.log;
+    client_max_body_size 2048m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/sites/py.conf
+# BHServe site: py  (py.test)  php=- server=python
+server {
+    listen 127.0.0.1:20080;
+    # HTTPS not provisioned — run: bhserve secure py.test
+    server_name py.test;
+    access_log @HOME@/logs/py-access.log;
+    error_log  @HOME@/logs/py-error.log;
+    client_max_body_size 2048m;
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 true nginx/nginx.conf
+# Generated by BHServe — do not edit by hand (regenerated on init / site changes).
+# If the master has to run as root (to bind :80/:443), workers drop to the invoking user so
+# they can read the user-owned PHP-FPM sockets and mkcert keys (else 502 / TLS fail).
+user me staff;
+worker_processes auto;
+worker_rlimit_nofile 65535;
+error_log @HOME@/logs/nginx-error.log;
+pid @HOME@/run/nginx.pid;
+events {
+    worker_connections 4096;
+    multi_accept on;
+}
+http {
+    include /opt/homebrew/etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log @HOME@/logs/nginx-access.log;
+    client_body_temp_path @HOME@/tmp/client_body;
+    proxy_temp_path       @HOME@/tmp/proxy;
+    fastcgi_temp_path     @HOME@/tmp/fastcgi;
+    uwsgi_temp_path       @HOME@/tmp/uwsgi;
+    scgi_temp_path        @HOME@/tmp/scgi;
+
+    # performance
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    reset_timedout_connection on;
+    types_hash_max_size 4096;
+    server_names_hash_bucket_size 128;
+    server_tokens off;
+    client_max_body_size 2048m;
+    client_body_buffer_size 256k;
+    client_header_buffer_size 4k;
+    large_client_header_buffers 4 16k;
+
+    # fastcgi tuning (big apps + slow imports)
+    fastcgi_buffers 16 16k;
+    fastcgi_buffer_size 32k;
+    fastcgi_busy_buffers_size 64k;
+    fastcgi_read_timeout 600;
+    fastcgi_connect_timeout 60;
+
+    # static-file fd cache
+    open_file_cache max=10000 inactive=30s;
+    open_file_cache_valid 60s;
+    open_file_cache_min_uses 2;
+    open_file_cache_errors on;
+
+    # gzip
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 256;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types text/plain text/css text/xml text/javascript application/json
+               application/javascript application/xml application/xml+rss
+               application/rss+xml image/svg+xml application/wasm font/ttf font/otf;
+
+    # The port the browser used (on macOS nginx itself may listen on 20000 + it).
+    map $scheme $bh_port { default 80; https 443; }
+    absolute_redirect off;   # or nginx would send browsers to its own port
+
+    # Catch-all default so an unknown host doesn't leak the first site.
+    server {
+        listen 127.0.0.1:20080 default_server;
+        server_name _;
+        return 444;
+    }
+
+    include @HOME@/nginx/sites/*.conf;
+}
+=== 80 443 false nginx/sites/plain.conf
+# BHServe site: plain  (plain.test)  php=php@8.4 server=nginx
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure plain.test
+    server_name plain.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";
+    index index.php index.html index.htm;
+
+    access_log @HOME@/logs/plain-access.log;
+    error_log  @HOME@/logs/plain-error.log;
+
+    location / { try_files $uri $uri/ /index.php?$query_string; }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /opt/homebrew/etc/nginx/fastcgi_params;
+
+        fastcgi_pass unix:@HOME@/run/php-8.4.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+    }
+
+    location ~ /\.(?!well-known).* { deny all; }
+}
+=== 80 443 false nginx/sites/secure.conf
+# BHServe site: secure  (secure.test)  php=php server=nginx
+server {
+    listen 127.0.0.1:80;
+    listen 127.0.0.1:443 ssl;
+    ssl_certificate @HOME@/certs/secure.test.pem;
+    ssl_certificate_key @HOME@/certs/secure.test-key.pem;
+    server_name secure.test api.secure.test www.secure.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";
+    index index.php index.html index.htm;
+
+    access_log @HOME@/logs/secure-access.log;
+    error_log  @HOME@/logs/secure-error.log;
+
+    location / { try_files $uri $uri/ /index.php?$query_string; }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /opt/homebrew/etc/nginx/fastcgi_params;
+
+        fastcgi_pass unix:@HOME@/run/php-default.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+    }
+
+    location ~ /\.(?!well-known).* { deny all; }
+}
+=== 80 443 false nginx/sites/apache.conf
+# BHServe site: apache  (apache.test)  php=php@7.4 server=apache
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure apache.test
+    server_name apache.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";   # served by Apache (:8080); kept for tooling/metadata
+
+    access_log @HOME@/logs/apache-access.log;
+    error_log  @HOME@/logs/apache-error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/sites/ols.conf
+# BHServe site: ols  (ols.test)  php=php@8.5 server=ols
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure ols.test
+    server_name ols.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";   # served by OpenLiteSpeed (:8088); kept for tooling/metadata
+
+    access_log @HOME@/logs/ols-access.log;
+    error_log  @HOME@/logs/ols-error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/sites/mailpit.conf
+# BHServe site: mailpit  (mailpit.test)  php=- server=proxy
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure mailpit.test
+    server_name mailpit.test;
+    location / {
+        proxy_pass http://127.0.0.1:8025;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/sites/node.conf
+# BHServe site: node  (node.test)  php=- server=node
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure node.test
+    server_name node.test;
+    access_log @HOME@/logs/node-access.log;
+    error_log  @HOME@/logs/node-error.log;
+    client_max_body_size 2048m;
+
+    location ~ ^/(api|v1\.0|up)(/|$) {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/sites/odd.conf
+# BHServe site: odd  (odd.test)  php=- server=node
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure odd.test
+    server_name odd.test;
+    access_log @HOME@/logs/odd-access.log;
+    error_log  @HOME@/logs/odd-error.log;
+    client_max_body_size 2048m;
+
+    location ~ ^/(a.b|(x))(/|$) {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/sites/alone.conf
+# BHServe site: alone  (alone.test)  php=- server=node
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure alone.test
+    server_name alone.test;
+    access_log @HOME@/logs/alone-access.log;
+    error_log  @HOME@/logs/alone-error.log;
+    client_max_body_size 2048m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/sites/py.conf
+# BHServe site: py  (py.test)  php=- server=python
+server {
+    listen 127.0.0.1:80;
+    # HTTPS not provisioned — run: bhserve secure py.test
+    server_name py.test;
+    access_log @HOME@/logs/py-access.log;
+    error_log  @HOME@/logs/py-error.log;
+    client_max_body_size 2048m;
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 80 443 false nginx/nginx.conf
+# Generated by BHServe — do not edit by hand (regenerated on init / site changes).
+# If the master has to run as root (to bind :80/:443), workers drop to the invoking user so
+# they can read the user-owned PHP-FPM sockets and mkcert keys (else 502 / TLS fail).
+user me staff;
+worker_processes auto;
+worker_rlimit_nofile 65535;
+error_log @HOME@/logs/nginx-error.log;
+pid @HOME@/run/nginx.pid;
+events {
+    worker_connections 4096;
+    multi_accept on;
+}
+http {
+    include /opt/homebrew/etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log @HOME@/logs/nginx-access.log;
+    client_body_temp_path @HOME@/tmp/client_body;
+    proxy_temp_path       @HOME@/tmp/proxy;
+    fastcgi_temp_path     @HOME@/tmp/fastcgi;
+    uwsgi_temp_path       @HOME@/tmp/uwsgi;
+    scgi_temp_path        @HOME@/tmp/scgi;
+
+    # performance
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    reset_timedout_connection on;
+    types_hash_max_size 4096;
+    server_names_hash_bucket_size 128;
+    server_tokens off;
+    client_max_body_size 2048m;
+    client_body_buffer_size 256k;
+    client_header_buffer_size 4k;
+    large_client_header_buffers 4 16k;
+
+    # fastcgi tuning (big apps + slow imports)
+    fastcgi_buffers 16 16k;
+    fastcgi_buffer_size 32k;
+    fastcgi_busy_buffers_size 64k;
+    fastcgi_read_timeout 600;
+    fastcgi_connect_timeout 60;
+
+    # static-file fd cache
+    open_file_cache max=10000 inactive=30s;
+    open_file_cache_valid 60s;
+    open_file_cache_min_uses 2;
+    open_file_cache_errors on;
+
+    # gzip
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 256;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types text/plain text/css text/xml text/javascript application/json
+               application/javascript application/xml application/xml+rss
+               application/rss+xml image/svg+xml application/wasm font/ttf font/otf;
+
+    # The port the browser used (on macOS nginx itself may listen on 20000 + it).
+    map $scheme $bh_port { default 80; https 443; }
+
+
+    # Catch-all default so an unknown host doesn't leak the first site.
+    server {
+        listen 127.0.0.1:80 default_server;
+        server_name _;
+        return 444;
+    }
+
+    include @HOME@/nginx/sites/*.conf;
+}
+=== 8080 8443 true nginx/sites/plain.conf
+# BHServe site: plain  (plain.test)  php=php@8.4 server=nginx
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure plain.test
+    server_name plain.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";
+    index index.php index.html index.htm;
+
+    access_log @HOME@/logs/plain-access.log;
+    error_log  @HOME@/logs/plain-error.log;
+
+    location / { try_files $uri $uri/ /index.php?$query_string; }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /opt/homebrew/etc/nginx/fastcgi_params;
+        fastcgi_param SERVER_PORT $bh_port;
+        fastcgi_pass unix:@HOME@/run/php-8.4.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+    }
+
+    location ~ /\.(?!well-known).* { deny all; }
+}
+=== 8080 8443 true nginx/sites/secure.conf
+# BHServe site: secure  (secure.test)  php=php server=nginx
+server {
+    listen 127.0.0.1:8080;
+    listen 127.0.0.1:8443 ssl;
+    ssl_certificate @HOME@/certs/secure.test.pem;
+    ssl_certificate_key @HOME@/certs/secure.test-key.pem;
+    server_name secure.test api.secure.test www.secure.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";
+    index index.php index.html index.htm;
+
+    access_log @HOME@/logs/secure-access.log;
+    error_log  @HOME@/logs/secure-error.log;
+
+    location / { try_files $uri $uri/ /index.php?$query_string; }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include /opt/homebrew/etc/nginx/fastcgi_params;
+        fastcgi_param SERVER_PORT $bh_port;
+        fastcgi_pass unix:@HOME@/run/php-default.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+    }
+
+    location ~ /\.(?!well-known).* { deny all; }
+}
+=== 8080 8443 true nginx/sites/apache.conf
+# BHServe site: apache  (apache.test)  php=php@7.4 server=apache
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure apache.test
+    server_name apache.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";   # served by Apache (:8080); kept for tooling/metadata
+
+    access_log @HOME@/logs/apache-access.log;
+    error_log  @HOME@/logs/apache-error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/sites/ols.conf
+# BHServe site: ols  (ols.test)  php=php@8.5 server=ols
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure ols.test
+    server_name ols.test;
+    root "@HOME@/www/My Site & "x" @name@ $1 `y` ünï";   # served by OpenLiteSpeed (:8088); kept for tooling/metadata
+
+    access_log @HOME@/logs/ols-access.log;
+    error_log  @HOME@/logs/ols-error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/sites/mailpit.conf
+# BHServe site: mailpit  (mailpit.test)  php=- server=proxy
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure mailpit.test
+    server_name mailpit.test;
+    location / {
+        proxy_pass http://127.0.0.1:8025;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/sites/node.conf
+# BHServe site: node  (node.test)  php=- server=node
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure node.test
+    server_name node.test;
+    access_log @HOME@/logs/node-access.log;
+    error_log  @HOME@/logs/node-error.log;
+    client_max_body_size 2048m;
+
+    location ~ ^/(api|v1\.0|up)(/|$) {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/sites/odd.conf
+# BHServe site: odd  (odd.test)  php=- server=node
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure odd.test
+    server_name odd.test;
+    access_log @HOME@/logs/odd-access.log;
+    error_log  @HOME@/logs/odd-error.log;
+    client_max_body_size 2048m;
+
+    location ~ ^/(a.b|(x))(/|$) {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 600;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/sites/alone.conf
+# BHServe site: alone  (alone.test)  php=- server=node
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure alone.test
+    server_name alone.test;
+    access_log @HOME@/logs/alone-access.log;
+    error_log  @HOME@/logs/alone-error.log;
+    client_max_body_size 2048m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/sites/py.conf
+# BHServe site: py  (py.test)  php=- server=python
+server {
+    listen 127.0.0.1:8080;
+    # HTTPS not provisioned — run: bhserve secure py.test
+    server_name py.test;
+    access_log @HOME@/logs/py-access.log;
+    error_log  @HOME@/logs/py-error.log;
+    client_max_body_size 2048m;
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 600;
+    }
+}
+=== 8080 8443 true nginx/nginx.conf
+# Generated by BHServe — do not edit by hand (regenerated on init / site changes).
+# If the master has to run as root (to bind :80/:443), workers drop to the invoking user so
+# they can read the user-owned PHP-FPM sockets and mkcert keys (else 502 / TLS fail).
+user me staff;
+worker_processes auto;
+worker_rlimit_nofile 65535;
+error_log @HOME@/logs/nginx-error.log;
+pid @HOME@/run/nginx.pid;
+events {
+    worker_connections 4096;
+    multi_accept on;
+}
+http {
+    include /opt/homebrew/etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log @HOME@/logs/nginx-access.log;
+    client_body_temp_path @HOME@/tmp/client_body;
+    proxy_temp_path       @HOME@/tmp/proxy;
+    fastcgi_temp_path     @HOME@/tmp/fastcgi;
+    uwsgi_temp_path       @HOME@/tmp/uwsgi;
+    scgi_temp_path        @HOME@/tmp/scgi;
+
+    # performance
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    reset_timedout_connection on;
+    types_hash_max_size 4096;
+    server_names_hash_bucket_size 128;
+    server_tokens off;
+    client_max_body_size 2048m;
+    client_body_buffer_size 256k;
+    client_header_buffer_size 4k;
+    large_client_header_buffers 4 16k;
+
+    # fastcgi tuning (big apps + slow imports)
+    fastcgi_buffers 16 16k;
+    fastcgi_buffer_size 32k;
+    fastcgi_busy_buffers_size 64k;
+    fastcgi_read_timeout 600;
+    fastcgi_connect_timeout 60;
+
+    # static-file fd cache
+    open_file_cache max=10000 inactive=30s;
+    open_file_cache_valid 60s;
+    open_file_cache_min_uses 2;
+    open_file_cache_errors on;
+
+    # gzip
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 256;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types text/plain text/css text/xml text/javascript application/json
+               application/javascript application/xml application/xml+rss
+               application/rss+xml image/svg+xml application/wasm font/ttf font/otf;
+
+    # The port the browser used (on macOS nginx itself may listen on 20000 + it).
+    map $scheme $bh_port { default 8080; https 8443; }
+    absolute_redirect off;   # or nginx would send browsers to its own port
+
+    # Catch-all default so an unknown host doesn't leak the first site.
+    server {
+        listen 127.0.0.1:8080 default_server;
+        server_name _;
+        return 444;
+    }
+
+    include @HOME@/nginx/sites/*.conf;
+}
