@@ -307,6 +307,9 @@ Rust, always runs as the user. For a step that needs the administrator it asks f
 
 - Codex read the whole change for bugs (42 points, all looked at, the real ones fixed with tests). It declined to judge the
   security of the administrator part, so its report is no clearance for that.
+- It then read those fixes once more (23 points, two of them left as they are on purpose: the last one under "Still open", and
+  that Linux keeps an old nginx of root running after `ports off`). Most were about OpenLiteSpeed, which only had a stand-in in
+  the tests; the test on a throwaway machine now installs the real one.
 - My own second reading of everything that runs as administrator, with "what can another program of the user make it do?" in
   mind, found and closed: on macOS the folder of Homebrew's dnsmasq was found through a link the user can bend (to `/etc`,
   say) and then given to the user, as in 2.6; the Linux package's `postinst` changed owners along such a path; the Windows

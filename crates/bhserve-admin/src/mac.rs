@@ -143,12 +143,12 @@ fn arrives(who: &Who, port: u16) -> bool {
     let _ = child.wait();
     good
 }
-/// Who has the port, in lsof's words. None: nobody. The user's nginx may be there already, or an old one of root, which ends
-/// after this; another account must not get the sites, and with another program of the user on it nginx could not start.
+/// Who has the port, in lsof's words. None: nobody. The user's nginx may be there already; another account must not get
+/// the sites, and with another program of the user on it nginx could not start.
 fn only_nginx(listener: &str, uid: u32) -> Option<bool> {
     let mut owners = listener.lines().filter_map(|l| l.strip_prefix('u')).peekable();
     owners.peek()?;
-    Some(owners.all(|u| u == "0" || u == uid.to_string()) && listener.lines().filter_map(|l| l.strip_prefix('c')).all(|c| c == "nginx"))
+    Some(owners.all(|u| u == uid.to_string()) && listener.lines().filter_map(|l| l.strip_prefix('c')).all(|c| c == "nginx"))
 }
 fn connect(port: u16) -> Option<TcpStream> {
     let s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(1)).ok()?;
@@ -277,9 +277,7 @@ mod tests {
     fn only_our_nginx_may_have_the_port() {
         assert_eq!(only_nginx("", 501), None);
         assert_eq!(only_nginx("p1\ncnginx\nu501\nf6\np2\ncnginx\nu501\nf6\n", 501), Some(true));
-        assert_eq!(only_nginx("p1\ncnginx\nu0\nf6\np2\ncnginx\nu501\nf6\n", 501), Some(true));
         assert_eq!(only_nginx("p1\ncnc\nu501\nf6\n", 501), Some(false));
-        assert_eq!(only_nginx("p1\ncnc\nu0\nf6\n", 501), Some(false));
         assert_eq!(only_nginx("p1\ncnginx\nu502\nf6\n", 501), Some(false));
         assert_eq!(only_nginx("p1\ncnginx\nu501\nf6\np2\ncnode\nu501\nf6\n", 501), Some(false));
         // What lsof really says.

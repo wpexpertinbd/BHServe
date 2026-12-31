@@ -35,7 +35,9 @@ oldrule(){
   printf '# BHServe — let %s control nginx (binds :80/:443) without a password.\n%s ALL=(root) NOPASSWD: %s/bin/nginx\n' "$USER" "$USER" "$(brew --prefix)" | sudo tee /etc/sudoers.d/bhserve >/dev/null
   sudo chmod 440 /etc/sudoers.d/bhserve
 }
-rootnginx(){ sudo "$(brew --prefix)/bin/nginx" -c "$H/nginx/nginx.conf" -p "$H/nginx"; sleep 1; [ "$(owner)" = "root " ] || fail "expected a root nginx, got: $(owner)"; }
+# Up to 2.0.2 it had the public ports itself: files of a later version still name the inner ones.
+rootnginx(){ sed -i '' 's/127\.0\.0\.1:20080/127.0.0.1:80/; s/127\.0\.0\.1:20443/127.0.0.1:443/' "$H/nginx/nginx.conf" "$H"/nginx/sites/*.conf
+  sudo "$(brew --prefix)/bin/nginx" -c "$H/nginx/nginx.conf" -p "$H/nginx"; sleep 1; [ "$(owner)" = "root " ] || fail "expected a root nginx, got: $(owner)"; }
 oldrule; rootnginx
 serves "before"
 e api | grep '"rootNginx":true' >/dev/null || fail "api doesn't offer the change"
