@@ -76,6 +76,7 @@ pub fn backend_paths(new: &str, old: &str) -> Result<String, String> {
 
 /// `localhost` as the address of the database, in WordPress, OpenCart and Laravel: Windows tries IPv6 first, where nothing
 /// answers, and every page waits for that. The letters of the file can be in any encoding. None: nothing to change.
+/// `file`: its name in small letters.
 pub fn local_database(file: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     // One character for each byte, and back again: nothing else in the file changes.
     let text: String = bytes.iter().map(|b| char::from(*b)).collect();
@@ -108,7 +109,9 @@ fn defined(text: &str, name: &str) -> String {
 }
 fn env_line(line: &str) -> String {
     let same = || line.to_string();
-    let Some((key, value)) = line.split_once('=').filter(|(k, _)| k.trim_ascii() == "DB_HOST") else { return same() };
+    // An editor's mark can stand before the first one.
+    let is_host = |k: &str| k.trim_start_matches("\u{ef}\u{bb}\u{bf}").trim_ascii() == "DB_HOST";
+    let Some((key, value)) = line.split_once('=').filter(|(k, _)| is_host(k)) else { return same() };
     let Some(rest) = value.trim_ascii_start().strip_prefix("localhost") else { return same() };
     if !rest.trim_ascii().is_empty() && !(rest.starts_with([' ', '\t']) && rest.trim_ascii_start().starts_with('#')) {
         return same();
@@ -187,6 +190,7 @@ mod tests {
         for other in ["DB_HOST=localhost.lan", "#DB_HOST=localhost", "OTHER_DB_HOST=localhost", "DB_HOST=\"localhost\""] {
             assert_eq!(new(".env", other), None, "{other}");
         }
+        assert_eq!(new(".env", "\u{feff}DB_HOST=localhost\nA=1").as_deref(), Some("\u{feff}DB_HOST=127.0.0.1\nA=1"));
         // Not UTF-8: the other letters stay the bytes they were.
         assert_eq!(local_database(".env", b"N=\xe9\nDB_HOST=localhost").as_deref(), Some(&b"N=\xe9\nDB_HOST=127.0.0.1"[..]));
         assert_eq!(new("other.php", wp), None);

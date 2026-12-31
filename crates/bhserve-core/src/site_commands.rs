@@ -7,7 +7,7 @@ use crate::follow::{authority, mac_trusts, Trust};
 use crate::linux;
 use crate::programs::{Done, Failed};
 use crate::report::print;
-use crate::settings::php_key;
+use crate::settings::is_php_key;
 use crate::site::{database_name, FIRST_PAGE};
 use crate::site_change::{not_yours, valid_name, valid_root};
 use crate::unix::site_list;
@@ -72,12 +72,14 @@ struct Gone<'a> {
 impl<'a> Gone<'a> {
     fn read(words: &[&'a str]) -> Result<Gone<'a>, String> {
         let mut gone = Gone::default();
-        let mut words = words.iter();
+        let mut words = words.iter().copied();
         while let Some(word) = words.next() {
-            match *word {
+            // "" is an answer (nothing of that is deleted), no value at all is none.
+            let mut value = || words.next().map(Some).ok_or_else(|| format!("{word} needs a value — nothing was deleted"));
+            match word {
                 "--purge" => gone.purge = true,
-                "--expect-path" => gone.path = Some(words.next().copied().unwrap_or_default()),
-                "--expect-db" => gone.database = Some(words.next().copied().unwrap_or_default()),
+                "--expect-path" => gone.path = value()?,
+                "--expect-db" => gone.database = value()?,
                 _ if word.starts_with("--") => return Err(format!("unknown flag: {word}")),
                 _ => gone.name = word,
             }
@@ -132,8 +134,8 @@ impl Work<'_> {
 
     fn site_php(&mut self, name: &str, version: &str) -> Done {
         self.known_site(name)?;
-        let key = php_key(version);
-        if !crate::settings::is_php_key(&key) {
+        let key = self.state.php_named(version);
+        if !is_php_key(&key) {
             return self.run.refuse(format!("unknown PHP version: {version}"));
         }
         if !self.state.is_installed(&key) {
@@ -267,7 +269,7 @@ impl Work<'_> {
         let domain = self.domain(name);
         let root = if new.root.is_empty() { format!("{}/{name}", self.state.setting("sites_root", &format!("{}/BHServe/www", crate::half::user_home()))) } else { new.root.to_string() };
         let server = if on_nginx { "nginx".into() } else if new.server.is_empty() { self.state.setting("default_web", "nginx") } else { new.server.to_string() };
-        let php = if new.php.is_empty() { self.state.default_php() } else { php_key(new.php) };
+        let php = self.state.php_named(new.php);
         // Laravel is served from <project>/public.
         let served = if new.kind == "laravel" { format!("{root}/public") } else { root.clone() };
         if !matches!(server.as_str(), "nginx" | "apache") {
@@ -276,6 +278,9 @@ impl Work<'_> {
         if server == "apache" && !self.state.is_installed("httpd") {
             return self.run.refuse("apache backend needs httpd — bhserve install httpd");
         }
+        if !is_php_key(&php) {
+            return self.run.refuse(format!("unknown PHP version: {}", new.php));
+        }
         if std::fs::create_dir_all(&served).is_err() {
             return self.run.refuse(not_yours(&served));
         }
@@ -283,9 +288,13 @@ impl Work<'_> {
         self.php_ready(&php);
         let https = if new.https == "off" { "off" } else { "on" };
         self.files(&["site", "add", name, &server, &php, https, &root, &served])?;
-        if server == "apache" {
-            let _ = self.quiet(|w| if w.state.is_running_now("httpd") { w.step(|w| w.run.apache_reload()) } else { w.apache_start() });
-        }
+        let apache = if server != "apache" {
+            Ok(())
+        } else if self.state.is_running_now("httpd") {
+            self.quiet(|w| w.step(|w| w.run.apache_reload()))
+        } else {
+            self.apache_started()
+        };
         let r = &mut self.run.report;
         r.title(&format!("Site '{name}' added"));
         r.info(format!("domain : http://{domain}"));
@@ -295,11 +304,11 @@ impl Work<'_> {
         }
         r.info(format!("php    : {php}   server: {server}   type: {}", new.kind));
         self.show();
-        self.provide(name, new.kind, &root);
+        let provided = self.provide(name, new.kind, &root);
         if https == "on" {
             self.https_by_itself(&domain);
         }
-        self.web_reload()
+        self.web_reload().and(apache).and(provided)
     }
     fn first_page(&mut self, folder: &Path) {
         if ["index.php", "index.html"].iter().any(|f| folder.join(f).exists()) {
@@ -310,24 +319,26 @@ impl Work<'_> {
             self.run.report.warn(format!("you may not write in {}: no start page was made", folder.display()));
         }
     }
-    /// A database, and WordPress. The site is there either way.
-    fn provide(&mut self, name: &str, kind: &str, root: &str) {
+    /// A database, and WordPress. The site is there either way, but one without the WordPress that was asked for is not
+    /// what the user wanted.
+    fn provide(&mut self, name: &str, kind: &str, root: &str) -> Done {
         if kind == "others" {
-            return;
+            return Ok(());
         }
         let database = database_name(name);
-        if self.database_ready().is_err() {
-            return self.run.report.warn(format!("no database server that BHServe can use — install or start MariaDB, then create the database '{database}' yourself"));
-        }
-        let made = self.database(&["site-new", name, &database]);
-        if kind == "wordpress" {
-            if made.is_err() {
-                self.run.report.warn("WordPress is not installed: it needs a database");
-            } else {
-                let _ = self.get(&["wordpress", root, &database]);
-            }
-        }
+        let made = if self.database_ready().is_err() {
+            self.run.report.warn(format!("no database server that BHServe can use — install or start MariaDB, then create the database '{database}' yourself"));
+            Err(Failed)
+        } else {
+            self.database(&["site-new", name, &database])
+        };
+        let done = match (kind, made) {
+            ("wordpress", Ok(())) => self.get(&["wordpress", root, &database]),
+            ("wordpress", _) => self.run.refuse("WordPress is not installed: it needs a database"),
+            _ => Ok(()),
+        };
         self.show();
+        done
     }
 
     // ── removing one ────────────────────────────────────────────────────────
@@ -369,9 +380,15 @@ impl Work<'_> {
         if !gone.purge {
             self.run.report.info("(site files + database left in place)");
         }
+        let closed = self.tunnel_closed(name);
         let done = self.web_reload();
         let _ = self.step(|w| w.run.apache_reload());
-        done
+        done.and(closed)
+    }
+    /// A site that is gone is not open to the internet any more.
+    pub fn tunnel_closed(&mut self, name: &str) -> Done {
+        let pid = self.run.pid_file(&format!("tunnel-{name}"));
+        if self.state.processes.server(&pid, "cloudflared") { self.step(|w| w.run.tunnel_stop(name)) } else { Ok(()) }
     }
     /// First what can fail: the site stays until its database and files are really gone.
     fn site_purged(&mut self, gone: &Gone) -> Done {
@@ -484,7 +501,7 @@ mod tests {
     fn words_of_a_removal() {
         let gone = Gone::read(&["--purge", "shop", "--expect-path", "", "--expect-db", "shop"]).ok();
         assert!(gone.is_some_and(|g| g.purge && (g.name, g.path, g.database) == ("shop", Some(""), Some("shop"))));
-        for bad in [&[][..], &["--purge"], &["shop", "--expect-db", "x"], &["shop", "--force"], &["../x", "--purge"]] {
+        for bad in [&[][..], &["--purge"], &["shop", "--expect-db", "x"], &["shop", "--force"], &["../x", "--purge"], &["shop", "--purge", "--expect-db"], &["shop", "--purge", "--expect-db", "shop", "--expect-path"]] {
             assert!(Gone::read(bad).is_err(), "{bad:?}");
         }
     }

@@ -740,6 +740,11 @@ impl Work<'_> {
     fn self_update(&mut self) -> Done {
         self.run.report.title("Checking for the latest BHServe release…");
         self.show();
+        // A second one would delete what this one downloads.
+        let _one = match files::lock(&self.ctx.home, "get-update.lock") {
+            Ok(one) => one,
+            Err(e) => return self.run.refuse(format!("another update of BHServe can't be waited for: {e}")),
+        };
         let now = output_of("dpkg-query", &["-W", "-f=${Status}|${Version}", "bhserve"]);
         let (whole, now) = now.split_once('|').map_or((false, ""), |(s, v)| (s.ends_with(" ok installed"), v.trim()));
         // The feed, not the API: that one allows 60 questions an hour for everybody behind one address.

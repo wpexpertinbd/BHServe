@@ -61,8 +61,9 @@ try {
         # Workers that began without it.
         $with = [IO.File]::ReadAllText($ini); [IO.File]::WriteAllText($ini, ($with -replace "(?m)^zend_extension=.*ioncube.*\r?\n", ""))
         Run restart "php@$Php" | Out-Null; Start-Sleep 3 <# each worker reads it by itself #>; [IO.File]::WriteAllText($ini, $with); $old = (Get-Content "$h\run\php-$Php.json" -Raw | ConvertFrom-Json).Pid
-        Check "workers without it are replaced" ((Run __heal-php) -eq 0 -and (Get-Content "$h\logs\php-heal.log" -Raw) -match "PHP $([regex]::Escape($Php)) .*$yes" -and (Get-Content "$h\run\php-$Php.json" -Raw | ConvertFrom-Json).Pid -ne $old)
-        if ($script:bad) { Get-Content "$h\logs\php-heal.log" -Tail 5 }
+        Check "workers without it are replaced" ((Run __heal-php) -eq 0 -and (Get-Content "$h\logs\php-heal.log" -Raw -Encoding UTF8) -match "PHP $([regex]::Escape($Php)) .*$yes" -and (Get-Content "$h\run\php-$Php.json" -Raw | ConvertFrom-Json).Pid -ne $old)
+        if ($script:bad) { Get-Content "$h\logs\php-heal.log" -Tail 5 -Encoding UTF8 }
+        Check "ionCube in all versions" ((Run ioncube) -eq 0 -and $script:said -match "PHP $([regex]::Escape($Php)) $yes")
         $now = (Get-Content "$h\run\php-$Php.json" -Raw | ConvertFrom-Json).Pid
         Check "healthy ones are left alone" ((Run __heal-php) -eq 0 -and (Get-Content "$h\run\php-$Php.json" -Raw | ConvertFrom-Json).Pid -eq $now)
         Run stop "php@$Php" | Out-Null; $loader = (Get-ChildItem "$h\bin\ioncube" -Recurse -Filter "ioncube_loader_win_$Php.dll").FullName
@@ -76,6 +77,7 @@ try {
     Check "restart" ((Run restart all) -eq 0 -and (Get-Content "$h\run\nginx.pid" -Raw).Trim() -ne $was -and (Up 3306))
     Check "stop" ((Run stop all) -eq 0 -and -not (Ours) -and -not (Up 3306))
     Check "nothing to stop" ((Run stop all) -eq 0 -and $script:said -eq "  $yes all services stopped")
+    Check "the repair after a login starts nothing that was stopped" ((Run __heal-php) -eq 0 -and -not (Ours))
 
     # The user cancels it: what ran comes back, nothing else.
     Run start all | Out-Null; Run stop redis | Out-Null; $before = (Ours | ForEach-Object Name | Sort-Object -Unique) -join " "

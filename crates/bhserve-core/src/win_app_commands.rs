@@ -5,7 +5,7 @@ use crate::report::print;
 use crate::win_commands::{info, ok, title, unknown, warn, Done, Work};
 use crate::win_get;
 use crate::win_processes::{ask, quiet, Said};
-use crate::win_rules::{is_name, sites};
+use crate::win_rules::is_name;
 use crate::win_run::{app_port, one, windows_folder, Run};
 use crate::win_words::{backend_paths, is_node_version, node_versions, values};
 use crate::windows::read;
@@ -325,11 +325,11 @@ impl Work<'_> {
         ok(format!("cloudflared installed: {}", Run::new(self.ctx).exe("cloudflared", "").unwrap_or_default().display()));
         Ok(())
     }
-    /// The sites that can be reached from the internet now, and where.
+    /// What can be reached from the internet now, and where. Also when its site is gone.
     fn open_tunnels(&self) -> Vec<(String, String)> {
         let r = Run::new(self.ctx);
-        let all = sites(&r.home("nginx/sites")).into_iter().map(|(name, ..)| name).filter(|n| r.m.started_by(&format!("tunnel-{n}.pid")).is_some());
-        all.map(|n| (read(r.m.run_file(&format!("tunnel-{n}.url"))).unwrap_or_default().trim().to_string(), n)).map(|(url, n)| (n, url)).collect()
+        let all = r.apps().into_iter().filter(|(kind, name)| *kind == "tunnel" && r.m.started_by(&format!("tunnel-{name}.pid")).is_some());
+        all.map(|(_, n)| (read(r.m.run_file(&format!("tunnel-{n}.url"))).unwrap_or_default().trim().to_string(), n)).map(|(url, n)| (n, url)).collect()
     }
 }
 

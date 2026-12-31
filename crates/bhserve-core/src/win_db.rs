@@ -25,6 +25,8 @@ pub fn change(ctx: &Ctx, password: &str, words: &[&str]) -> (Report, Done) {
     let done = locks.map_err(|e| format!("another change of BHServe can't be waited for: {e}")).and_then(|_one| {
         r.set = settings(&ctx.home);
         match words {
+            // "mysql" is either of them, the one that runs. This one is meant: a database of MySQL can have the same name.
+            [_, _, "mariadb"] if r.mysql_engine() == Some("mysql") => Err("MySQL is running, not MariaDB — nothing was changed".into()),
             ["create", name, e] => engine(e).and_then(|e| r.create(e, name, password)),
             ["drop", name, e] => engine(e).and_then(|e| r.drop_database(e, name)),
             ["passwd", name, e] => engine(e).and_then(|e| r.set_password(e, name, password)),
@@ -155,6 +157,12 @@ impl Run {
         Ok(ask(c, sql, Duration::from_secs(600)))
     }
 
+    /// None when it does not run.
+    pub fn postgres_names(&self) -> Vec<String> {
+        let said = self.postgres("SELECT datname FROM pg_database WHERE datistemplate=false AND datname<>'postgres';").ok().filter(|s| s.good);
+        said.map(|s| s.out.lines().map(str::trim).filter(|d| !d.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+    }
+
     // ── the commands ────────────────────────────────────────────────────────
 
     /// For the app. A server that does not answer has no databases to show.
@@ -165,9 +173,7 @@ impl Run {
             let users = self.mysql("SELECT DISTINCT user FROM mysql.user;").map(|s| s.out).unwrap_or_default();
             all.extend(names.iter().map(|d| json!({ "name": d, "engine": "mysql", "hasUser": users.lines().any(|u| u.trim() == d), "user": d })));
         }
-        if let Ok(said) = self.postgres("SELECT datname FROM pg_database WHERE datistemplate=false AND datname<>'postgres';") {
-            all.extend(said.out.lines().map(str::trim).filter(|d| said.good && !d.is_empty()).map(|d| json!({ "name": d, "engine": "pg", "hasUser": false, "user": "" })));
-        }
+        all.extend(self.postgres_names().iter().map(|d| json!({ "name": d, "engine": "pg", "hasUser": false, "user": "" })));
         if self.mongo_running() {
             // Name, tab, 1 if it has a user of its own.
             let said = self.mongo_admin(&["list"], "");

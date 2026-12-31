@@ -70,9 +70,7 @@ impl Work<'_> {
         let r = Run::new(self.ctx);
         let site = r.site(name).ok_or_else(|| format!("no such site: {name}"))?;
         let project = r.record(name).map(|r| r.project).filter(|p| !p.is_empty()).unwrap_or(site.v.root);
-        if matches!(kind, "php" | "laravel" | "wordpress") {
-            self.provide(name, kind, &project)?;
-        }
+        let provided = if matches!(kind, "php" | "laravel" | "wordpress") { self.provide(name, kind, &project) } else { Ok(()) };
         let domain = site.v.domain;
         if https == "on" {
             if let Err(why) = self.secure(&domain) {
@@ -83,7 +81,7 @@ impl Work<'_> {
         info(format!("url    : {}://{domain}", self.scheme(&domain)));
         info(format!("root   : {project}"));
         info(format!("php    : {}   server: {}   type: {kind}", site.v.php, site.v.kind));
-        Ok(())
+        provided
     }
     pub fn scheme(&self, domain: &str) -> &'static str {
         if Run::new(self.ctx).certificate(domain)[0].is_file() { "https" } else { "http" }
@@ -92,6 +90,7 @@ impl Work<'_> {
     /// A database for the site, from a server that is installed and started for it. And WordPress itself.
     fn provide(&mut self, name: &str, kind: &str, project: &str) -> Done {
         let r = Run::new(self.ctx);
+        let without = || if kind == "wordpress" { Err("WordPress is not installed: it needs a database".to_string()) } else { Ok(()) };
         if !["mariadb", "mysql"].iter().any(|e| r.is_installed(e)) {
             if let Err(why) = self.install("mariadb") {
                 warn(why);
@@ -103,13 +102,14 @@ impl Work<'_> {
             said.show();
             if let Err(why) = started {
                 warn(format!("database server unavailable ({why}) — start one from the Services page, then create the DB"));
-                return Ok(());
+                return without();
             }
         }
         r.mysql_ready(Duration::from_secs(20));
         let database = database_name(name);
         if let Err(why) = self.follow(win_db::change(self.ctx, "", &["site-new", name, &database])) {
             warn(format!("could not create database '{database}': {why}"));
+            return without();
         }
         if kind == "wordpress" && !Path::new(project).join("wp-load.php").exists() {
             title("Downloading WordPress (latest)");
@@ -264,8 +264,11 @@ impl Work<'_> {
                 delete_folder(folder).map_err(|e| format!("could not delete all of {}: {e}", folder.display()))?;
             }
         } else if self.has_adminer() {
-            for file in ["index.php", "adminer.php", "bhserve-login.php", "mongo.php"].map(|f| folder.join(f)) {
-                remove(&file);
+            let all = ["index.php", "adminer.php", "bhserve-login.php", "mongo.php"].map(|f| folder.join(f));
+            all.iter().for_each(|f| remove(f));
+            let left: Vec<String> = all.iter().filter(|f| f.exists()).map(|f| f.display().to_string()).collect();
+            if !left.is_empty() {
+                return Err(format!("the site is gone, but a program still uses these files, delete them later: {}", left.join(", ")));
             }
             // Only when nothing else is in it.
             let _ = std::fs::remove_dir(folder);

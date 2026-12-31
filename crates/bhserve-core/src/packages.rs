@@ -7,7 +7,7 @@ use crate::processes::{all_output, ask, everything, succeeds, Listen};
 use crate::programs::{is_name, Done, Failed};
 use crate::report::print;
 use crate::sites::write;
-use crate::unix::{php_label, State};
+use crate::unix::{is_program, php_label, State};
 use crate::{files, get, settings, versions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -328,6 +328,10 @@ impl Work<'_> {
     /// The program that opens a site to the internet.
     pub fn cloudflared(&mut self) -> Done {
         if !MAC {
+            if is_program(Path::new(&self.run.computer.cloudflared)) {
+                self.run.report.ok("cloudflared already installed");
+                return Ok(());
+            }
             return self.get(&["cloudflared"]);
         }
         if Path::new(&self.run.computer.prefix).join("bin/cloudflared").is_file() {
@@ -347,7 +351,7 @@ impl Work<'_> {
     // ── PHP ─────────────────────────────────────────────────────────────────
 
     fn php_settings(&mut self, what: &str, version: &str) -> Done {
-        let key = if matches!(version, "" | "default") { self.state.default_php() } else { settings::php_key(version) };
+        let key = self.state.php_named(version);
         if !self.state.is_known(&key) {
             return self.run.refuse(format!("unknown php version: {version}"));
         }

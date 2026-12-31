@@ -218,7 +218,8 @@ impl Place {
     }
 }
 
-/// Copy a folder's contents into another one. `over`: files that are there already are replaced.
+/// Copy a folder's contents into another one. `over`: files that are there already are replaced. Otherwise a file that is
+/// there counts as whole, so half of one never gets its name.
 pub fn copy_into(from: &Path, to: &Path, over: bool) -> Result<(), String> {
     make_folder(Some(to))?;
     let list = fs::read_dir(from).map_err(|e| format!("{} can't be read: {e}", from.display()))?;
@@ -227,8 +228,10 @@ pub fn copy_into(from: &Path, to: &Path, over: bool) -> Result<(), String> {
         let (a, b) = (f.path(), to.join(f.file_name()));
         if a.is_dir() {
             copy_into(&a, &b, over)?;
-        } else if over || fs::symlink_metadata(&b).is_err() {
+        } else if over {
             fs::copy(&a, &b).map_err(|e| format!("could not write {}: {e}", b.display()))?;
+        } else if fs::symlink_metadata(&b).is_err() {
+            put(&a, &b)?;
         }
     }
     Ok(())
@@ -358,9 +361,11 @@ pub fn put(from: &Path, to: &Path) -> Result<(), String> {
 pub fn wordpress(home: &Path, root: &Path, database: &str, password: &str, host: Option<&str>) -> Result<bool, String> {
     // BHServe's own first page goes, and WordPress' from a try that was cut off; another one is a site of the user.
     let index = root.join("index.php");
-    if fs::symlink_metadata(&index).is_ok() && !has(&index, "BHServe default page") && !has(&index, "wp-blog-header.php") {
-        return Err(format!("{} belongs to another site, nothing was changed", index.display()));
-    }
+    let free = || {
+        let mine = fs::symlink_metadata(&index).is_ok() && !has(&index, "BHServe default page") && !has(&index, "wp-blog-header.php");
+        if mine { Err(format!("{} belongs to another site, nothing was changed", index.display())) } else { Ok(()) }
+    };
+    free()?;
     let work = Work::new(home, "wordpress")?;
     let zip = work.0.join("wp.zip");
     file("https://wordpress.org/latest.zip", &zip, As::BHServe)?;
@@ -369,7 +374,16 @@ pub fn wordpress(home: &Path, root: &Path, database: &str, password: &str, host:
     // This file says "WordPress is there": only when all the others are.
     let (last, aside) = (new.join("wp-load.php"), work.0.join("wp-load.php"));
     rename(&last, &aside).map_err(|_| "the WordPress download is not complete".to_string())?;
+    // What the user has in these stays: his themes and plugins, or the readme of his project. All else is WordPress' own,
+    // and what is there of it can be from an older one that was cut off.
+    let users = work.0.join("users");
+    make_folder(Some(&users))?;
+    for name in ["wp-content", "readme.html", "license.txt"].into_iter().filter(|n| new.join(n).exists()) {
+        rename(&new.join(name), &users.join(name))?;
+    }
+    free()?; // the download took a while
     copy_into(&new, root, true)?;
+    copy_into(&users, root, false)?;
     let config = root.join("wp-config.php");
     let own = !config.exists();
     if own {

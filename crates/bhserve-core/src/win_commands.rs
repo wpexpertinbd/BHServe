@@ -162,8 +162,14 @@ impl Work<'_> {
                 "set" => self.set(at(1), at(2)),
                 _ => unknown(),
             },
-            // The app, some time after the login.
+            // The app, some time after the login. Without nginx no site needs PHP: the user stopped everything meanwhile.
+            "__heal-php" if !Run::new(self.ctx).nginx_running() => Ok(()),
             "__heal-php" => win_all::php_heal(self.ctx).map(|_| ()),
+            // The same for a script: is ionCube there in every version that has it in its php.ini?
+            "ioncube" | "enable-ioncube" if matches!(at(0), "" | "enable" | "reload") => {
+                let said = win_all::php_heal(self.ctx)?;
+                if said.contains('✗') { Err(said) } else { ok(said); Ok(()) }
+            }
             _ => unknown(),
         }
     }
@@ -284,7 +290,7 @@ impl Work<'_> {
         match words {
             [] | ["" | "list"] => {
                 title("Databases (PostgreSQL)");
-                list("postgresql", &names_in(&Run::new(self.ctx).databases()?, "pg"));
+                list("postgresql", &Run::new(self.ctx).postgres_names());
                 Ok(())
             }
             [what @ ("create" | "drop"), name, ..] if !name.is_empty() => self.follow(win_db::change(self.ctx, "", &[what, name, "pg"])),
@@ -414,6 +420,8 @@ fn fast_database_addresses(sites: &Path) -> Vec<String> {
                 }
                 continue;
             }
+            // For Windows WP-CONFIG.PHP is the same name.
+            let name = name.to_ascii_lowercase();
             let new = matches!(name.as_str(), "wp-config.php" | "config.php" | ".env").then(|| local_database(&name, &files::bytes(&path).ok()?)).flatten();
             let Some(new) = new else { continue };
             let mut change = Change::default();

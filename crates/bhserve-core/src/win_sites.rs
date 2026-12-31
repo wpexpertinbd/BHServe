@@ -699,7 +699,7 @@ impl Run {
         // dropping says why then.
         let databases = record.as_ref().filter(|r| !r.database.is_empty() && self.mysql_engine() == Some(r.engine.as_str())).and_then(|_| self.mysql_names().ok());
         let app = self.is_app(name).unwrap_or_default();
-        Ok(Known { name: name.clone(), root: site.v.root.clone(), record, app, other_folders: folders, other_sites: names, allowed_in: vec![user, sites_root], protected, databases }.plan())
+        Ok(Known { name: name.clone(), root: site.v.root.clone(), record, app, other_folders: folders, other_sites: names, allowed_in: vec![user, sites_root.clone()], ours: self.m.home.clone(), sites_root, protected, databases }.plan())
     }
     pub fn apps_in(&self, dir: &str) -> Result<Vec<(PathBuf, String)>, String> {
         let dir = self.home(dir);
@@ -747,6 +747,11 @@ impl Run {
             Some("Node") => self.node_stop(name).map(|_| ())?,
             Some(_) => self.python_stop(name).map(|_| ())?,
             None => {}
+        }
+        // A site that is gone is not open to the internet any more.
+        if self.m.started_by(&format!("tunnel-{name}.pid")).is_some() {
+            let closed = self.tunnel_stop(name)?;
+            self.report.ok(closed);
         }
         let apache = self.apache_file(name);
         let had_apache = apache.is_file();

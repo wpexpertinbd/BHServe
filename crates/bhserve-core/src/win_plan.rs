@@ -38,6 +38,9 @@ pub struct Known {
     pub allowed_in: Vec<PathBuf>,
     /// Never these, nor a folder that holds one.
     pub protected: Vec<PathBuf>,
+    /// BHServe's own folder: databases, programs, settings. Of what is in it, only the sites folder has sites.
+    pub ours: PathBuf,
+    pub sites_root: PathBuf,
     /// None: the server doesn't tell.
     pub databases: Option<Vec<String>>,
 }
@@ -146,6 +149,12 @@ impl Known {
         if !there(&self.allowed_in).iter().any(|a| inside(&dir, a)) {
             return Err(format!("{shown} is not inside your user folder or the sites folder. Delete it yourself if you no longer need it."));
         }
+        let known = |p: &Path| Some(p).filter(|p| !p.as_os_str().is_empty()).map(real);
+        if let Some(ours) = known(&self.ours).filter(|o| inside(&dir, o) && !same(&dir, o)) {
+            if !known(&self.sites_root).is_some_and(|s| inside(&s, &ours) && inside(&dir, &s)) {
+                return Err(format!("{shown} belongs to BHServe itself."));
+            }
+        }
         let shared = there(&self.protected);
         if shared.iter().any(|p| holds(&dir, p)) {
             return Err(format!("{shown} holds more than this site."));
@@ -223,6 +232,13 @@ mod tests {
             let p = known(root, others).plan();
             assert!(p.path.is_empty() && !p.path_why.is_empty(), "{root} {others:?}: {p:?}");
         }
+        // BHServe's own folder: its databases are not a site, wherever a site looks.
+        let ours = |root: &str, sites: &str| Known { allowed_in: vec![d.clone()], ours: d.join("home"), sites_root: d.join(sites), ..known(root, &[]) }.plan();
+        std::fs::create_dir_all(d.join("home/pgdata")).unwrap();
+        std::fs::create_dir_all(d.join("home/www/shop")).unwrap();
+        assert!(ours("home/pgdata", "www").path_why.contains("BHServe itself") && ours("home/www/shop", "www").path.is_empty());
+        assert_eq!((ours("home/www/shop", "home/www").path, ours("www/shop", "www").path), (at("home/www/shop"), at("www/shop")));
+        assert!(ours("home/pgdata", "home/www").path.is_empty() && ours("home/pgdata", "").path.is_empty());
         let relative = Known { root: "www/shop".into(), ..known("www/shop", &[]) }.plan();
         assert!(relative.path.is_empty() && !relative.path_why.is_empty());
         #[cfg(unix)]

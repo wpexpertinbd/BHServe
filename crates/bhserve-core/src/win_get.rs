@@ -67,6 +67,8 @@ pub fn install(ctx: &Ctx, key: &str, version: &str, ready: &mut dyn FnMut() -> D
         "mysql" => was.as_ref().and_then(|v| v.first()).map(u32::to_string),
         _ => None,
     };
+    let ini = || fs::read(place.dir.join("php.ini")).ok();
+    let before = ini();
     let work = Work::new(home, name)?;
     let mut tries = sources(key, series.as_deref().unwrap_or(version).trim(), installed)?;
     let mut why = Vec::new();
@@ -102,6 +104,10 @@ pub fn install(ctx: &Ctx, key: &str, version: &str, ready: &mut dyn FnMut() -> D
     let server = !matches!(key, "python" | "cloudflared" | "mkcert" | "fnm");
     if update && server && !Machine::new(ctx).running(&folder.to_string_lossy(), &[exe, "php-cgi.exe", "mariadbd.exe"]).is_empty() {
         return Err(format!("{key} was started again in the meantime, the installed one stays. Stop it, then update again"));
+    }
+    // The user can have changed it while this was downloaded.
+    if key == "php" && ini() != before {
+        php(&place.dir, &place.fresh)?;
     }
     place.swap(&place.fresh)
 }

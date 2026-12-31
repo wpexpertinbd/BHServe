@@ -8,7 +8,7 @@ use crate::processes::output_of;
 use crate::programs::{Done, Failed};
 use crate::report::{is_quiet, print};
 use crate::sites::write;
-use crate::unix::system_file;
+use crate::unix::{is_program, system_file};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -106,9 +106,10 @@ impl Work<'_> {
             return Computer { user, mysql: format!("{prefix}/bin/mysql"), psql: postgres("psql"), createdb: postgres("createdb"), dropdb: postgres("dropdb"), sudo: Vec::new(), mongo };
         }
         let mysql = ["mariadb", "mysql"].iter().map(|c| format!("{prefix}/usr/bin/{c}")).find(|c| Path::new(c).is_file());
-        // The newest one.
+        // The newest one that has its programs: a version that was removed can leave its folder.
         let folder = PathBuf::from(format!("{prefix}/usr/lib/postgresql"));
-        let version = std::fs::read_dir(&folder).ok().and_then(|l| l.flatten().filter_map(|f| f.file_name().to_str()?.parse::<u32>().ok()).max());
+        let there = |v: &u32| is_program(&folder.join(format!("{v}/bin/createdb")));
+        let version = std::fs::read_dir(&folder).ok().and_then(|l| l.flatten().filter_map(|f| f.file_name().to_str()?.parse::<u32>().ok()).filter(there).max());
         let postgres = |name: &str| version.map(|v| format!("{}/{v}/bin/{name}", folder.display())).unwrap_or_default();
         let asks = user_id() != "0" && !in_app() && std::io::stderr().is_terminal();
         Computer {

@@ -247,7 +247,8 @@ impl Work<'_> {
         let (old, gone) = (beside(&folder, ".old"), beside(&folder, ".gone"));
         let there = folder.is_dir();
         let failed = |why: String| format!("uninstall {word}: {why}");
-        for left in [&old, &gone] {
+        // Without the folder `.old` is not left over: an update was cut off, and the next `install` brings it back.
+        for left in [&gone, &old].into_iter().take(if there { 2 } else { 1 }) {
             delete_folder(left).map_err(|e| failed(format!("could not delete {}: {e}", left.display())))?;
         }
         if !there {

@@ -31,11 +31,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     }
 }
 
+/// Not all of the words: a password can be among them.
 fn whole(ctx: &Ctx, verb: &str, rest: &[&str], words: &[&str]) -> i32 {
     let mut report = Report::default();
     let refused = |mut report: Report, why: &str| { report.no(why); report.show(); 1 };
     if !usage::is_verb(verb) && !(cfg!(debug_assertions) && verb == "_test") {
-        report.no(format!("bhserve {} — not a command", words.join(" ")));
+        report.no(format!("bhserve {verb} — not a command"));
         report.show();
         print(usage::ALL.as_bytes());
         return 1;
@@ -536,7 +537,9 @@ impl Work<'_> {
 
     pub fn apache_start(&mut self) -> Done {
         // Up to 1.7.13 asking for Apache's version could start one with Homebrew's settings, on our port.
-        succeeds("pkill", &["-U", &user_id(), "-f", &format!("^{}/.*httpd --version", self.run.computer.prefix)]);
+        if MAC {
+            succeeds("pkill", &["-U", &user_id(), "-f", &format!("^{}/.*httpd --version", self.run.computer.prefix)]);
+        }
         if let Err(why) = self.apache_files() {
             self.run.report.warn(why);
         }

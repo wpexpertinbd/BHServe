@@ -109,7 +109,8 @@ impl Engine {
             }
         }
         let mut cmd = self.base_cmd();
-        cmd.args(args).env("BHSERVE_GUI", "1");
+        // Only what the page says counts: "no password" must not become one that was set for a terminal.
+        cmd.args(args).env_remove("BHSERVE_DB_PASSWORD").env("BHSERVE_GUI", "1");
         for (k, v) in env {
             cmd.env(k, v);
         }

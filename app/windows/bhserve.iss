@@ -68,26 +68,27 @@ Type: files; Name: "{app}\bhserve-elevate.dll"
 Type: files; Name: "{app}\bhserve-elevate.deps.json"
 Type: files; Name: "{app}\bhserve-elevate.runtimeconfig.json"
 ; Up to 2.7 bhserve.exe was a .NET program that asked bhserve-engine.exe. Now it is that program itself: .NET goes.
-Type: files; Name: "{app}\bhserve-engine.exe"
-Type: files; Name: "{app}\bhserve.dll"
-Type: files; Name: "{app}\bhserve.deps.json"
-Type: files; Name: "{app}\bhserve.runtimeconfig.json"
-Type: files; Name: "{app}\BHServe.Core.dll"
-Type: files; Name: "{app}\System.*.dll"
-Type: files; Name: "{app}\Microsoft.CSharp.dll"
-Type: files; Name: "{app}\Microsoft.DiaSymReader.Native.*.dll"
-Type: files; Name: "{app}\Microsoft.VisualBasic*.dll"
-Type: files; Name: "{app}\Microsoft.Win32.*.dll"
-Type: files; Name: "{app}\System.dll"
-Type: files; Name: "{app}\WindowsBase.dll"
-Type: files; Name: "{app}\clr*.dll"
-Type: files; Name: "{app}\coreclr.dll"
-Type: files; Name: "{app}\createdump.exe"
-Type: files; Name: "{app}\hostfxr.dll"
-Type: files; Name: "{app}\hostpolicy.dll"
-Type: files; Name: "{app}\mscor*.dll"
-Type: files; Name: "{app}\msquic.dll"
-Type: files; Name: "{app}\netstandard.dll"
+; Only where that BHServe is installed, or these can be files of another program. BHServe.Core.dll says so: it goes last.
+Type: files; Name: "{app}\bhserve-engine.exe"; Check: HasDotNet
+Type: files; Name: "{app}\bhserve.dll"; Check: HasDotNet
+Type: files; Name: "{app}\bhserve.deps.json"; Check: HasDotNet
+Type: files; Name: "{app}\bhserve.runtimeconfig.json"; Check: HasDotNet
+Type: files; Name: "{app}\System.*.dll"; Check: HasDotNet
+Type: files; Name: "{app}\Microsoft.CSharp.dll"; Check: HasDotNet
+Type: files; Name: "{app}\Microsoft.DiaSymReader.Native.*.dll"; Check: HasDotNet
+Type: files; Name: "{app}\Microsoft.VisualBasic*.dll"; Check: HasDotNet
+Type: files; Name: "{app}\Microsoft.Win32.*.dll"; Check: HasDotNet
+Type: files; Name: "{app}\System.dll"; Check: HasDotNet
+Type: files; Name: "{app}\WindowsBase.dll"; Check: HasDotNet
+Type: files; Name: "{app}\clr*.dll"; Check: HasDotNet
+Type: files; Name: "{app}\coreclr.dll"; Check: HasDotNet
+Type: files; Name: "{app}\createdump.exe"; Check: HasDotNet
+Type: files; Name: "{app}\hostfxr.dll"; Check: HasDotNet
+Type: files; Name: "{app}\hostpolicy.dll"; Check: HasDotNet
+Type: files; Name: "{app}\mscor*.dll"; Check: HasDotNet
+Type: files; Name: "{app}\msquic.dll"; Check: HasDotNet
+Type: files; Name: "{app}\netstandard.dll"; Check: HasDotNet
+Type: files; Name: "{app}\BHServe.Core.dll"; Check: HasDotNet
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
@@ -116,10 +117,17 @@ Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN BHServeIonRestart"; 
 // can't reliably close it), so we kill it outright here, just before files are copied. The servers
 // (nginx/php/mariadb/...) run as separate processes and keep your sites up; the GUI relaunches via [Run].
 // A command that is still working (a download, a database backup) gets two minutes to end by itself.
+var DotNet: Boolean;
+function HasDotNet: Boolean;
+begin
+  Result := DotNet;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var rc, i: Integer;
 begin
   Result := '';
+  DotNet := FileExists(ExpandConstant('{app}\BHServe.Core.dll'));
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BHServe.App.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
   for i := 1 to 240 do begin
     // findstr ends with 0 when one is in the list. bhserve-engine.exe is from up to 2.7; bhserve-admin.exe may be

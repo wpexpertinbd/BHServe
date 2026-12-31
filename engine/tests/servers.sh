@@ -63,6 +63,7 @@ yes "it leads to this site only" 'grep -- "--url http://127.0.0.1:$PORT --http-h
 yes "started twice it runs once" 'b tunnel start shop | grep "already running"'
 yes "it is in the list" 'b tunnel list | grep "shop.*two-words"'
 yes "a stopped tunnel is closed" 'P="$(cat "$H/run/tunnel-shop.pid")"; b tunnel stop shop | grep stopped; sleep 0.2; ! ps -p "$P" && [ ! -e "$H/run/tunnel-shop.url" ] && [ ! -e "$H/run/tunnel-shop.pid" ]'
+yes "a site that goes is not open to the internet any more" 'b site add gone --type others && b tunnel start gone && P="$(cat "$H/run/tunnel-gone.pid")" && ps -p "$P" && b site rm gone && sleep 0.2 && ! ps -p "$P" && [ ! -e "$H/run/tunnel-gone.pid" ]'
 fake 'echo "ERR no network" >&2; sleep 0.3; exit 1'
 yes "one that ends at once is told" '! b tunnel start shop > "$T/said" && grep "exited early" "$T/said"'
 yes "a site that is not there" '! b tunnel start nosite'

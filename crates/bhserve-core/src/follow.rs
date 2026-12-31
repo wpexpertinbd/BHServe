@@ -90,7 +90,7 @@ impl Work<'_> {
             ["names", site] => return self.names_changed(site),
             ["tld", tld] => return self.ending_changed(tld),
             ["reload", "apache"] => { let _ = self.step(|w| w.run.apache_reload()); }
-            ["start", "apache"] => { let _ = self.quiet(Work::apache_start); }
+            ["start", "apache"] => return self.apache_started(),
             ["php", key] => self.php_ready(key),
             ["web"] => { let _ = self.quiet(Work::web_now); }
             _ => return Err(Failed),
@@ -104,6 +104,10 @@ impl Work<'_> {
     pub fn php_ready(&mut self, key: &str) {
         let _ = self.php_write(key);
         let _ = self.quiet(|w| w.php_start(key));
+    }
+    /// That it runs needs no word. Why it does not is said by a second try.
+    pub fn apache_started(&mut self) -> Done {
+        self.quiet(Work::apache_start).or_else(|_| self.apache_start())
     }
     /// nginx has read its files, whether it ran or not.
     pub fn web_now(&mut self) -> Done {
@@ -151,9 +155,10 @@ impl Work<'_> {
     /// A site has a name more or less.
     fn names_changed(&mut self, name: &str) -> Done {
         let Some(site) = self.site_says(name) else { return Ok(()) };
+        let mut certified = Ok(());
         if site.secure {
             if self.state.is_installed("mkcert") {
-                let _ = self.files(&["cert", "names", name]);
+                certified = self.files(&["cert", "names", name]);
             } else {
                 self.run.report.warn(format!("mkcert not installed — HTTPS aliases need: bhserve resecure {}", site.domain));
             }
@@ -161,7 +166,8 @@ impl Work<'_> {
         if site.server == "apache" {
             let _ = self.step(|w| w.run.apache_reload());
         }
-        if site.secure { self.web_restart() } else { self.web_reload() }
+        let done = if site.secure { self.web_restart() } else { self.web_reload() };
+        done.and(certified)
     }
     /// All sites have another ending.
     fn ending_changed(&mut self, tld: &str) -> Done {
@@ -250,7 +256,7 @@ impl Work<'_> {
             }
             return Ok(());
         }
-        let key = if matches!(version, "" | "default") { self.state.default_php() } else { settings::php_key(version) };
+        let key = self.state.php_named(version);
         if !self.state.is_installed(&key) {
             return self.run.refuse(format!("{key} is not installed"));
         }

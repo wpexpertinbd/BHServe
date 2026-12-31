@@ -284,6 +284,10 @@ impl State<'_> {
     pub fn default_php(&self) -> String {
         default_php_key(&self.config)
     }
+    /// What somebody calls a PHP: "8.4", "php@8.4", or "default".
+    pub fn php_named(&self, word: &str) -> String {
+        if matches!(word, "" | "default") { self.default_php() } else { settings::php_key(word) }
+    }
 
     pub fn enabled(&self, key: &str, chosen: Option<&str>, default_php: &str) -> bool {
         match chosen {

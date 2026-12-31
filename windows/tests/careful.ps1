@@ -35,7 +35,7 @@ try {
 
     # Removed with its files: only what was shown, and only its own.
     Run site add one --type others --https off | Out-Null; $p = (Plan one).files.path
-    foreach ($w in @("--expect-path", "", "--expect-db", ""), @("--expect-path", $p, "--expect-db", "one"), @("--expect-path"), @("--force")) { Check "not agreed: $w" ((Run site rm one --purge @w) -eq 1 -and (Test-Path $p) -and (Test-Path "$sites\one.conf")) }
+    foreach ($w in @("--expect-path", "", "--expect-db", ""), @("--expect-path", $p, "--expect-db", "one"), @("--expect-path"), @("--expect-path", $p, "--expect-db"), @("--force")) { Check "not agreed: $w" ((Run site rm one --purge @w) -eq 1 -and (Test-Path $p) -and (Test-Path "$sites\one.conf")) }
     Check "an agreement without --purge" ((Run site rm one --expect-path $p) -eq 1 -and (Test-Path "$sites\one.conf"))
     Check "all of it goes" ((Run site rm one --purge --expect-path $p --expect-db "") -eq 0 -and -not (Test-Path $p) -and -not (Test-Path "$sites\one.conf") -and -not (Test-Path "$h\sites-meta\one.json"))
     Run site add two --type others --https off | Out-Null
@@ -90,6 +90,18 @@ try {
     foreach ($f in "wp-config.php", "vendor\x\config.php") { [IO.File]::WriteAllText("$www\shop\$f", $wp, [Text.Encoding]::GetEncoding(28591)) }
     Check "localhost in a site's settings" ((Run __dbhost-fix) -eq 0 -and [IO.File]::ReadAllText("$www\shop\wp-config.php", [Text.Encoding]::GetEncoding(28591)) -ceq $wp.Replace("'localhost'", "'127.0.0.1'") -and (Get-Content "$www\shop\vendor\x\config.php" -Raw) -match "localhost")
     Remove-Item "$www\shop\vendor", "$www\shop\wp-config.php" -Recurse
+    # The same with other names, and another command that says it.
+    [IO.File]::WriteAllText("$www\shop\WP-CONFIG.PHP", $wp, [Text.Encoding]::GetEncoding(28591)); [IO.File]::WriteAllText("$www\shop\.env", "DB_HOST=localhost`n", [Text.UTF8Encoding]::new($true))
+    Check "names in capitals, and an editor's mark" ((Run __dbhost-fix) -eq 0 -and (Get-Content "$www\shop\WP-CONFIG.PHP" -Raw) -match "'127\.0\.0\.1'" -and (Get-Content "$www\shop\.env" -Raw) -match "DB_HOST=127\.0\.0\.1")
+    Remove-Item "$www\shop\WP-CONFIG.PHP", "$www\shop\.env"
+
+    # BHServe's own folder, and a site without its WordPress.
+    New-Item -ItemType Directory -Force "$h\data-mariadb\x" | Out-Null; Run site add own --type others --root "$h\data-mariadb\x" --https off | Out-Null
+    $p = Plan own; Check "a folder of BHServe itself" (-not $p.files.path -and (Run site rm own --purge) -eq 0 -and (Test-Path "$h\data-mariadb\x"))
+    # A server that can't run, or a real one would be downloaded.
+    Remove-Item "$h\data-mariadb" -Recurse; New-Item -ItemType Directory -Force "$h\bin\mariadb\bin" | Out-Null; "x" | Set-Content "$h\bin\mariadb\bin\mysqld.exe"
+    Check "a site without its WordPress says so, and is there" ((Run site add wp --type wordpress) -eq 1 -and $script:said -match "WordPress is not installed" -and (Test-Path "$sites\wp.conf"))
+    Run site rm wp --purge | Out-Null; Remove-Item "$h\bin\mariadb" -Recurse
 
     # Files written by hand.
     "x" | Set-Content "$h\certs\hand.test.pem"; "x" | Set-Content "$h\certs\hand.test-key.pem"
@@ -125,6 +137,9 @@ try {
     Check "an update" ((Run update mailpit) -eq 0 -and (Get-FileHash $exe).Hash -ne $was)
     Check "nothing is left behind" (-not (Get-ChildItem $h -Recurse -Force | Where-Object { $_.Name -match "\.(new|old|gone)$|^get-.*-\d+$" }))
     Check "it goes" ((Run uninstall mailpit) -eq 0 -and -not (Test-Path $exe) -and -not (Get-ChildItem "$h\bin" -Filter "mailpit*"))
+    New-Item -ItemType Directory -Force "$h\bin\mailpit.old" | Out-Null; "x" | Set-Content "$h\bin\mailpit.old\mailpit.exe"
+    Check "what an update that was cut off left is not deleted" ((Run uninstall mailpit) -eq 0 -and $script:said -match "not installed" -and (Test-Path "$h\bin\mailpit.old\mailpit.exe"))
+    Remove-Item "$h\bin\mailpit.old" -Recurse
     New-Item -ItemType Directory -Force "$h\pgdata" | Out-Null; "x" | Set-Content "$h\pgdata\base"
     Check "databases of an unknown PostgreSQL" ((Run install postgresql) -eq 1 -and $script:said -match "which PostgreSQL")
     Check "a version that does not exist" ((Run install php@5.1) -eq 1)

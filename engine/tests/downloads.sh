@@ -47,8 +47,9 @@ wp() {
 }
 t "WordPress, with a difficult password" wp
 t "WordPress is not put over another site" 'mkdir "$H/w"; echo mine > "$H/w/index.php"; ! b _test get wordpress "$H/w" shop > "$H/said" || exit 1; grep "belongs to another site" "$H/said"; [ "$(ls "$H/w")" = index.php ] && [ "$(cat "$H/w/index.php")" = mine ]'
+t "WordPress leaves the user's own files as they are" 'mkdir -p "$H/w/wp-content/themes/twentytwentyfive"; for f in readme.html license.txt wp-content/index.php wp-content/themes/twentytwentyfive/style.css; do echo mine > "$H/w/$f"; done; b _test get wordpress "$H/w" shop; for f in readme.html license.txt wp-content/index.php wp-content/themes/twentytwentyfive/style.css; do [ "$(cat "$H/w/$f")" = mine ]; done; [ -f "$H/w/wp-content/themes/twentytwentyfive/functions.php" ]; [ -f "$H/w/wp-load.php" ]; nothing_left'
 [ "$(uname)" = Linux ] || t "ionCube" 'b php ioncube 8.4; [ "$(ls "$H/ioncube/ioncube" | grep -c "^ioncube_loader_mac_.*so$")" -ge 5 ]; grep -q "ioncube_loader_mac_8.4.so" "$H/php/conf.d/8.4/00-ioncube.ini"; nothing_left'
-t "WordPress that can't be downloaded: the site goes on" 'wrong gone latest.zip site add w --type wordpress > "$H/said"; grep -q "not WordPress" "$H/said"; [ -f "$S/w.conf" ]; [ "$(ls "$W/w")" = index.php ]; nothing_left'
+t "WordPress that can't be downloaded: the site goes on" '! wrong gone latest.zip site add w --type wordpress > "$H/said" || exit 1; grep -q "not WordPress" "$H/said"; [ -f "$S/w.conf" ]; [ "$(ls "$W/w")" = index.php ]; nothing_left'
 t "half of WordPress is not WordPress" 'mkdir "$H/w"; ! wrong half latest.zip _test get wordpress "$H/w" shop || exit 1; [ -z "$(ls "$H/w")" ] && nothing_left'
 for how in gone page empty half; do
   t "phpMyAdmin, $how: the old one stays" "$pma; ! wrong $how all-languages.zip _test get phpmyadmin update || exit 1; $pma_stays"

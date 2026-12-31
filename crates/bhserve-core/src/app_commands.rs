@@ -240,9 +240,10 @@ impl Work<'_> {
         self.files(&["site", "forget", name])?;
         // Not before: a refused removal leaves it running.
         let _ = self.quiet(|w| w.app_stop(kind, name));
+        let closed = self.tunnel_closed(name);
         self.web_if_running();
         self.run.report.ok(format!("removed {} site {name} (project files on disk kept)", kind.word()));
-        Ok(())
+        closed
     }
     /// A site came or went. One that is started later tells nginx again.
     fn web_if_running(&mut self) {
