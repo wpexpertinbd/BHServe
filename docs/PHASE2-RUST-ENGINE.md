@@ -256,7 +256,7 @@ Rust, always runs as the user. For a step that needs the administrator it asks f
 
 | System | Tasks |
 | --- | --- |
-| Linux | `names NAME…`, `dns on TLD`, `dns off`, `ports on`, `ports off`, `boot on`, `boot off`, `trust`, `package install\|update\|remove KEY`, `service start\|stop\|restart KEY`, `ioncube X.Y…`, `web start`, `ols sites …`, `update NAME SIGNATURE` |
+| Linux | `names NAME…`, `dns on TLD`, `dns off`, `ports on`, `ports off`, `boot on`, `boot off`, `trust`, `package install\|update\|remove KEY`, `service start\|stop\|restart\|reload KEY`, `ioncube X.Y…`, `web start`, `ols sites …`, `update NAME SIGNATURE` |
 | macOS | `ports on HTTP HTTPS`, `ports off`, `dns on TLD`, `dns off` |
 | Windows | `names +NAME… -NAME…`, `trust CERTIFICATE`, `runtime` |
 
@@ -266,6 +266,10 @@ Rust, always runs as the user. For a step that needs the administrator it asks f
 - Whom it works for: `SUDO_UID`, else `PKEXEC_UID` (both set by the system's own programs, not by the caller). Neither: root
   itself, for a BHServe that belongs to root.
 - What it needs from the user's folder it reads *as the user* (`trust`: the certificate). It writes nothing there.
+- `ports off` also ends an nginx of root that an older version left running.
+- On Windows `mkcert` only ever runs as the user. `trust` gets the finished certificate as text. `runtime` downloads
+  Microsoft's setup into a folder of the administrator, asks Windows whether the signature fits this very file and leads to
+  one of Microsoft's own roots, and only then starts it.
 - `update` gets the package through its input, copies it into a folder of root, and checks our signature **there**. The name
   is part of what is signed, so an older version can't be passed off as a new one.
 
@@ -285,6 +289,16 @@ Rust, always runs as the user. For a step that needs the administrator it asks f
   below 1024 (`CAP_NET_BIND_SERVICE`). It asks for the password at every start, as today, but nginx is never root.
 - Start with the computer runs as the user. An old boot unit is replaced the first time it runs.
 - ionCube's file is kept in a folder of root. Today root's own `php` would load it from the user's folder.
+
+- `sudo bhserve …` in a terminal works as the user and asks for single tasks only.
+- A site folder outside the user's home that the user can't make is not made by root any more: a message says how.
+- A MariaDB that BHServe did not install is not opened by the app any more: a message says how to set its root password once.
+
+### What changes for the user on macOS
+
+- When the ports can't be passed on (another program on 20080 or 20443, a VPN), nginx is not started as root instead, as up
+  to 2.6. The message names the port and says what can be done: close that program, or choose 8080 and 8443.
+- After a change to such high ports BHServe asks once to free the old ones.
 
 ### What goes from the old code
 

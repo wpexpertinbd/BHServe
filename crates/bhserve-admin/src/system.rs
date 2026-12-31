@@ -82,8 +82,8 @@ impl Who {
             }
         };
         let who = found.ok_or_else(|| format!("this computer has no user number {uid}"))?;
-        // Both go into files of the system.
-        let plain = |s: &str| !s.is_empty() && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+        // Both go into files of the system. (ALL is everybody in sudo's.)
+        let plain = |s: &str| !s.is_empty() && s != "ALL" && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
         if !plain(&who.name) || !plain(&who.group) {
             return Err(format!("the user name {:?} can't be used for this", who.name));
         }
@@ -273,10 +273,13 @@ pub fn lock() -> Result<File, String> {
     Ok(f)
 }
 
+/// All of it or nothing: what is written back later must not have lost its end. (A list against advertising in /etc/hosts
+/// can have many megabytes.)
 pub fn read(path: impl AsRef<Path>) -> Option<String> {
+    const MOST: u64 = 256 << 20;
     let mut text = String::new();
-    File::open(path).ok()?.take(8 << 20).read_to_string(&mut text).ok()?;
-    Some(text)
+    let size = File::open(path).ok()?.take(MOST + 1).read_to_string(&mut text).ok()?;
+    (size as u64 <= MOST).then_some(text)
 }
 
 /// A file of the system: complete, or as it was. Its folder must be root's.

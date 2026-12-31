@@ -224,10 +224,11 @@ BHServe is a **local development** tool, hardened accordingly:
 - Programs you start yourself (a Node or Python site told to listen on `0.0.0.0`) can be reached from your network.
 - Site / DB / log names are validated (no path traversal or config injection); DB inputs are
   SQL-escaped; passwords pass via environment, never on the command line.
-- Privileged steps are minimal and explicit — binding `:80/:443` and `*.test` DNS (macOS sudo /
-  Windows UAC). nginx, Apache and PHP run **as you**, not as root: on macOS a small system rule passes
-  ports 80/443 on to your own nginx, on Linux the optional password-less control opens those ports to
-  normal users and allows starting and stopping exactly the database, cache and mail services.
+- Privileged steps are minimal and explicit. One small program, `bhserve-admin`, is the only part of BHServe that runs as
+  administrator. It knows a fixed list of tasks (ports 80/443, `*.test` names, trusting your certificates, packages) and
+  nothing else. nginx, Apache and PHP run **as you**, not as root: on macOS a small system rule passes ports 80/443 on to
+  your own nginx, on Linux a setting opens those ports to normal users, and a rule allows starting and stopping exactly the
+  database, cache and mail services without a password.
 - The one exception to loopback-only is a **Cloudflare Tunnel you start yourself** — that
   intentionally exposes that one site publicly while it's running.
 

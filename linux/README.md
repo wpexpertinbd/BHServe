@@ -98,7 +98,7 @@ rm -rf ~/.bhserve                # optional: also wipe BHServe's data (config, c
 ## Requirements
 
 - A **Debian/Ubuntu**-based distro (uses `apt`). Tested on Ubuntu 24.04 LTS and 26.04.
-- `sudo` access (BHServe elevates via `pkexec`/`sudo` only for install + service control).
+- `sudo` access (BHServe asks for your password only for single tasks: packages, services, ports 80/443, names).
 - ~200 MB for the app; server binaries add more as you install them.
 
 ---

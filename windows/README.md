@@ -52,8 +52,8 @@ dotnet run --project src\BHServe.Desktop
   one-command DB UI served at `adminer.<tld>`.
 - **Mailpit** (`mailpit`): catches outgoing mail (SMTP `:1025`), web UI fronted at
   `mailpit.<tld>`. **Node** (`node list|install|use|uninstall`) via fnm.
-- Admin-only steps (hosts file, mkcert CA install) go through
-  **`bhserve-elevate.exe`** (requireAdministrator) for a single UAC prompt.
+- Admin-only steps (hosts file, trusting the local certificates, Microsoft's C++ runtime) go through
+  **`bhserve-admin.exe`** for a single UAC prompt.
   (CI/automation can set `BHSERVE_SKIP_HOSTS=1` to skip the hosts step.)
 - **WinUI GUI** (`BHServe.App`): Dashboard (live status, start/stop all, log),
   Sites, Services, Settings (autostart). Run it from a **self-contained** build (or
@@ -78,7 +78,7 @@ $st = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\<ver>\x64\signtool.exe"
     installer\dist\BHServe-Setup-0.1.0.exe
 ```
 
-Sign the three payload exes (`BHServe.App.exe`, `bhserve.exe`, `bhserve-elevate.exe`)
+Sign the three payload exes (`BHServe.App.exe`, `bhserve.exe`, `bhserve-admin.exe`)
 *before* packaging, then the installer itself. An EV cert clears SmartScreen
 immediately; an OV cert builds reputation over time.
 

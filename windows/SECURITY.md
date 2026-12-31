@@ -31,10 +31,11 @@ the app hands passwords over without putting them on a command line.
 
 - **Site names** are validated `^[a-z0-9][a-z0-9-]*$`; **database names** `^[A-Za-z0-9_]+$`
   (interpolated only as backtick-quoted identifiers) — so no SQL and no paths can be passed in a name.
-- **The elevated helper** (`bhserve-elevate.exe`, used only for hosts-file edits + the mkcert
-  CA) validates every domain against a strict hostname regex before writing, so a crafted
-  value cannot inject extra lines into the hosts file. Args are passed via `ArgumentList`
-  (never a concatenated command line).
+- **The one program that runs as administrator** (`bhserve-admin.exe`) knows three tasks and nothing
+  else: names in the hosts file, trusting one certificate, and Microsoft's C++ runtime. It checks every
+  name itself, so a crafted value cannot add other lines to the hosts file, and it starts nothing from a
+  folder the user can write to. The runtime is downloaded where only the administrator can write, and is
+  started only when Windows confirms Microsoft's signature on that very file.
 - **Downloads** go only to hardcoded **HTTPS** endpoints of official sources (nginx.org,
   windows.php.net, dev.mysql.com, github.com release assets, wordpress.org, etc.) and are
   fetched/extracted by Windows' Microsoft-signed `curl.exe` + `tar.exe` via `ArgumentList`.
