@@ -99,10 +99,11 @@ fn ports_on(who: &Who, http: u16, https: u16) -> Done {
 /// has just used from other users for a while.
 fn arrives(who: &Who, port: u16) -> bool {
     let behind = (PASSED + port).to_string();
-    let listener = asked("lsof", &["-nP", &format!("-iTCP:{behind}"), "-sTCP:LISTEN", "-Fu"]).0;
-    if listener.lines().any(|l| l.starts_with('u')) {
-        // The user's nginx is there already. Anybody else must not get the sites.
-        return listener.lines().filter_map(|l| l.strip_prefix('u')).all(|u| u == who.uid.to_string()) && connect(port).is_some();
+    let listener = asked("lsof", &["-nP", &format!("-iTCP:{behind}"), "-sTCP:LISTEN", "-Fcu"]).0;
+    match only_nginx(&listener, who.uid) {
+        Some(true) => return connect(port).is_some(),
+        Some(false) => return false,
+        None => {}
     }
     let mut nc = program("nc");
     nc.args(["-l", "127.0.0.1", &behind]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -120,6 +121,13 @@ fn arrives(who: &Who, port: u16) -> bool {
     let _ = child.kill();
     let _ = child.wait();
     good
+}
+/// Who has the port, in lsof's words. None: nobody. The user's nginx may be there already; another account must not get
+/// the sites, and with another program of the user on it nginx could not start.
+fn only_nginx(listener: &str, uid: u32) -> Option<bool> {
+    let mut owners = listener.lines().filter_map(|l| l.strip_prefix('u')).peekable();
+    owners.peek()?;
+    Some(owners.all(|u| u == uid.to_string()) && listener.lines().filter_map(|l| l.strip_prefix('c')).all(|c| c == "nginx"))
 }
 fn connect(port: u16) -> Option<TcpStream> {
     let s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(1)).ok()?;
@@ -237,6 +245,22 @@ fn give_back(path: &Path, who: &Who, deep: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_nginx_may_have_the_port() {
+        assert_eq!(only_nginx("", 501), None);
+        assert_eq!(only_nginx("p1\ncnginx\nu501\nf6\np2\ncnginx\nu501\nf6\n", 501), Some(true));
+        assert_eq!(only_nginx("p1\ncnc\nu501\nf6\n", 501), Some(false));
+        assert_eq!(only_nginx("p1\ncnginx\nu502\nf6\n", 501), Some(false));
+        assert_eq!(only_nginx("p1\ncnginx\nu501\nf6\np2\ncnode\nu501\nf6\n", 501), Some(false));
+        // What lsof really says.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // SAFETY: a number only.
+        let me = unsafe { libc::getuid() };
+        let said = asked("lsof", &["-nP", &format!("-iTCP:{}", l.local_addr().unwrap().port()), "-sTCP:LISTEN", "-Fcu"]).0;
+        assert_eq!(only_nginx(&said, me), Some(false), "{said}");
+        assert!(said.lines().any(|l| l.starts_with('c')) && said.lines().any(|l| l == format!("u{me}")), "{said}");
+    }
 
     #[test]
     fn the_daemon_is_a_list_macos_can_read() {
