@@ -358,6 +358,16 @@ GTK apps, their build scripts and their check on GitHub (`build-check.yml`). Las
   `compare.ps1` and `same-work.ps1` get the old engine from git (macOS and Windows: 2.7.0; Linux: 2.6.0, the last one there in
   Bash).
 
+### Checked before the release
+
+- The tests above on macOS, Ubuntu and Windows, and all seven jobs on GitHub, with nginx on the real ports of a Mac.
+- `same-work.ps1`: 206 steps on Windows with 2.7.0 and 3.0.0 side by side, the same files, pages and exit codes.
+- **Updating**, on installations that are in use: Windows 2.7.0 to 3.0.0, back to 2.7.0, to 3.0.0, to 2.5.0, to 3.0.0; Ubuntu
+  3.0.0, 2.7.0, 2.5.0, 3.0.0. Each time the settings, sites and databases were the same, the pages answered, and on Windows the
+  servers ran on. 192 files (82.5 MB) in `Program Files` became 5 (11.6 MB), none of .NET is left. On Ubuntu the servers
+  that 2.5.0 ran as root run as the user after the next start.
+- Not checked: a restart of either computer with 3.0.0, and the update from inside the app (it needs the release).
+
 ### The review (Codex, 2026-12-31)
 
 It read the code and ran nothing, and calls itself no independent security assessment. 47 findings: 15 new since 2.7.0 (R),
