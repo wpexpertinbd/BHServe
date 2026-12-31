@@ -1201,10 +1201,11 @@ mod tests {
 
     #[test]
     fn only_here() {
-        for words in [&["install", "redis"][..], &["bootstrap"], &["_step", "web"], &["_admin", "trust"], &["dns"], &["helper", "install"], &["self-update"]] {
+        for words in [&["install", "redis"][..], &["bootstrap"], &["dns"], &["helper", "install"], &["self-update"]] {
             assert_eq!(known(words), !MAC, "{words:?}");
         }
-        for words in [&["install"][..], &["_step", "x"], &["_admin"], &["dns", "x"], &["php", "mongodb"], &["update"]] {
+        // `_step` and `_admin` were for the engine up to 2.7.
+        for words in [&["install"][..], &["_step", "web"], &["_admin", "trust"], &["dns", "x"], &["php", "mongodb"], &["update"]] {
             assert!(!known(words), "{words:?}");
         }
     }
