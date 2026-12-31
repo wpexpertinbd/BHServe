@@ -366,7 +366,9 @@ GTK apps, their build scripts and their check on GitHub (`build-check.yml`). Las
   3.0.0, 2.7.0, 2.5.0, 3.0.0. Each time the settings, sites and databases were the same, the pages answered, and on Windows the
   servers ran on. 192 files (82.5 MB) in `Program Files` became 5 (11.6 MB), none of .NET is left. On Ubuntu the servers
   that 2.5.0 ran as root run as the user after the next start.
-- Not checked: a restart of either computer with 3.0.0, and the update from inside the app (it needs the release).
+- After the release: `bhserve self-update` on Ubuntu from 2.7.0 to the published 3.0.0. Not checked: the update from
+  inside the app on macOS and Windows, whose code is the same as in 2.7.0, and a restart of either computer with 3.0.0 (on
+  Ubuntu the boot unit itself was started again and worked).
 
 ### The review (Codex, 2026-12-31)
 
@@ -407,7 +409,7 @@ Linux package is removed.
 
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
-Status: **approved 2026-12-31; 2.6.0 and 2.7.0 released 2026-12-31, 3.0 is being tested.** It replaces "3.0 = steps 6 + 7" in the tables above.
+Status: **done. Approved 2026-12-31; 2.6.0, 2.7.0 and 3.0.0 released the same day.** It replaces "3.0 = steps 6 + 7" in the tables above.
 
 ### What is left
 
