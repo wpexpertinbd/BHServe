@@ -257,19 +257,47 @@ t "https on it" https oldm.test "website is live"
 t "and it goes again" adm site rm oldm --purge
 t "restart asks and works" adm restart nginx
 t "served again" https demo.test "website is live"
+# "nginx -t" says "syntax is ok" about this one, and nginx does not start with it.
+printf 'access_log /nowhere/at/all.log;\n' > "$B/nginx/sites/badlog.conf"; chown "$U:" "$B/nginx/sites/badlog.conf"
+t "settings nginx would not start with: no restart" not adm restart nginx
+t "it runs on" https demo.test "website is live"
+rm "$B/nginx/sites/badlog.conf"
 umount $P
 t "turning it on from the Dashboard, when the system allows it" adm helper install
 t "nginx starts without a password" usr restart nginx
 t "site served, now without help" https demo.test "website is live"
 t "turning it on twice is fine" adm helper install
 # What a version up to 2.6 left running as root.
-adm stop all >/dev/null 2>&1; adm helper uninstall >/dev/null 2>&1; nginx -c "$B/nginx/nginx.conf" -p "$B/nginx" 2>/dev/null
+adm install memcached >/dev/null 2>&1; adm stop all >/dev/null 2>&1; adm helper uninstall >/dev/null 2>&1; nginx -c "$B/nginx/nginx.conf" -p "$B/nginx" 2>/dev/null
 t "(control) nginx of root" bash -c "ps -eo user,args | grep '^root .*nginx: maste[r]'"
+t "starting a database is not its business" adm start mariadb
+t "it runs on" bash -c "ps -eo user,args | grep '^root .*nginx: maste[r]'"
+t "nor is removing something else" adm uninstall memcached
+t "it still runs" bash -c "ps -eo user,args | grep '^root .*nginx: maste[r]'"
 t "a start replaces it" adm start all
 t "with one of the user" bash -c "! ps -eo user,args | grep '^root .*nginx: maste[r]'"
 t "which serves" https demo.test "website is live"
 chown -R "$U:" "$B"
 t "polkit action is valid" bash -c "pkaction --verbose --action-id com.biswashost.bhserve | tee /tmp/action | grep -q auth_admin_keep && grep -q '/usr/lib/bhserve/bhserve-admin' /tmp/action"   # its exit code is 1 on old polkit even when found
+# OpenLiteSpeed, the real one
+soon(){ local i; for i in 1 2 3 4 5 6 7 8 9 10; do if "$@"; then return 0; fi; sleep 1; done; return 1; }
+ols(){ pgrep -f 'lshttpd|litespeed' >/dev/null; }
+t "OpenLiteSpeed installs" adm install openlitespeed
+t "it starts without a site" adm start ols
+t "(control) it runs" ols
+t "a new site for it" adm site add lite --type php --server ols
+echo '<?php echo "made by ".$_SERVER["SERVER_SOFTWARE"];' > "$H/BHServe/www/lite/index.php"; chown "$U:" "$H/BHServe/www/lite/index.php"
+t "it serves the site" soon https lite.test "made by LiteSpeed"
+t "the only one can go off" adm site disable lite
+t "and on again" adm site enable lite
+t "served again" soon https lite.test "made by LiteSpeed"
+t "the site goes to nginx" adm site server lite nginx
+t "which serves it" soon https lite.test "made by nginx"
+t "nothing listens for sites it does not have" soon bash -c "[ -z \"\$(ss -ltnH 'sport = :8088')\" ]"
+t "back to it" adm site server lite ols
+t "served by it" soon https lite.test "made by LiteSpeed"
+t "it can be removed with its site" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; adm site rm lite && adm uninstall openlitespeed"
+[ $FAIL = 0 ] || tail -n 30 /usr/local/lsws/logs/error.log 2>/dev/null | cut -c1-250
 t "start at boot is on" adm loginitem enable
 t "setup without the box" adm bootstrap --web nginx --php auto --db mariadb --tools phpmyadmin --no-boot
 t "switches it off" bash -c "[ ! -e /etc/systemd/system/bhserve.service ] && [ ! -e '$H/.config/autostart/com.biswashost.bhserve-tray.desktop' ]"

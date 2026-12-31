@@ -1662,10 +1662,11 @@ site_names_load(){
     maybe_reload_nginx
   fi
 }
-# A certificate changed, and maybe the names of a site. Fails when a name could not be set up (Linux: /etc/hosts).
+# A certificate changed, and maybe the names of a site. Fails when a name could not be set up (Linux: /etc/hosts), or when
+# nginx still has the old ones.
 names_and_restart(){
   local rc=0; hosts_sync_all || rc=1
-  nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
+  nginx_restart >/dev/null 2>&1 || { warn "restart nginx (bhserve restart nginx)"; rc=1; }
   return "$rc"
 }
 # A site's names changed: its certificate has to have them, and the servers.
@@ -3072,7 +3073,7 @@ nginx_complaint(){
 # A new domain ending is saved: what else has to know (Linux: /etc/hosts and OpenLiteSpeed).
 tld_changed(){
   if [ "$(uname)" = Darwin ] && [ "${BHSERVE_GUI:-}" != 1 ] && svc_installed dnsmasq; then   # the app does it itself
-    ( cmd_dns ) || warn "*.$1 does not open yet — run: bhserve dns"
+    ( cmd_dns ) || { warn "*.$1 does not open yet — run: bhserve dns"; return 1; }
   fi
 }
 
@@ -3825,7 +3826,7 @@ mailpit_setup(){
   tool_autosecure "mailpit.$tld"   # re-renders the proxy vhost with HTTPS if mkcert is present
   # route PHP mail() to Mailpit for every pool (sendmail_path picked up on regen)
   local k; for k in $(fpm_keys); do render_fpm_pool "$k" >/dev/null 2>&1 || true; done
-  if [ "$started" = 0 ]; then maybe_reload_nginx; die "Mailpit is set up, but did not start — try: bhserve start mailpit"; fi
+  if [ "$started" = 0 ]; then maybe_reload_nginx || true; die "Mailpit is set up, but did not start — try: bhserve start mailpit"; fi
   hdr "Mailpit ready"
   info "URL : https://mailpit.$tld   (SMTP 127.0.0.1:1025 · UI 127.0.0.1:8025)"
   info "PHP mail() now delivers to Mailpit (restart pools already done)"

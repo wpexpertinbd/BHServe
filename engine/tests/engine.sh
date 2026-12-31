@@ -177,5 +177,27 @@ yes "a failed drop is reported and nothing is deleted" '! b cmd_site rm demo.one
 rm -f "$BHSERVE_HOME/dbdown"
 b cmd_site rm demo.one >/dev/null
 yes "removing only the site keeps files and database" '[ -d "$W/demo.one" ] && [ -e "$BHSERVE_HOME/db/demo_one" ]'
+
+# ── OpenLiteSpeed (Linux): it hears of every change, whatever else goes wrong ──
+if [ "$(uname)" = Linux ] && [ -n "${NEW:-}" ]; then
+  O="$T/ols/.bhserve"; L="$O/engine.log"; mkdir -p "$O"; OS="$O/nginx/sites"
+  # The new engine's steps are only written down. The files "web-fails" and "ols-fails" say which one goes wrong.
+  WEB="$(sed -n '/^maybe_reload_nginx()/,/^}/p' "$ROOT/engine/platform-linux.sh")"
+  l(){ : > "$L"; BHSERVE_HOME="$O" b eval "$WEB"'; ols_install(){ :; }; bh_engine(){ echo "$*" >> "$BHSERVE_HOME/engine.log"; [ ! -e "$BHSERVE_HOME/${2:-none}-fails" ]; }; '"$*" >/dev/null 2>&1; }
+  told(){ grep -qx "_step ols" "$L"; }
+  l cmd_init
+  yes "a new site for it" 'l cmd_site add one $P --type others --server ols && told && grep -q "server=ols" "$OS/one.conf"'
+  yes "the only site goes off and on again" 'l cmd_site disable one && told && [ -f "$OS/one.conf.disabled" ] && l cmd_site enable one && told && [ -f "$OS/one.conf" ]'
+  : > "$O/web-fails"
+  yes "a new one where nginx fails after it: still its site, and it is said" '! l cmd_site add two $P --type others --server ols && told && grep -q "server=ols" "$OS/two.conf"'
+  yes "the same for nginx: it has its database, and it is said" '! l cmd_site add three $P --type php && [ -f "$OS/three.conf" ] && [ -e "$O/db/three" ]'
+  yes "away from it where nginx fails after it: it forgets the site" '! l cmd_site server two nginx && told && grep -q "server=nginx" "$OS/two.conf"'
+  rm "$O/web-fails"; : > "$O/ols-fails"; mkdir -p "$W/new-root"
+  yes "a new folder it was not told of is not done" '! l cmd_site root one "$W/new-root" && told'
+  rm "$O/ols-fails"
+  yes "and is told when the same is asked again" 'l cmd_site root one "$W/new-root" && told'
+  yes "other sites are not its business" 'l cmd_site root two "$W/new-root" && ! told'
+  yes "the only site, switched off, can be removed" 'l cmd_site rm two && l cmd_site rm three && l cmd_site disable one && l cmd_site rm one && [ -z "$(ls "$OS")" ]'
+fi
 yes "no database user is ever dropped with a site" '! grep -q "DROP USER" "$BHSERVE_HOME/sql.log"'
 exit $FAIL

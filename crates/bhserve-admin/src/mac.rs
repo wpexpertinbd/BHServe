@@ -61,8 +61,8 @@ fn ports_away() -> Done {
     Ok(())
 }
 /// The ports that were passed on until now, again: a change that failed must not take away what worked.
-fn as_before(old: Option<String>, want: &str) {
-    match old.filter(|t| t != want && lines(t) > 0) {
+fn as_before(old: Option<String>) {
+    match old.filter(|t| lines(t) > 0) {
         Some(t) if write(RULES, t.as_bytes(), 0o644).is_ok() => {
             quiet("sh", &["-c", &load()]);
             quiet("launchctl", &["bootstrap", "system", DAEMON]);
@@ -94,7 +94,7 @@ fn ports_on(who: &Who, http: u16, https: u16) -> Done {
         let before = read(RULES);
         write(RULES, want.as_bytes(), 0o644)?;
         if let Err(e) = write(DAEMON, daemon().as_bytes(), 0o644) {
-            as_before(before, &want);
+            as_before(before);
             return Err(e);
         }
         quiet("launchctl", &["bootout", &format!("system/{LABEL}")]);
@@ -102,12 +102,12 @@ fn ports_on(who: &Who, http: u16, https: u16) -> Done {
         quiet("launchctl", &["bootstrap", "system", DAEMON]);
         for port in [http, https].into_iter().filter(|p| *p < 1024) {
             if !arrives(who, port) {
-                as_before(before, &want);
+                as_before(before);
                 return no(format!("port {port} can't be passed on here: another program uses port {}, or a VPN or firewall app blocks it. Close that program and try again, or choose other ports in the settings (8080 and 8443, say)", PASSED + port));
             }
         }
         if !quiet("launchctl", &["print", &format!("system/{LABEL}")]) {
-            as_before(before, &want);
+            as_before(before);
             return no("macOS did not take the port service");
         }
         ok(format!("ports are passed on to nginx, which runs as {}", who.name));
@@ -143,12 +143,12 @@ fn arrives(who: &Who, port: u16) -> bool {
     let _ = child.wait();
     good
 }
-/// Who has the port, in lsof's words. None: nobody. The user's nginx may be there already; another account must not get
-/// the sites, and with another program of the user on it nginx could not start.
+/// Who has the port, in lsof's words. None: nobody. The user's nginx may be there already, or an old one of root, which ends
+/// after this; another account must not get the sites, and with another program of the user on it nginx could not start.
 fn only_nginx(listener: &str, uid: u32) -> Option<bool> {
     let mut owners = listener.lines().filter_map(|l| l.strip_prefix('u')).peekable();
     owners.peek()?;
-    Some(owners.all(|u| u == uid.to_string()) && listener.lines().filter_map(|l| l.strip_prefix('c')).all(|c| c == "nginx"))
+    Some(owners.all(|u| u == "0" || u == uid.to_string()) && listener.lines().filter_map(|l| l.strip_prefix('c')).all(|c| c == "nginx"))
 }
 fn connect(port: u16) -> Option<TcpStream> {
     let s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(1)).ok()?;
@@ -277,7 +277,9 @@ mod tests {
     fn only_our_nginx_may_have_the_port() {
         assert_eq!(only_nginx("", 501), None);
         assert_eq!(only_nginx("p1\ncnginx\nu501\nf6\np2\ncnginx\nu501\nf6\n", 501), Some(true));
+        assert_eq!(only_nginx("p1\ncnginx\nu0\nf6\np2\ncnginx\nu501\nf6\n", 501), Some(true));
         assert_eq!(only_nginx("p1\ncnc\nu501\nf6\n", 501), Some(false));
+        assert_eq!(only_nginx("p1\ncnc\nu0\nf6\n", 501), Some(false));
         assert_eq!(only_nginx("p1\ncnginx\nu502\nf6\n", 501), Some(false));
         assert_eq!(only_nginx("p1\ncnginx\nu501\nf6\np2\ncnode\nu501\nf6\n", 501), Some(false));
         // What lsof really says.

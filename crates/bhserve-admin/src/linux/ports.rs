@@ -160,7 +160,8 @@ pub fn web_start(who: &Who) -> Done {
     };
     if !running().is_empty() {
         let (why, good) = said(&mut command(&["-t"]));
-        if !good && !why.contains("syntax is ok") {
+        // It has the rights the new one will have: what fails here would fail then too.
+        if !good {
             let line = why.lines().find(|l| l.contains("[emerg]")).unwrap_or(why.trim());
             return no(format!("nginx runs on with its old settings, the new ones have an error: {line}"));
         }

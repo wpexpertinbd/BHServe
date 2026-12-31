@@ -5,6 +5,7 @@ use crate::report::Report;
 use crate::settings::is_php_key;
 use crate::site::{not_too_long, valid_host};
 use crate::sites::{names, write, Sites};
+use crate::unix::php_label;
 use serde_json::json;
 use bhserve_admin::tasks;
 use std::path::Path;
@@ -16,11 +17,11 @@ pub fn valid_name(name: &str) -> Result<(), String> {
 }
 
 /// OpenLiteSpeed's settings belong to root, and `bhserve-admin` takes only plain names and folders into them: said before
-/// the site is saved, or it would be a site that never opens.
-fn for_ols(name: &str, names: &[String], root: &str, php: &str) -> Result<(), String> {
-    let php = php.strip_prefix("php@").unwrap_or("8.4"); // "php": the default one, which is known
-    let all = ["ols", "sites", name, &names.join(","), root, php].map(str::to_string);
-    tasks::parse(tasks::System::Linux, &all).map(|_| ()).map_err(|_| tasks::NOT_FOR_OLS.into())
+/// the site is saved, or it would be a site that never opens. The answer is its part of the task `ols sites`.
+pub fn for_ols(name: &str, names: &[String], root: &str, php: &str, default_php: &str) -> Result<[String; 4], String> {
+    let one = [name, &names.join(","), root, php_label(if php == "php" { default_php } else { php })].map(str::to_string);
+    let all = [&["ols", "sites"].map(str::to_string)[..], &one[..]].concat();
+    tasks::parse(tasks::System::Linux, &all).map(|_| one).map_err(|_| tasks::NOT_FOR_OLS.into())
 }
 
 /// A folder as it may stand in nginx's files, where these characters end the value or mean something.
@@ -42,6 +43,8 @@ fn not_yours(folder: &str) -> String {
 pub struct Changing<'a> {
     pub sites: &'a Sites<'a>,
     pub tld: String,
+    /// What a site with "php" uses.
+    pub default_php: String,
     pub user_home: String,
     pub change: &'a mut Change,
     pub report: &'a mut Report,
@@ -203,7 +206,7 @@ impl Changing<'_> {
         }
         let mut site = self.php_site(name)?;
         if site.kind == "ols" {
-            for_ols(name, &site.site.names, &site.site.root, key)?;
+            for_ols(name, &site.site.names, &site.site.root, key, &self.default_php)?;
         }
         site.site.php = key.into();
         self.report.next(format!("php {key}"));
@@ -215,7 +218,7 @@ impl Changing<'_> {
         let mut site = self.sites.load(name)?;
         only_php(name, &site)?;
         if site.kind == "ols" {
-            for_ols(name, &site.site.names, folder, &site.site.php)?;
+            for_ols(name, &site.site.names, folder, &site.site.php, &self.default_php)?;
         }
         site.site.root = folder.into();
         // The project folder recorded when the site was added belongs to the old one.
@@ -240,7 +243,7 @@ impl Changing<'_> {
         }
         let mut site = self.php_site(name)?;
         if server == "ols" {
-            for_ols(name, &site.site.names, &site.site.root, &site.site.php)?;
+            for_ols(name, &site.site.names, &site.site.root, &site.site.php, &self.default_php)?;
         }
         site.kind = server.into();
         if server == "nginx" {

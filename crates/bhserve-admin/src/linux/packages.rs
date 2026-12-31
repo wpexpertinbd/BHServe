@@ -78,7 +78,8 @@ fn package(key: &str) -> Option<String> {
 /// The server of MySQL can be there without the package that only asks for the newest one (`mysql-server-8.0`).
 fn servers(key: &str) -> Vec<String> {
     let all = asked("dpkg-query", &["-W", "-f=${Package} ${Status}\n", &format!("{key}-server*")]).0;
-    all.lines().filter_map(|l| l.strip_suffix(" install ok installed")).map(str::to_string).collect()
+    // Also one that is held ("hold ok installed"): apt says then why it stays.
+    all.lines().filter(|l| l.ends_with(" ok installed")).filter_map(|l| l.split(' ').next()).map(str::to_string).collect()
 }
 fn has(key: &str) -> bool {
     if key == "mysql" {
@@ -153,7 +154,7 @@ pub fn update(who: &Who, key: &str) -> Done {
         Some(v) => {
             php_source();
             let list = asked("dpkg-query", &["-W", "-f=${Package} ${Status}\n", &format!("php{v}-*")]).0;
-            list.lines().filter_map(|l| l.strip_suffix(" install ok installed")).map(str::to_string).collect()
+            list.lines().filter(|l| l.ends_with(" ok installed")).filter_map(|l| l.split(' ').next()).map(str::to_string).collect()
         }
         None if key == "mysql" => servers(key),
         None => package(key).into_iter().collect::<Vec<_>>(),

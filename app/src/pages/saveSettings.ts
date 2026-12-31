@@ -1,7 +1,7 @@
 // Saving the Settings page: all changes, or none. No React here, so it can be tested with a fake engine.
 import type { Snapshot } from "../types";
 import { actionKey } from "../notices.ts";
-import { svcInstalled, svcRunning } from "./sites/common.ts";
+import { phpKey, svcInstalled, svcRunning } from "./sites/common.ts";
 
 type Warn = (reason: string) => string;
 export interface SettingsRunner {
@@ -11,6 +11,11 @@ export interface SettingsRunner {
   setError(text: string | null, key?: string, warn?: boolean): void;
 }
 
+/** What the engine has saved by now, in the form of the page. */
+function saved(s: SettingsRunner, k: string): string {
+  const v = String((s.latest()?.config as unknown as Record<string, unknown> | undefined)?.[k] ?? "");
+  return k === "default_php" ? phpKey(v) : v;
+}
 const NGINX_KEYS = ["tld", "http_port", "https_port"];
 
 /** `old` = the saved values, by key. When a step or nginx's restart fails, everything goes back to them. */
@@ -23,9 +28,13 @@ export async function saveSettings(s: SettingsRunner, changes: [string, string][
   s.setError(null, "settings");
   let ok = true;
   for (const [k, v] of changes) {
-    if (!(ok = await set(k, v, "saving settings…"))) break;
-    undo.unshift([k, now[k]]);
-    now[k] = v;
+    ok = await set(k, v, "saving settings…");
+    // It can be saved although something after it failed: a declined question, say.
+    if (ok || (now[k] !== v && saved(s, k) === v)) {
+      undo.unshift([k, now[k]]);
+      now[k] = v;
+    }
+    if (!ok) break;
   }
   const restart = nginxUp && undo.some(([k]) => NGINX_KEYS.includes(k));
   if (ok && restart) ok = await s.control("restart", "nginx", keep);

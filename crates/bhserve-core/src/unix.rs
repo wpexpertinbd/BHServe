@@ -440,11 +440,20 @@ impl State<'_> {
     /// lose the sites that are missing.
     pub fn site_texts(&self) -> Result<Vec<(String, String)>, String> {
         let folder = self.home.join("nginx/sites");
-        match std::fs::read_dir(&folder) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{} can't be read: {e}", folder.display())),
-            _ => {}
+        let not = |e: std::io::Error| format!("{} can't be read: {e}", folder.display());
+        let all = match std::fs::read_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            all => all.map_err(not)?,
+        };
+        let mut sites = Vec::new();
+        for file in all {
+            let file = file.map_err(not)?;
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some(name) = name.strip_suffix(".conf").filter(|n| !n.starts_with('.')) else { continue };
+            sites.push((name.to_string(), read(file.path()).ok_or_else(|| format!("the site {name} can't be read"))?));
         }
-        files(&folder, ".conf").into_iter().map(|(name, file)| read(file).map(|t| (name.clone(), t)).ok_or_else(|| format!("the site {name} can't be read"))).collect()
+        sites.sort();
+        Ok(sites)
     }
     /// The program that serves this version's sites.
     pub fn php_server(&self, key: &str) -> PathBuf {

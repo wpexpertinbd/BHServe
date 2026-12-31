@@ -80,11 +80,17 @@ pub fn wildcard(tld: &str) -> Done {
         return no("dnsmasq is not installed");
     }
     // An ending that worked until now comes back when the new one does not.
-    let before = [DNSMASQ, RESOLVED].map(|f| (f, read(f)));
+    let before = |file: &str| match std::fs::read(file) {
+        Ok(all) => Ok(Some(all)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => no(format!("{file} can't be read, so nothing was changed: {e}")),
+    };
+    let (old, asked) = (before(DNSMASQ)?, before(RESOLVED)?);
+    let put_back = |file: &str, all: &Option<Vec<u8>>| {
+        let _ = all.as_ref().map_or_else(|| remove(file), |t| write(file, t, 0o644));
+    };
     let back = || {
-        for (file, text) in &before {
-            let _ = text.as_ref().map_or_else(|| remove(file), |t| write(file, t.as_bytes(), 0o644));
-        }
+        put_back(DNSMASQ, &old);
         quiet("systemctl", &["restart", "dnsmasq"]);
     };
     write(DNSMASQ, format!("no-resolv\nlisten-address=127.0.0.54\nbind-interfaces\naddress=/{tld}/127.0.0.1\n").as_bytes(), 0o644)?;
@@ -92,7 +98,10 @@ pub fn wildcard(tld: &str) -> Done {
         back();
         return no("dnsmasq did not start with the new ending — nothing was changed. See: journalctl -u dnsmasq");
     }
-    write(RESOLVED, format!("[Resolve]\nDNS=127.0.0.54\nDomains=~{tld}\n").as_bytes(), 0o644).inspect_err(|_| back())?;
+    write(RESOLVED, format!("[Resolve]\nDNS=127.0.0.54\nDomains=~{tld}\n").as_bytes(), 0o644).inspect_err(|_| {
+        put_back(RESOLVED, &asked);
+        back();
+    })?;
     if !quiet("systemctl", &["restart", "systemd-resolved"]) {
         warn("systemd-resolved did not restart: the names work after a restart of the computer");
     }

@@ -19,6 +19,7 @@ const PORT: u16 = 8088;
 const BEGIN: &str = "# BHSERVE-SITES-BEGIN";
 const END: &str = "# BHSERVE-SITES-END";
 const WATCHER: &str = "bhserve-ols-watch";
+const LISTENER: &str = "listener BHServe";
 
 pub fn install(who: &Who) -> Done {
     title("Installing OpenLiteSpeed  (from LiteSpeed's own packages)");
@@ -154,9 +155,15 @@ pub fn sites(who: &Who, sites: &[OlsSite]) -> Done {
         return if sites.is_empty() { Ok(()) } else { no("OpenLiteSpeed is not installed") };
     }
     configure(who)?;
+    // Read before anything changes: it names the files of the sites.
+    let Some(old) = read(SETTINGS) else { return no(format!("{SETTINGS} can't be read, so nothing was changed")) };
     let folder = format!("{HOME}/conf/vhosts");
     for s in sites {
         write(format!("{folder}/bhserve-{}/vhconf.conf", s.name), site(who, s).as_bytes(), 0o640)?;
+    }
+    let new = with_sites(&old, sites);
+    if new != old {
+        write(SETTINGS, new.as_bytes(), 0o640)?;
     }
     for f in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
@@ -165,11 +172,6 @@ pub fn sites(who: &Who, sites: &[OlsSite]) -> Done {
             remove(f.path().join("vhconf.conf"))?;
             let _ = std::fs::remove_dir(f.path());
         }
-    }
-    let Some(old) = read(SETTINGS) else { return no(format!("{SETTINGS} can't be read, so it was left as it is")) };
-    let new = with_sites(&old, sites);
-    if new != old {
-        write(SETTINGS, new.as_bytes(), 0o640)?;
     }
     owned_by_its_user();
     watch(who, sites)?;
@@ -191,7 +193,7 @@ fn with_sites(old: &str, sites: &[OlsSite]) -> String {
         );
     }
     if !sites.is_empty() {
-        block += &format!("listener BHServe {{\n  address                 127.0.0.1:{PORT}\n  secure                  0\n");
+        block += &format!("{LISTENER} {{\n  address                 127.0.0.1:{PORT}\n  secure                  0\n");
         for s in sites {
             block += &format!("  map                     bhserve-{} {}\n", s.name, s.domains.join(", "));
         }
@@ -270,6 +272,14 @@ fn processes() -> Vec<i32> {
         .filter(|pid: &i32| std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|e| e.starts_with(format!("{HOME}/bin"))))
         .collect()
 }
+/// Does it work with its settings? Without a site it has no port of ours; then it is enough that it stays.
+fn up() -> bool {
+    if read(SETTINGS).is_some_and(|t| t.lines().any(|l| l.starts_with(LISTENER))) {
+        return TcpStream::connect(("127.0.0.1", PORT)).is_ok();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    !processes().is_empty()
+}
 fn until(good: impl Fn() -> bool, seconds: u64) -> bool {
     let begin = Instant::now();
     while !good() {
@@ -299,7 +309,7 @@ pub fn control(action: &str) -> Done {
             if !(quiet("systemctl", &["is-active", "--quiet", "lshttpd"]) && quiet("systemctl", &["reload", "lshttpd"])) {
                 quiet_control("restart");
             }
-            return if until(|| TcpStream::connect(("127.0.0.1", PORT)).is_ok(), 10) { Ok(()) } else { no(format!("OpenLiteSpeed did not come back with its new settings — see {HOME}/logs/error.log")) };
+            return if until(up, 10) { Ok(()) } else { no(format!("OpenLiteSpeed did not come back with its new settings — see {HOME}/logs/error.log")) };
         }
         "reload" => return Ok(()),
         _ if runs() => {
@@ -311,7 +321,7 @@ pub fn control(action: &str) -> Done {
     if !quiet("systemctl", &["start", "lshttpd"]) {
         quiet_control("start");
     }
-    if until(|| TcpStream::connect(("127.0.0.1", PORT)).is_ok(), 10) {
+    if until(up, 10) {
         ok(format!("OpenLiteSpeed started (:{PORT})"));
         Ok(())
     } else {

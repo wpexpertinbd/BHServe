@@ -144,7 +144,7 @@ fn site(ctx: &Ctx, computer: &Computer, words: &[&str], by: &str, change: &mut C
         ["plan-purge", name] => (["plan", *name].to_vec(), Some(*name)),
         words => (words.to_vec(), None),
     };
-    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), user_home: user_home(), change, report }.run(&words)?;
+    let done = Changing { sites: &sites, tld: settings::get(&all, "tld", "test"), default_php: default_php_key(&all), user_home: user_home(), change, report }.run(&words)?;
     let marker = removing_file(&ctx.home);
     Some(done.and_then(|()| match (purge, words.first()) {
         (Some(name), _) => write(change, &marker, &format!("{by} {name}\n")),

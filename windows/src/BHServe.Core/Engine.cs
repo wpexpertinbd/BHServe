@@ -1587,7 +1587,7 @@ public sealed class Engine
         switch (key)
         {
             case "tld":
-                if (!Regex.IsMatch(val, @"\A[a-z][a-z0-9-]*\z")) throw new BhException("tld must be lowercase letters/digits/hyphen");
+                if (val.Length > 63 || !Regex.IsMatch(val, @"\A[a-z]([a-z0-9-]*[a-z0-9])?\z")) throw new BhException("tld must be lowercase letters/digits/hyphen");
                 cfg.Tld = val; break;
             case "http_port":  cfg.HttpPort  = ParsePort(val, key); break;
             case "https_port": cfg.HttpsPort = ParsePort(val, key); break;

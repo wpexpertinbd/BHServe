@@ -60,7 +60,7 @@ New-Item -ItemType Directory -Force "$h\php\conf.d\$fake" | Out-Null
 
 $steps = @(
     "config set sites_root $www", "config set http_port $http", "config set https_port $https", "config set default_php $fake",
-    "config set default_web iis", "config set http_port 0", "config set nothing 1", "config set tld Bad",
+    "config set default_web iis", "config set http_port 0", "config set nothing 1", "config set tld Bad", "config set tld dev-",
     "site add shop --type others --server nginx --https off", "GET shop.test",
     "site add shop.two --type laravel --server nginx --https off --root $www\my_project", "GET shop.two.test",
     "site add UPPER", "site add -x", "site add bad --root $www\a;b", "site add bad --php 9.x", "site add bad --server iis",

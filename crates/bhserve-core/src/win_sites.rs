@@ -819,7 +819,7 @@ impl Run {
         let file = self.home("config/bhserve.json");
         let port = || value.parse::<u16>().ok().filter(|p| *p > 0).map(Value::from).ok_or_else(|| format!("{key} must be a port number"));
         let new = match key {
-            "tld" if value.starts_with(|c: char| c.is_ascii_lowercase()) && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => value.into(),
+            "tld" if value.len() <= 63 && !value.ends_with('-') && value.starts_with(|c: char| c.is_ascii_lowercase()) && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => value.into(),
             "tld" => return Err("tld must be lowercase letters/digits/hyphen".into()),
             "http_port" | "https_port" => port()?,
             "default_php" => self.set.php_version(&self.php_choice(value)?).into(),

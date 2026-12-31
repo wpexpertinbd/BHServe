@@ -265,7 +265,7 @@ Rust, always runs as the user. For a step that needs the administrator it asks f
 - Whom it works for: `SUDO_UID`, else `PKEXEC_UID` (both set by the system's own programs, not by the caller). Neither: root
   itself, for a BHServe that belongs to root.
 - What it needs from the user's folder it reads *as the user* (`trust`: the certificate). It writes nothing there.
-- `ports off` also ends an nginx of root that an older version left running.
+- macOS: `ports off` also ends an nginx of root that an older version left running. Linux leaves it running: nothing that works is stopped, and the next start replaces it.
 - On Windows `mkcert` only ever runs as the user. `trust` gets the finished certificate as text. `runtime` downloads
   Microsoft's setup into a folder of the administrator, asks Windows whether the signature fits this very file and leads to
   one of Microsoft's own roots, and only then starts it.
@@ -318,6 +318,9 @@ Still open:
   password window comes. The `.pkg` is the safer way.
 - A BHServe that belongs to root itself on Linux: PHP and Apache of such an installation have no worker user of their own.
   It is not known whether that ever worked.
+- Linux, only where the system keeps the ports below 1024 for the administrator, and only the first time after an update
+  from 2.6: the old nginx of root ends with the first password, the new one starts with a second. Somebody who says no to the
+  second one has no web server until the next start.
 
 ### What goes from the old code
 

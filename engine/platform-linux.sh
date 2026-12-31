@@ -108,7 +108,13 @@ fpm_stop(){ bh_engine stop "$1"; }
 hosts_sync_all(){ bh_engine _step names; }
 nginx_reload(){ bh_engine _step web; }
 _bh_later=""   # set while OpenLiteSpeed has to know a site before nginx sends visitors there
-maybe_reload_nginx(){ [ -n "$_bh_later" ] || bh_engine _step web; }
+_bh_go_on=""   # set while a site is added: a name that could not be set up must not keep it from its database and HTTPS
+_bh_web_failed=0
+maybe_reload_nginx(){
+  if [ -n "$_bh_later" ]; then return 0; fi
+  if bh_engine _step web; then _bh_web_failed=0; return 0; fi
+  _bh_web_failed=1; [ -n "$_bh_go_on" ]
+}
 
 # ── databases ────────────────────────────────────────────────────────────────
 MYSQL_CLI(){ local c; for c in /usr/bin/mariadb /usr/bin/mysql; do [ -x "$c" ] && { echo "$c"; return; }; done; echo /usr/bin/mariadb; }
@@ -198,20 +204,30 @@ ols_install(){ svc_installed openlitespeed || bh_engine install openlitespeed; }
 # A new site begins on nginx (database, HTTPS, first page) and changes over.
 eval "$(declare -f site_add | sed '1s/^site_add/_bh_shared_site_add/')"
 site_add(){
-  local want_ols=0 prev="" a; local -a out=()
+  local want_ols=0 prev="" a rc=0; local -a out=()
   for a in "$@"; do
     if [ "$prev" = "--server" ] && { [ "$a" = ols ] || [ "$a" = openlitespeed ]; }; then want_ols=1; a=nginx; fi
     out+=("$a"); prev="$a"
   done
   if [ "$want_ols" = 1 ]; then ols_install || die "OpenLiteSpeed install failed"; fi
+  _bh_go_on=1
   _bh_shared_site_add ${out[@]+"${out[@]}"}
-  if [ "$want_ols" = 1 ]; then site_set_server "$1" ols; fi
+  _bh_go_on=""; rc="$_bh_web_failed"
+  # It tells nginx once more.
+  if [ "$want_ols" = 1 ]; then rc=0; ( site_set_server "$1" ols ) || rc=1; fi
   [ "$_bh_untrusted" = 0 ] || die "the site is there, but this computer does not trust its HTTPS certificate yet, so browsers will warn — approve the question and try again: bhserve secure $1.$(jget tld test)"
+  return "$rc"
+}
+# Runs a function on its own: it can end the script, and what follows is done all the same. Its answer is in _bh_rc.
+_bh_apart(){
+  local was="$-"; set +e
+  ( set -e; "$@" ); _bh_rc=$?
+  case "$was" in *e*) set -e ;; esac
 }
 eval "$(declare -f site_set_server | sed '1s/^site_set_server/_bh_shared_site_set_server/')"
 site_set_server() {
   [ $# -ge 2 ] || die "usage: bhserve site server <name> <nginx|apache|ols>"
-  local was=0 before; valid_site_name "$1"
+  local was=0 before rc; valid_site_name "$1"
   if _bh_is_ols "$1"; then was=1; fi
   case "$2" in
     ols|openlitespeed)
@@ -226,20 +242,23 @@ site_set_server() {
       fi
       _bh_later=""; maybe_reload_nginx ;;
     nginx|apache)
-      _bh_shared_site_set_server "$@"
-      if [ "$was" = 1 ]; then _ols_apply; fi ;;
+      _bh_apart _bh_shared_site_set_server "$@"; rc="$_bh_rc"
+      # The change can be saved although something after it went wrong.
+      if [ "$was" = 1 ] && ! _bh_is_ols "$1"; then _ols_apply || rc=1; fi
+      return "$rc" ;;
     *) die "server must be nginx, apache or ols" ;;
   esac
 }
-_bh_site_files(){ cat "$BH_HOME"/nginx/sites/*.conf 2>/dev/null | cksum; }
+_bh_site_files(){ { cat "$BH_HOME"/nginx/sites/*.conf 2>/dev/null || true; } | cksum; }   # there can be none
 # What else changes such a site: its server has the list of names, folders and PHP versions too.
 _bh_ols_follows(){ # function, words of the command, the site's name
   local site="${*: -1}" was=0 rc=0 before
   if _bh_is_ols "$site"; then was=1; fi
   before="$(_bh_site_files)"
-  # On its own: what it saved counts here too when something after it went wrong.
-  ( "$1" "${@:2:$#-2}" ) || rc=$?
-  if { [ "$was" = 1 ] || _bh_is_ols "$site"; } && [ "$before" != "$(_bh_site_files)" ]; then _ols_apply || rc=1; fi
+  # What it saved counts here too when something after it went wrong. And when nothing was left to save, OpenLiteSpeed may
+  # still have the old settings from a time when it could not be told.
+  _bh_apart "$1" "${@:2:$#-2}"; rc="$_bh_rc"
+  if { [ "$was" = 1 ] || _bh_is_ols "$site"; } && { [ "$rc" = 0 ] || [ "$before" != "$(_bh_site_files)" ]; }; then _ols_apply || rc=1; fi
   return "$rc"
 }
 for _f in site_set_php site_set_root site_toggle site_subdomain site_rm; do eval "$(declare -f "$_f" | sed "1s/^$_f/_bh_shared_$_f/")"; done; unset _f

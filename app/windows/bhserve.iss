@@ -109,6 +109,9 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve.exe',     '', SW_HIDE, ewWaitUntilTerminated, rc);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve-engine.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
   Sleep(700);   // let the file handles release before the copy
+  // Not stopped by force: it could be in the middle of a part of Windows. Its file can't be replaced while it runs.
+  if Exec(ExpandConstant('{sys}\cmd.exe'), ExpandConstant('/c {sys}\tasklist.exe /NH /FI "IMAGENAME eq bhserve-admin.exe" | {sys}\findstr.exe /I /B "bhserve-admin.exe"'), ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
+    Result := 'BHServe is still installing something that needs the administrator. Wait until it is done, then run this setup again.';
 end;
 
 procedure OpenWebsite(Sender: TObject);

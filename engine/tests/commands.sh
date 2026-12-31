@@ -235,6 +235,7 @@ if [ $MAC = no ]; then
 web start" ] && runs mariadb'
   yes "and it is not tried again" 'again; n start nginx; [ "$(tasks)" = "web start" ]'
   low 80; n stop nginx; n start nginx; low 20000
+  yes "restart all where nginx was not chosen: it is not brought back" 'cp "$H/config/enabled" "$T/enabled"; n disable nginx; again; n restart all; tasks; R=0; ! grep web "$T/tasks" 2>/dev/null || R=1; ! kill -0 "$(cat "$H/run/nginx.pid")" 2>/dev/null || R=1; cp "$T/enabled" "$H/config/enabled"; low 80; n start nginx; low 20000; [ $R = 0 ]'
   yes "a restart there: asked before anything stops, and the administrator changes the one for the other" 'again; A="$(cat "$H/run/nginx.pid")"; n restart nginx > "$T/said"; R=$?; cat "$T/said"; tasks; [ $R = 0 ] && [ "$(tasks)" = "web start" ] && [ "$(cat "$H/run/nginx.pid")" = "$A" ] && kill -0 "$A"'
   yes "a no there: it runs on" 'again; A="$(cat "$H/run/nginx.pid")"; touch "$T/says-no"; ! n restart all > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && grep "nothing was stopped" "$T/said" && kill -0 "$A" && [ "$(get)" = "php says 42" ]'
   before; low 1024
@@ -247,6 +248,7 @@ web start" ] && runs mariadb'
   yes "no site left, no name left" 'again; mv "$H/nginx/sites/shop.conf" "$T/shop.conf"; n _step names; mv "$T/shop.conf" "$H/nginx/sites/"; [ "$(tasks)" = "names" ] && ! grep test "$P/system/etc/hosts"'
   yes "a site that can't be read: no list is made without it" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _step names > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "shop can.t be read" "$T/said" && [ ! -e "$T/tasks" ]'
   put usr/local/lsws/bin/lswsctrl; sed "s/shop.test/ls.test/; s/server=nginx/server=ols/" "$H/nginx/sites/shop.conf" > "$H/nginx/sites/ls.conf"
+  if [ "$(id -u)" != 0 ]; then yes "and none from a folder that shows only its names" 'again; chmod 444 "$H/nginx/sites"; ! n _step names > "$T/said"; R=$?; chmod 755 "$H/nginx/sites"; cat "$T/said"; [ $R = 0 ] && [ ! -e "$T/tasks" ]'; fi
   yes "OpenLiteSpeed gets the list of its sites" 'again; n _step ols; tasks; [ "$(tasks)" = "ols sites ls ls.test,new.test $W/shop $V" ]'
   yes "and none, when one of the sites can't be read" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _step ols > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "left as it is" "$T/said" && [ ! -e "$T/tasks" ]'
   yes "start all says that it did not start" 'touch "$T/fails-ols"; ! n start all > "$T/said"; R=$?; rm "$T/fails-ols"; cat "$T/said"; [ $R = 0 ] && grep "not started: openlitespeed" "$T/said"'
@@ -260,6 +262,7 @@ web start" ] && runs mariadb'
   yes "all PHP versions are listed" 'n php status > "$T/said"; cat "$T/said"; grep "php@$V .*PHP $V .*ionCube: no" "$T/said"'
   yes "words of the setup are checked first" 'again; ! n bootstrap --db oracle && [ ! -e "$T/tasks" ]'
   yes "a no at the setup ends it" 'touch "$T/says-no"; ! n bootstrap --php "php@$V" --db none --tools "" --no-boot > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no")" = 1 ] && ! grep "@@step" "$H/logs/setup.log"'
+  yes "a no with an old log that can't be deleted: nothing of it counts" 'echo "@@step php ok" > "$H/logs/setup.log"; chmod 555 "$H/logs"; again; touch "$T/says-no"; ! n bootstrap --php "php@$V" --db none --tools "" --no-boot; R=$?; rm "$T/says-no"; chmod 755 "$H/logs"; cat "$H/logs/setup.log"; [ $R = 0 ] && ! grep "@@step" "$H/logs/setup.log"'
   yes "a setup that breaks off: what was not done is not called done" 'again; touch "$T/breaks-off"; ! n bootstrap --php "php@$V" --db none --tools "" --no-boot > "$T/said"; R=$?; rm "$T/breaks-off"; cat "$T/said" "$H/logs/setup.log"; [ $R = 0 ] && grep "^@@setup " "$H/logs/setup.log" && grep "@@step php fail" "$H/logs/setup.log" && grep "@@step https fail" "$H/logs/setup.log" && ! grep "@@step php ok" "$H/logs/setup.log"'
   yes "removing the package with damaged settings: what BHServe set up goes" 'C="$H/config/bhserve.json"; cp "$C" "$T/c.json"; echo "{" > "$C"; again; n loginitem disable && n helper uninstall; R=$?; cp "$T/c.json" "$C"; tasks; [ $R = 0 ] && [ "$(tasks)" = "boot off
 ports off" ]'

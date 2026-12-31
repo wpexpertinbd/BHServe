@@ -13,6 +13,7 @@ use crate::programs::{Done, Failed};
 use crate::sites::write;
 use crate::unix::{self, is_root, php_label, system_file};
 use crate::site::SiteFile;
+use crate::site_change::for_ols;
 use crate::{fetch, files, settings};
 use bhserve_admin::{ports, signature::signature_ok, tasks};
 use sha2::{Digest, Sha256};
@@ -195,9 +196,10 @@ impl Work<'_> {
         }
         self.asked(&[task(&["web", "start"])])
     }
-    /// Would `ports on` change anything here?
+    /// Would `ports on` change anything here, and nothing else? It also ends what an old version runs as root: for that
+    /// there is `end_servers_of_root`, which brings it back.
     fn can_be_set_up(&self) -> bool {
-        !(is_root() || unix::linux_without_password() || unix::linux_of_another() || unix::linux_ports_refused())
+        unix::servers_of_root(&self.ctx.home).is_empty() && !(is_root() || unix::linux_without_password() || unix::linux_of_another() || unix::linux_ports_refused())
     }
 
     fn without_password(&mut self) -> Done {
@@ -518,13 +520,10 @@ impl Work<'_> {
                 continue;
             }
             let names: Vec<String> = std::iter::once(site.domain).chain(site.aliases).filter(|n| tasks::is_domain(n)).collect();
-            let php = if site.php == "php" { self.state.default_php() } else { site.php };
-            let one = [name.clone(), names.join(","), site.root, php_label(&php).to_string()];
             // One it can't take must not keep the others from working.
-            if tasks::parse(tasks::System::Linux, &[&task(&["ols", "sites"])[..], &one[..]].concat()).is_ok() {
-                all.extend(one);
-            } else {
-                self.run.report.warn(format!("{name}: {}", tasks::NOT_FOR_OLS));
+            match for_ols(&name, &names, &site.root, &site.php, &self.state.default_php()) {
+                Ok(one) => all.extend(one),
+                Err(why) => self.run.report.warn(format!("{name}: {why}")),
             }
         }
         Ok(all)
@@ -668,7 +667,8 @@ impl Work<'_> {
         let (keys, _) = self.wanted(keys, true);
         let mut stopped = Vec::new();
         // What still belongs to root can't be stopped by the user. The rest of it comes back at once.
-        let was = self.end_servers_of_root(false)?;
+        let of_root = unix::servers_of_root(&self.ctx.home);
+        let was = if keys.iter().any(|k| of_root.contains(k)) { self.end_servers_of_root(!keys.iter().any(|k| k == "nginx"))? } else { Vec::new() };
         let (going, staying): (Vec<String>, Vec<String>) = was.into_iter().partition(|k| keys.contains(k));
         let back = self.start_again(&staying);
         stopped.extend(going);
@@ -1048,6 +1048,7 @@ impl Screen {
     fn into_file(log: &Path) -> std::io::Result<Screen> {
         use std::os::fd::{AsFd, AsRawFd};
         let file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        file.set_len(0)?; // the one from before could not be deleted
         let real = std::io::stdout().as_fd().try_clone_to_owned()?;
         let errors = std::io::stderr().as_fd().try_clone_to_owned()?;
         for to in [1, 2] {

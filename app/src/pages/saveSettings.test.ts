@@ -44,3 +44,9 @@ test("a stopped nginx stays stopped, and a Mac learns the new ending", async () 
   assert.equal(await saveSettings(f, [["tld", "dev"]], OLD, "macos"), true);
   assert.deepEqual(f.calls, ["tld dev", "start dnsmasq"]);
 });
+test("a change that was saved although its command failed is taken back too", async () => {
+  const f = fake(["tld dev"]);
+  (f.latest() as unknown as { config: object }).config = { tld: "dev" };
+  assert.equal(await saveSettings(f, [["tld", "dev"], ["http_port", "8088"]], OLD, "linux"), false);
+  assert.deepEqual(f.calls, ["tld dev", "tld test", "restart nginx"]);
+});

@@ -174,7 +174,8 @@ impl Work<'_> {
             _ => Ok(()),
         };
         self.permit.again = verb == "restart";
-        if verb == "restart" && matches!(what, What::All | What::Nginx) && !self.may_start_again() {
+        let nginx_again = matches!(what, What::Nginx) || (matches!(what, What::All) && self.chosen("nginx"));
+        if verb == "restart" && nginx_again && !self.may_start_again() {
             return self.run.refuse("nothing was stopped: it runs as before");
         }
         let mut stopped = if verb == "start" { Ok(()) } else { self.stop(name, &what) };
@@ -206,6 +207,10 @@ impl Work<'_> {
         Ok(self.start_again(&was))
     }
 
+    /// "start all" starts it.
+    fn chosen(&self, key: &str) -> bool {
+        self.state.enabled(key, files::text(self.ctx.home.join("config/enabled")).as_deref(), &self.state.default_php())
+    }
     /// nginx runs, and needs the administrator before it can start again: that is asked before it is stopped.
     fn may_start_again(&mut self) -> bool {
         if !self.state.needs_root_ports() || !self.state.is_running_now("nginx") {
