@@ -409,6 +409,9 @@ Linux package is removed.
 
 ### 3.0.1: the 12 points
 
+Released 2027-01-01 for macOS, Windows and Linux (commit `c90102d`). After the release: `bhserve self-update` on Ubuntu from
+3.0.0 to the published 3.0.1. Not checked: the update from inside the app on macOS and Windows, whose code is as in 3.0.0.
+
 - **Files of the user in phpMyAdmin's and Adminer's folder** (I07, I08, I12) stay, also deep inside. A new copy of phpMyAdmin
   has a list of its files (`.bhserve-files`); what is not in it is the user's. An older copy has no list: the one of the new
   copy counts where both are the same release, or else only what lies at the top and in `themes`. Two files of one name both
