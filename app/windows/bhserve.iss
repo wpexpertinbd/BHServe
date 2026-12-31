@@ -64,6 +64,9 @@ Source: "{#Stage}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: dele
 [InstallDelete]
 ; Up to 2.6 this one ran as administrator. bhserve-admin.exe does that now.
 Type: files; Name: "{app}\bhserve-elevate.exe"
+Type: files; Name: "{app}\bhserve-elevate.dll"
+Type: files; Name: "{app}\bhserve-elevate.deps.json"
+Type: files; Name: "{app}\bhserve-elevate.runtimeconfig.json"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"

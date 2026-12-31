@@ -68,7 +68,6 @@ jobs:
 
   linux:
     name: Linux .deb (${{ matrix.arch }})
-    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +127,6 @@ jobs:
 
   windows:
     name: Windows installer (x64)
-    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -343,7 +341,6 @@ jobs:
 
   macos:
     name: macOS (build check)
-    needs: test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -362,7 +359,6 @@ jobs:
 
   macos-nginx:
     name: macOS (nginx as the user)
-    needs: test
     runs-on: macos-latest   # not Intel: Homebrew has no ready packages for it any more, building them takes too long
     timeout-minutes: 20
     steps:
@@ -375,7 +371,6 @@ jobs:
 
   macos-mongodb:
     name: macOS (MongoDB and Adminer)
-    needs: test
     runs-on: macos-latest
     timeout-minutes: 25
     steps:

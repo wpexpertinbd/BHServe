@@ -194,7 +194,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
       {askRemoveHelper && (
         <Confirm
           title="Remove password-less control?"
-          body="Your sites stop. The next Start asks for your password once and sets it up again."
+          body={`${mac ? "Your sites stop. The" : "Your sites keep running. The"} next Start asks for your password once and sets it up again.`}
           action="Remove"
           onNo={() => setAskRemoveHelper(false)}
           onYes={() => helper("uninstall")}
