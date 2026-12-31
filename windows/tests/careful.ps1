@@ -35,7 +35,7 @@ try {
 
     # Removed with its files: only what was shown, and only its own.
     Run site add one --type others --https off | Out-Null; $p = (Plan one).files.path
-    foreach ($w in @("--expect-path", "", "--expect-db", ""), @("--expect-path", $p, "--expect-db", "one"), @("--expect-path"), @("--expect-path", $p, "--expect-db"), @("--force")) { Check "not agreed: $w" ((Run site rm one --purge @w) -eq 1 -and (Test-Path $p) -and (Test-Path "$sites\one.conf")) }
+    foreach ($w in @("--expect-path", "", "--expect-db", ""), @("--expect-path", $p, "--expect-db", "one"), @("--expect-path"), @("--expect-path", $p, "--expect-db"), @("--expect-db", "--expect-path", "--expect-db", ""), @("--force")) { Check "not agreed: $w" ((Run site rm one --purge @w) -eq 1 -and (Test-Path $p) -and (Test-Path "$sites\one.conf")) }
     Check "an agreement without --purge" ((Run site rm one --expect-path $p) -eq 1 -and (Test-Path "$sites\one.conf"))
     Check "all of it goes" ((Run site rm one --purge --expect-path $p --expect-db "") -eq 0 -and -not (Test-Path $p) -and -not (Test-Path "$sites\one.conf") -and -not (Test-Path "$h\sites-meta\one.json"))
     Run site add two --type others --https off | Out-Null
@@ -101,7 +101,9 @@ try {
     # A server that can't run, or a real one would be downloaded.
     Remove-Item "$h\data-mariadb" -Recurse; New-Item -ItemType Directory -Force "$h\bin\mariadb\bin" | Out-Null; "x" | Set-Content "$h\bin\mariadb\bin\mysqld.exe"
     Check "a site without its WordPress says so, and is there" ((Run site add wp --type wordpress) -eq 1 -and $script:said -match "WordPress is not installed" -and (Test-Path "$sites\wp.conf"))
-    Run site rm wp --purge | Out-Null; Remove-Item "$h\bin\mariadb" -Recurse
+    Run site rm wp --purge | Out-Null; New-Item -ItemType Directory -Force "$www\wp" | Out-Null; "" | Set-Content "$www\wp\wp-load.php"
+    Check "WordPress that is there needs no database of ours" ((Run site add wp --type wordpress) -eq 0)
+    Run site rm wp | Out-Null; Remove-Item "$h\bin\mariadb" -Recurse
 
     # Files written by hand.
     "x" | Set-Content "$h\certs\hand.test.pem"; "x" | Set-Content "$h\certs\hand.test-key.pem"

@@ -26,7 +26,7 @@ pub fn change(ctx: &Ctx, password: &str, words: &[&str]) -> (Report, Done) {
         r.set = settings(&ctx.home);
         match words {
             // "mysql" is either of them, the one that runs. This one is meant: a database of MySQL can have the same name.
-            [_, _, "mariadb"] if r.mysql_engine() == Some("mysql") => Err("MySQL is running, not MariaDB — nothing was changed".into()),
+            ["create" | "drop" | "passwd", _, "mariadb"] if r.mysql_engine() == Some("mysql") => Err("MySQL is running, not MariaDB — nothing was changed".into()),
             ["create", name, e] => engine(e).and_then(|e| r.create(e, name, password)),
             ["drop", name, e] => engine(e).and_then(|e| r.drop_database(e, name)),
             ["passwd", name, e] => engine(e).and_then(|e| r.set_password(e, name, password)),

@@ -75,11 +75,10 @@ impl Run<'_> {
         let mut c = Command::new(&self.computer.apache);
         c.arg("-f").arg(self.apache_conf()).args(["-k", "graceful"]);
         let (said, good) = self.start_server(c, "httpd");
-        if good {
-            self.report.ok("apache reloaded");
-        } else {
-            self.report.warn(format!("apache keeps its old settings: {}", last_line(&said)));
+        if !good {
+            return self.refuse(format!("apache keeps its old settings: {}", last_line(&said)));
         }
+        self.report.ok("apache reloaded");
         Ok(())
     }
 
@@ -266,6 +265,11 @@ impl Run<'_> {
         remove_pid_file(&self.pid_file(&format!("tunnel-{name}")));
         let _ = std::fs::remove_file(self.tunnel_address(name));
         Ok(())
+    }
+
+    /// Its site is gone: then it is not open to the internet any more either.
+    pub(crate) fn tunnel_gone(&mut self, name: &str) -> Done {
+        if self.tunnel_pid(name).is_some() { self.tunnel_stop(name) } else { Ok(()) }
     }
 
     fn server_pid(&self, name: &str) -> Option<u32> {

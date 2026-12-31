@@ -47,6 +47,7 @@ else
   yes "started twice it runs once" 'b start apache | grep "already running"'
   yes "Apache takes new settings without a stop" 'P="$(cat "$H/run/httpd.pid")"; b _test apache | grep reloaded && [ "$(cat "$H/run/httpd.pid")" = "$P" ]'
   yes "it does not answer for a site it has not" '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: other.test" http://127.0.0.1:8080/)" = 403 ]'
+  yes "a site Apache did not take is told" 'echo "Nonsense on" > "$H/apache/sites/x.conf"; ! b site add late --type others --server apache > "$T/said"; R=$?; rm "$H/apache/sites/x.conf"; b site rm late; [ $R = 0 ] && grep "Nonsense" "$T/said"'
   yes "Apache stops, and its port is free" 'b stop apache | grep "apache stopped" && free 8080'
   yes "stopped twice is no error" 'b stop apache | grep "not running"'
   yes "settings Apache refuses are told, with its words" 'mkdir -p "$H/apache/sites"; echo "Nonsense on" > "$H/apache/sites/x.conf"; ! b start apache > "$T/said"; R=$?; rm "$H/apache/sites/x.conf"; [ $R = 0 ] && grep "Nonsense" "$T/said"'

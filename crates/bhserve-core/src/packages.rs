@@ -328,7 +328,8 @@ impl Work<'_> {
     /// The program that opens a site to the internet.
     pub fn cloudflared(&mut self) -> Done {
         if !MAC {
-            if is_program(Path::new(&self.run.computer.cloudflared)) {
+            let program = &self.run.computer.cloudflared;
+            if is_program(Path::new(program)) && succeeds(program, &["--version"]) {
                 self.run.report.ok("cloudflared already installed");
                 return Ok(());
             }

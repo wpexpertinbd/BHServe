@@ -161,9 +161,9 @@ impl Changing<'_> {
         let lines: Vec<String> = all.map(|(k, v)| format!("\"{k}\": {}", json!(v))).collect();
         let text = format!("{{\n{}\n}}\n", lines.join(",\n"));
         let file = self.sites.home.join(dir).join(format!("{name}.json"));
-        // One of them would go on running, and nobody could stop it.
+        // One of them would go on running, and nobody could stop it. Two from before 3.0 can still be changed.
         let (other, what) = if kind == "node" { ("py-sites", "pysite") } else { ("node-sites", "nodesite") };
-        if self.sites.home.join(other).join(format!("{name}.json")).exists() {
+        if !file.exists() && self.sites.home.join(other).join(format!("{name}.json")).exists() {
             return Some(Err(format!("'{name}' is already the name of another app — remove that one first: bhserve {what} rm {name}")));
         }
         // Until now a site of another kind: the database and folder recorded for that one are not this app's to delete.

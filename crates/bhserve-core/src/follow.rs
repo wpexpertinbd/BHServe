@@ -89,7 +89,7 @@ impl Work<'_> {
             ["restart", "nginx"] => return self.web_restart(),
             ["names", site] => return self.names_changed(site),
             ["tld", tld] => return self.ending_changed(tld),
-            ["reload", "apache"] => { let _ = self.step(|w| w.run.apache_reload()); }
+            ["reload", "apache"] => return self.step(|w| w.run.apache_reload()),
             ["start", "apache"] => return self.apache_started(),
             ["php", key] => self.php_ready(key),
             ["web"] => { let _ = self.quiet(Work::web_now); }
@@ -160,14 +160,12 @@ impl Work<'_> {
             if self.state.is_installed("mkcert") {
                 certified = self.files(&["cert", "names", name]);
             } else {
-                self.run.report.warn(format!("mkcert not installed — HTTPS aliases need: bhserve resecure {}", site.domain));
+                certified = self.run.refuse(format!("mkcert not installed — HTTPS aliases need: bhserve resecure {}", site.domain));
             }
         }
-        if site.server == "apache" {
-            let _ = self.step(|w| w.run.apache_reload());
-        }
+        let apache = if site.server == "apache" { self.step(|w| w.run.apache_reload()) } else { Ok(()) };
         let done = if site.secure { self.web_restart() } else { self.web_reload() };
-        done.and(certified)
+        done.and(apache).and(certified)
     }
     /// All sites have another ending.
     fn ending_changed(&mut self, tld: &str) -> Done {

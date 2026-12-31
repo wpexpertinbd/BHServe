@@ -75,7 +75,7 @@ impl<'a> Gone<'a> {
         let mut words = words.iter().copied();
         while let Some(word) = words.next() {
             // "" is an answer (nothing of that is deleted), no value at all is none.
-            let mut value = || words.next().map(Some).ok_or_else(|| format!("{word} needs a value — nothing was deleted"));
+            let mut value = || words.next().filter(|v| !v.starts_with("--")).map(Some).ok_or_else(|| format!("{word} needs a value — nothing was deleted"));
             match word {
                 "--purge" => gone.purge = true,
                 "--expect-path" => gone.path = value()?,
@@ -291,7 +291,7 @@ impl Work<'_> {
         let apache = if server != "apache" {
             Ok(())
         } else if self.state.is_running_now("httpd") {
-            self.quiet(|w| w.step(|w| w.run.apache_reload()))
+            self.quiet(|w| w.step(|w| w.run.apache_reload())).or_else(|_| self.step(|w| w.run.apache_reload()))
         } else {
             self.apache_started()
         };
@@ -332,10 +332,13 @@ impl Work<'_> {
         } else {
             self.database(&["site-new", name, &database])
         };
-        let done = match (kind, made) {
-            ("wordpress", Ok(())) => self.get(&["wordpress", root, &database]),
-            ("wordpress", _) => self.run.refuse("WordPress is not installed: it needs a database"),
-            _ => Ok(()),
+        // One that is there already can have its database somewhere else.
+        let done = if kind != "wordpress" {
+            Ok(())
+        } else if made.is_ok() || Path::new(root).join("wp-load.php").is_file() {
+            self.get(&["wordpress", root, &database])
+        } else {
+            self.run.refuse("WordPress is not installed: it needs a database")
         };
         self.show();
         done
@@ -380,15 +383,10 @@ impl Work<'_> {
         if !gone.purge {
             self.run.report.info("(site files + database left in place)");
         }
-        let closed = self.tunnel_closed(name);
+        let closed = self.step(|w| w.run.tunnel_gone(name));
         let done = self.web_reload();
         let _ = self.step(|w| w.run.apache_reload());
         done.and(closed)
-    }
-    /// A site that is gone is not open to the internet any more.
-    pub fn tunnel_closed(&mut self, name: &str) -> Done {
-        let pid = self.run.pid_file(&format!("tunnel-{name}"));
-        if self.state.processes.server(&pid, "cloudflared") { self.step(|w| w.run.tunnel_stop(name)) } else { Ok(()) }
     }
     /// First what can fail: the site stays until its database and files are really gone.
     fn site_purged(&mut self, gone: &Gone) -> Done {
@@ -501,7 +499,7 @@ mod tests {
     fn words_of_a_removal() {
         let gone = Gone::read(&["--purge", "shop", "--expect-path", "", "--expect-db", "shop"]).ok();
         assert!(gone.is_some_and(|g| g.purge && (g.name, g.path, g.database) == ("shop", Some(""), Some("shop"))));
-        for bad in [&[][..], &["--purge"], &["shop", "--expect-db", "x"], &["shop", "--force"], &["../x", "--purge"], &["shop", "--purge", "--expect-db"], &["shop", "--purge", "--expect-db", "shop", "--expect-path"]] {
+        for bad in [&[][..], &["--purge"], &["shop", "--expect-db", "x"], &["shop", "--force"], &["../x", "--purge"], &["shop", "--purge", "--expect-db"], &["shop", "--purge", "--expect-db", "shop", "--expect-path"], &["shop", "--purge", "--expect-db", "--expect-path", "--expect-db", "shop"]] {
             assert!(Gone::read(bad).is_err(), "{bad:?}");
         }
     }

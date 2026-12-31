@@ -358,6 +358,43 @@ GTK apps, their build scripts and their check on GitHub (`build-check.yml`). Las
   `compare.ps1` and `same-work.ps1` get the old engine from git (macOS and Windows: 2.7.0; Linux: 2.6.0, the last one there in
   Bash).
 
+### The review (Codex, 2026-12-31)
+
+It read the code and ran nothing, and calls itself no independent security assessment. 47 findings: 15 new since 2.7.0 (R),
+32 that were there before (I). Each one was checked against the code.
+
+**Fixed (24), with tests where it could be made to happen:** R01-R09, R11-R13, I01, I04, I09, I11, I13, I14, I18-I20, I22,
+I23, I27. The ones that could cost data: half an answer of the confirmation counted as "delete" (R01); the Windows installer
+deleted DLLs by name in a folder that was never BHServe's (R02); `uninstall` threw away what an update that was cut off had
+put aside (R03); on Windows a site could have BHServe's own database folder as its folder and take it along (I01), and
+`db drop --engine mariadb` went to MySQL when that one was running (I04); WordPress was written over themes and a readme that
+were there already (I09). Removing a site now also closes its tunnel, on all three systems (R04).
+
+A second, small review read only these fixes and found 25 points. 16 were real or cheap to close and are fixed: a new
+certificate that failed was still told as a success, so was an Apache that refused a site; an option as the value of another
+one counted as an answer; WordPress that is there already failed without our database; `site add mariadb` was refused on
+Windows with MySQL running; apps from before 3.0 with one name for two could not be removed cleanly; a tunnel opened in
+the middle of a removal stayed open. The other 9 need a state nobody has by using BHServe: the sites folder set to the
+database folder, two programs installed into one folder, a program holding a file so that nobody can read it.
+
+**Stays as it is (11):**
+
+- R10 a first page that can't be written is a warning; the site is there. R14 `logs x +5` is refused with the right way to
+  write it. R15 internal commands of old versions that nothing calls.
+- I02, I03 between the question and the answer somebody exchanges the folder, or makes the database again by other means. The
+  name is what the user agreed to.
+- I05, I15, I25 it is told at that moment. I10 `--password` is a documented option; `BHSERVE_DB_PASSWORD` is the other way.
+- I24 a start command that goes to the background by itself: the app has to stay in the foreground, as with every such tool.
+- I32 a `PATH` without `/usr/bin`.
+
+**For a later version (12), none of them new:** I06 a user's site named `phpmyadmin.bhserve-new` or `.bhserve-old` on Windows; I07,
+I08, I12 files the user put into the folder of phpMyAdmin or Adminer go or are replaced at an update; I16 the computer goes
+off in the moment root's password is changed; I17 one saved password for MySQL and MariaDB on Windows; I21 a new certificate
+stays when the change after it is undone; I26 an npm script that leaves a program behind keeps the page waiting; I28 a
+service that does not come back after a cancelled shutdown is not told; I29 the installer ends a BHServe in another folder,
+too; I30 autostart of other Windows users stays after an uninstall; I31 a home folder that is not named `.bhserve` when the
+Linux package is removed.
+
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
 Status: **approved 2026-12-31; 2.6.0 and 2.7.0 released 2026-12-31, 3.0 is being tested.** It replaces "3.0 = steps 6 + 7" in the tables above.

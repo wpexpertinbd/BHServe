@@ -38,7 +38,7 @@ impl<'a> Removal<'a> {
         let mut r = Removal::default();
         let mut words = words.iter().copied();
         while let Some(word) = words.next() {
-            let mut value = || words.next().map(Some).ok_or_else(|| format!("unknown option '{word}' — nothing was deleted"));
+            let mut value = || words.next().filter(|v| !v.starts_with("--")).map(Some).ok_or_else(|| format!("{word} needs a value — nothing was deleted"));
             match word {
                 "--purge" | "--delete-files" | "--all" => r.all = true,
                 "--expect-path" => r.folder = value()?,

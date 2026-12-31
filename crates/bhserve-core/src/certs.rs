@@ -70,10 +70,8 @@ impl Certs<'_> {
             return Ok(());
         }
         // The names are saved already. Without a new certificate the old names still work.
-        match self.make(domain, &all) {
-            Ok(()) => self.report.ok(format!("certificate reissued for {}", all.join(" "))),
-            Err(why) => self.report.warn(format!("could not reissue HTTPS certificate ({why}) — run: bhserve resecure {domain}")),
-        }
+        self.make(domain, &all).map_err(|why| format!("could not reissue HTTPS certificate ({why}) — run: bhserve resecure {domain}"))?;
+        self.report.ok(format!("certificate reissued for {}", all.join(" ")));
         Ok(())
     }
 

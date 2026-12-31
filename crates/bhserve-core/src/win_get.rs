@@ -67,8 +67,6 @@ pub fn install(ctx: &Ctx, key: &str, version: &str, ready: &mut dyn FnMut() -> D
         "mysql" => was.as_ref().and_then(|v| v.first()).map(u32::to_string),
         _ => None,
     };
-    let ini = || fs::read(place.dir.join("php.ini")).ok();
-    let before = ini();
     let work = Work::new(home, name)?;
     let mut tries = sources(key, series.as_deref().unwrap_or(version).trim(), installed)?;
     let mut why = Vec::new();
@@ -105,9 +103,9 @@ pub fn install(ctx: &Ctx, key: &str, version: &str, ready: &mut dyn FnMut() -> D
     if update && server && !Machine::new(ctx).running(&folder.to_string_lossy(), &[exe, "php-cgi.exe", "mariadbd.exe"]).is_empty() {
         return Err(format!("{key} was started again in the meantime, the installed one stays. Stop it, then update again"));
     }
-    // The user can have changed it while this was downloaded.
-    if key == "php" && ini() != before {
-        php(&place.dir, &place.fresh)?;
+    // Once more: the user can have changed his php.ini while this was downloaded.
+    if key == "php" {
+        php(&php_folder(&place.dir), &place.fresh)?;
     }
     place.swap(&place.fresh)
 }
@@ -173,7 +171,7 @@ fn fill(key: &str, exe: &str, from: &Source, work: &Path, place: &Place) -> Resu
     }
     let program = find_program(fresh, exe).ok_or_else(|| format!("{exe} is not in the download (incomplete, or removed by a virus scanner)"))?;
     match key {
-        "php" => php(&place.dir, fresh)?,
+        "php" => php(&php_folder(&place.dir), fresh)?,
         "mysql" | "mariadb" => my_ini(&place.dir, &program)?,
         "python" => python_packages(&place.dir, fresh)?,
         "memcached" => only(fresh, exe),
@@ -182,6 +180,10 @@ fn fill(key: &str, exe: &str, from: &Source, work: &Path, place: &Place) -> Resu
     Ok(program)
 }
 
+/// Unpacked by hand it can be one folder deeper.
+fn php_folder(dir: &Path) -> PathBuf {
+    find_program(dir, "php-cgi.exe").and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_else(|| dir.to_path_buf())
+}
 /// The user's php.ini and own extensions come along to a new build of the same version.
 fn php(old: &Path, new: &Path) -> Done {
     if !new.join("php-cgi.exe").is_file() {

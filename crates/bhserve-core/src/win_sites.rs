@@ -562,10 +562,11 @@ impl Run {
         let site = self.with_root(site);
         self.write_site(&site)?.keep();
         let secure = self.has_certificate(&site.v.domain);
+        let mut certified = Ok(());
         if secure {
-            match self.make_certificate(&site.v.domain, &site.v.aliases) {
-                Ok(()) => self.report.ok(format!("certificate reissued for {}", site.hosts().join(" "))),
-                Err(why) => self.warn_lines(&format!("the certificate does not cover the change: {why}")),
+            certified = self.make_certificate(&site.v.domain, &site.v.aliases).map_err(|why| format!("the change is saved, but the certificate does not cover it: {why}"));
+            if certified.is_ok() {
+                self.report.ok(format!("certificate reissued for {}", site.hosts().join(" ")));
             }
         }
         if site.v.kind == "apache" {
@@ -579,7 +580,7 @@ impl Run {
             self.hosts(&[], std::slice::from_ref(&host));
             self.report.ok(format!("subdomain removed: {host}"));
         }
-        Ok(())
+        certified
     }
     fn subdomain_name(&self, domain: &str, given: &str) -> Result<String, String> {
         let host = if given.contains('.') { given.to_string() } else { format!("{given}.{domain}") };

@@ -81,7 +81,11 @@ impl Work<'_> {
         info(format!("url    : {}://{domain}", self.scheme(&domain)));
         info(format!("root   : {project}"));
         info(format!("php    : {}   server: {}   type: {kind}", site.v.php, site.v.kind));
-        provided
+        provided?;
+        if site.v.kind == "apache" && !Run::new(self.ctx).apache_running() {
+            return Err("the site is there, but Apache does not run, so it can't be opened yet".into());
+        }
+        Ok(())
     }
     pub fn scheme(&self, domain: &str) -> &'static str {
         if Run::new(self.ctx).certificate(domain)[0].is_file() { "https" } else { "http" }
@@ -90,7 +94,8 @@ impl Work<'_> {
     /// A database for the site, from a server that is installed and started for it. And WordPress itself.
     fn provide(&mut self, name: &str, kind: &str, project: &str) -> Done {
         let r = Run::new(self.ctx);
-        let without = || if kind == "wordpress" { Err("WordPress is not installed: it needs a database".to_string()) } else { Ok(()) };
+        // One that is there already can have its database somewhere else.
+        let without = || if kind == "wordpress" && !Path::new(project).join("wp-load.php").exists() { Err("WordPress is not installed: it needs a database".to_string()) } else { Ok(()) };
         if !["mariadb", "mysql"].iter().any(|e| r.is_installed(e)) {
             if let Err(why) = self.install("mariadb") {
                 warn(why);

@@ -237,10 +237,15 @@ impl Work<'_> {
     }
     /// Its site and settings, whatever kind of site has this name.
     pub fn app_removed(&mut self, kind: App, name: &str) -> Done {
+        // Up to 2.7 one of each kind could have the same name. The settings of both go.
+        let two = self.ctx.home.join(kind.other().folder()).join(format!("{name}.json")).is_file();
         self.files(&["site", "forget", name])?;
         // Not before: a refused removal leaves it running.
         let _ = self.quiet(|w| w.app_stop(kind, name));
-        let closed = self.tunnel_closed(name);
+        if two {
+            let _ = self.quiet(|w| w.app_stop(kind.other(), name));
+        }
+        let closed = self.step(|w| w.run.tunnel_gone(name));
         self.web_if_running();
         self.run.report.ok(format!("removed {} site {name} (project files on disk kept)", kind.word()));
         closed

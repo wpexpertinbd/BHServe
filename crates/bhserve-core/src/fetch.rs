@@ -231,7 +231,12 @@ pub fn copy_into(from: &Path, to: &Path, over: bool) -> Result<(), String> {
         } else if over {
             fs::copy(&a, &b).map_err(|e| format!("could not write {}: {e}", b.display()))?;
         } else if fs::symlink_metadata(&b).is_err() {
-            put(&a, &b)?;
+            // A name that no file of the user has.
+            let half = to.join(format!(".bhserve-{}.part", std::process::id()));
+            fs::copy(&a, &half).and_then(|_| fs::rename(&half, &b)).map_err(|e| {
+                let _ = fs::remove_file(&half);
+                format!("could not write {}: {e}", b.display())
+            })?;
         }
     }
     Ok(())
@@ -385,14 +390,18 @@ pub fn wordpress(home: &Path, root: &Path, database: &str, password: &str, host:
     copy_into(&new, root, true)?;
     copy_into(&users, root, false)?;
     let config = root.join("wp-config.php");
-    let own = !config.exists();
+    let mut own = !config.exists();
     if own {
         let sample = fs::read_to_string(new.join("wp-config-sample.php")).map_err(|e| format!("WordPress' sample settings can't be read: {e}"))?;
         // Without an answer the sample's own words stay: WordPress then makes keys of its own.
         let keys = text("https://api.wordpress.org/secret-key/1.1/salt/").unwrap_or_default();
         let made = work.0.join("wp-config.php");
         fs::write(&made, wp_config(&sample, database, password, host, &keys)).map_err(|e| format!("could not write {}: {e}", made.display()))?;
-        put(&made, &config)?;
+        // The keys took a while: the user can have saved his own meanwhile.
+        own = !config.exists();
+        if own {
+            put(&made, &config)?;
+        }
     }
     put(&aside, &root.join("wp-load.php")).map(|()| own)
 }

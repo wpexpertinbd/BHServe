@@ -304,7 +304,7 @@ impl Work<'_> {
                 ok(done?);
             }
             "url" => {
-                let open = self.open_tunnels().into_iter().find(|(n, _)| n == name);
+                let open = self.open_tunnels().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
                 print(format!("{}\n", open.map(|(_, url)| url).filter(|u| !u.is_empty()).unwrap_or_else(|| "(no tunnel)".into())).as_bytes());
             }
             "" | "list" | "status" => {
