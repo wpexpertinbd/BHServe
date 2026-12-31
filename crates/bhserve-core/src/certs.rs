@@ -1,5 +1,5 @@
 //! HTTPS of a site: its certificate, made by mkcert, and its nginx file, as one change. Who trusts mkcert's authority is
-//! not decided here: that is the old engine's part (docs/PHASE2-RUST-ENGINE.md, version 2.7).
+//! not decided here, but in setup.rs and bhserve-admin.
 
 use crate::change::Change;
 use crate::processes::{ask, everything, Listen};

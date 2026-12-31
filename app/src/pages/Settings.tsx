@@ -11,8 +11,7 @@ import { LoginBlockedCard } from "./MacHints";
 import "./settings.css";
 
 const validTld = (t: string) => /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(t);
-/** The engine writes sites_root into bhserve.json without JSON escaping, so `"` and `\` would corrupt it. */
-// Backslashes are path separators on Windows (the engine writes JSON there); the bash engine forbids them.
+/** What the engine refuses in it. Backslashes are path separators on Windows. */
 const validRoot = (r: string, windows: boolean) => r.trim() !== "" && oneLine(r) && !(windows ? /"/ : /["\\]/).test(r);
 
 export default function Settings({ openSetup }: { openSetup(): void }) {

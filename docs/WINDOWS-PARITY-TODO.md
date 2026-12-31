@@ -1,5 +1,9 @@
 # Windows parity TODO — port these macOS features to the Windows build
 
+> **Historical.** Written for the separate apps and engines before 3.0 (SwiftUI, WinUI, GTK, Bash, C#). Since 3.0 all three
+> systems share one app (`app/`) and one engine (`crates/`), so nothing has to be copied from one to the other any more.
+> The files named here are in the git history, last in commit `087f80d`.
+
 > Reverse of `MAC-PARITY-TODO.md`. Features that landed on **macOS** first and should be
 > mirrored on the **Windows** build. Keep the update channels separate: **macOS = `v1.6.x`
 > tags**, **Windows = `win-v1.0.x` tags**. Leave the `windows/` tree to Windows-Claude — this

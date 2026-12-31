@@ -91,7 +91,7 @@ impl Run<'_> {
         c
     }
 
-    /// Its settings were written by the old engine just before.
+    /// Its settings were written just before.
     pub(crate) fn nginx_start(&mut self) -> Done {
         if !Path::new(&self.computer.nginx).is_file() {
             return self.refuse("nginx not installed — bhserve install nginx");

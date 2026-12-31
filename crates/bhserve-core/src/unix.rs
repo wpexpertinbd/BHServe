@@ -662,7 +662,7 @@ pub fn php_label(key: &str) -> &str {
     if key == "php" { "default" } else { key.strip_prefix("php@").unwrap_or(key) }
 }
 
-/// The settings of a Node or Python app: one `"key": "value"` per line, written by the bash engine.
+/// The settings of a Node or Python app: one `"key": "value"` per line.
 pub fn app_settings(text: String) -> impl Fn(&str) -> String {
     move |key| {
         let start = format!("\"{key}\": \"");
@@ -711,7 +711,7 @@ pub fn api(ctx: &Ctx) -> Result<Value, String> {
     }))
 }
 
-/// Text for the terminal, in the old engine's look.
+/// Text for the terminal.
 struct Page(String);
 impl Page {
     fn put(&mut self, s: &str) {

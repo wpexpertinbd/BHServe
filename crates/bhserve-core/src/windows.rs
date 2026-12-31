@@ -33,7 +33,7 @@ struct State<'a> {
 
 pub fn read(p: impl AsRef<Path>) -> Option<String> {
     let b = crate::files::bytes(p.as_ref()).ok()?;
-    // Notepad and PowerShell can save as UTF-16, with a mark in front; C# reads that too.
+    // Notepad and PowerShell can save as UTF-16, with a mark in front.
     let wide = |le: bool| {
         let pairs = b.get(2..).unwrap_or_default().as_chunks::<2>().0.iter();
         let units: Vec<u16> = pairs.map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) }).collect();

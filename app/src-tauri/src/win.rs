@@ -1,4 +1,4 @@
-//! Windows-only duties the WinUI app carried, now done by the Tauri app on Windows:
+//! What the app has to do on Windows only:
 //! - stop every BHServe process when Windows ends the session (shutdown / restart / sign-out),
 //!   otherwise php-cgi.exe workers hold up shutdown with "this app is preventing shutdown";
 //! - after a launch that starts services, one ionCube verify-and-heal pass;

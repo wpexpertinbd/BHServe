@@ -1,4 +1,4 @@
-//! The files with which phpMyAdmin and Adminer log in by themselves. Downloading the two is the old engine's work.
+//! The files with which phpMyAdmin and Adminer log in by themselves. Downloading the two is in get.rs and fetch.rs.
 
 use crate::change::Change;
 use crate::{db, files};
@@ -78,7 +78,7 @@ fn random() -> Result<String, String> {
 }
 
 /// Adminer: index.php is BHServe's login page (engine/adminer-login.php), Adminer itself is adminer.php beside it. Before
-/// 2.0.1 index.php was Adminer. `postgres`: that server's line, from the old engine. Nothing to do if it isn't installed.
+/// 2.0.1 index.php was Adminer. `postgres`: that server's line. Nothing to do if it isn't installed.
 pub fn adminer(home: &Path, socket: &str, template: &str, postgres: &str, mongo: bool, change: &mut Change) -> Result<(), String> {
     let dir = home.join("apps/adminer");
     let (adminer, index) = (dir.join("adminer.php"), dir.join("index.php"));

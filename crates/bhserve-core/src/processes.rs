@@ -179,7 +179,7 @@ fn ticks(pid: u32) -> Option<String> {
     stat.rsplit_once(") ")?.1.split(' ').nth(19).map(str::to_string)
 }
 
-/// When a process started, exactly as the old engine writes it down (`proc_birth`). Empty: it is not there.
+/// When a process started, exactly as it is in the files of older versions. Empty: it is not there.
 pub fn birth_text(pid: u32) -> String {
     ticks(pid).map_or_else(|| output_of("ps", &["-o", "lstart=", "-p", &pid.to_string()]), |t| t + "\n")
 }

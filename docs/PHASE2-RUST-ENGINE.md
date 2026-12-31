@@ -1,6 +1,7 @@
 # Phase 2: one engine in Rust
 
-Status: **approved 2026-12-28. Steps 0 to 5 are out (versions 2.1 to 2.5, 2026-12-30). For the rest see "The last part" (approved 2026-12-31).**
+Status: **approved 2026-12-28. Versions 2.1 to 2.7 are out (2026-12-31). With 3.0 the old engines and apps are gone; what this
+document calls "today" is version 2.0.**
 
 ## Why
 
@@ -331,9 +332,35 @@ Everything in `engine/platform-linux.sh` that runs a program with `$SUDO` or exp
 port code in `engine/bhserve`, `windows/src/BHServe.Elevate`, and the lists in the app of what needs a password.
 There is no old code to fall back on for this part: if `bhserve-admin` is missing or blocked, a message says so.
 
+## Step 7 (version 3.0): where the cut is
+
+There is one engine now. `crates/bhserve-core` does everything, `crates/bhserve-admin` the tasks for the administrator, and
+the app is `app/`. Deleted: the Bash engine with `platform-linux.sh`, the C# engine and command line, the SwiftUI, WinUI and
+GTK apps, their build scripts and their check on GitHub (`build-check.yml`). Last in the git history: commit `087f80d`.
+
+- **macOS and Linux:** `engine/bhserve` is a script of a few lines that starts `bhserve-engine` beside it. The boot units, the
+  installers and older versions of the app start it by this name. If the program is missing or can't run, it says which file.
+- **Windows:** `bhserve.exe` is the Rust program itself, under the old name. The installer has no .NET any more; an update
+  deletes the .NET files and `bhserve-engine.exe` of older versions, by their names.
+- **Commands** answer the same, with the same exit code. Some texts are clearer, and no command downloads a program just to
+  answer a question (`node list` on Windows did).
+- **Files of the user** are the same as with 2.7, so 2.7 can be installed over 3.0.
+- **Releases:** `linux/apt-repo/check-signed.sh` checks a signature with the code of the updater
+  (`crates/bhserve-admin/examples/check_signed.rs`), no longer with a second copy of the rule in Bash.
+
+### The tests stand on their own
+
+- `engine/tests/` (macOS and Linux) runs the real program on a computer of stand-ins (`world.sh`, `fake/`): its own folder, its
+  own ports, made-up servers and package managers. `all.sh` runs everything side by side in about a minute.
+- `windows/tests/careful.ps1` and `commands.ps1` do the same with `bhserve.exe`; what the 43 C# tests checked is there or in
+  the Rust tests of the `win_*.rs` files.
+- The comparison stays useful, because users' files come from the old engines: `compare.sh`, `compare-files.sh`,
+  `compare.ps1` and `same-work.ps1` get the old engine from git (macOS and Windows: 2.7.0; Linux: 2.6.0, the last one there in
+  Bash).
+
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
-Status: **approved 2026-12-31; 2.6.0 and 2.7.0 released 2026-12-31, next is 3.0.** It replaces "3.0 = steps 6 + 7" in the tables above.
+Status: **approved 2026-12-31; 2.6.0 and 2.7.0 released 2026-12-31, 3.0 is being tested.** It replaces "3.0 = steps 6 + 7" in the tables above.
 
 ### What is left
 
@@ -442,7 +469,7 @@ A BHServe that belongs to root itself (some WSL and server installs) keeps worki
 
 - macOS ships bash 3.2 and has no Homebrew in the app's PATH; a GUI app starts with an almost empty environment.
 - MongoDB may listen on `[::1]` only; MariaDB must stay on 127.0.0.1 and needs a wait after a restart.
-- ionCube on Windows only loads when PHP starts from a plain console program: `__spawn-php` must stay one.
+- ionCube on Windows only loads when PHP starts from a plain console program.
 - `brew` reads stdin; `brew services` must not run as root.
 - Linux: the admin half and the user half are separate; root writes nothing in the user's folders.
 - nginx answers from its old settings for a moment after a reload.

@@ -7,7 +7,7 @@ use std::path::Path;
 pub fn run(ctx: &Ctx, args: &[String]) -> Output {
     let arg = |i: usize, default: &'static str| args.get(i).map(String::as_str).filter(|a| !a.is_empty()).unwrap_or(default);
     let list = arg(0, "") == "--list" || (cfg!(windows) && arg(0, "") == "list");
-    // C# lists nothing before the first setup, bash refuses.
+    // Before the first setup Windows has an empty list, the others refuse. It always was like that.
     if !ctx.initialized() && !(list && cfg!(windows)) {
         return Output::error(NOT_INITIALIZED);
     }

@@ -1,8 +1,5 @@
 .DS_Store
 **/.DS_Store
-macos/build/
-macos/.build/
-*.xcuserstate
 macos/dist/
 macos/icon/icon_1024.png
 macos/icon/AppIcon.iconset/
@@ -10,13 +7,7 @@ macos/icon/AppIcon.iconset/
 # Claude Code session/local files
 .claude/
 
-# Linux build artifacts
-linux/dist/
-linux/packaging/bhserve.png
-**/__pycache__/
-*.pyc
-
-# Tauri app (Phase 1)
+# Builds of the app
 app/node_modules/
 app/dist/
 app/dist-linux/

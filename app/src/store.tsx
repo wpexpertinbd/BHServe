@@ -1,4 +1,4 @@
-// App state: a port of the SwiftUI app's AppState (snapshot + busy + error + the run helpers).
+// App state: snapshot + busy + error + the run helpers.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";

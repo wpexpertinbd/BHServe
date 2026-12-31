@@ -246,7 +246,7 @@ All of it is one source for the three systems. Packages: `macos/make-dist.sh` �
 `app/scripts/build-windows.ps1` → `.exe`, `app/scripts/build-linux.sh` → `.deb`. Tests: `cargo test`, `engine/tests/all.sh`
 (macOS, Linux), `windows/tests/` and `npm test` in `app/`.
 
-Up to version 2.7 there were older engines (Bash, C#) and an app for each system. They are in the git history, tag `v2.7.0`.
+Up to version 2.7 there were older engines (Bash, C#) and an app for each system. They are in the git history, last in commit `087f80d`.
 
 Data lives in `~/.bhserve/` (macOS) / `%LOCALAPPDATA%\BHServe` (Windows); sites default to
 `~/BHServe/www/`. The engine is usable directly too (`bhserve doctor`, `site add`, `secure`, `status`, …).

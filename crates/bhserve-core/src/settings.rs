@@ -86,7 +86,7 @@ pub fn check(key: &str, value: &str, default_php: &str) -> Result<Value, String>
     }
 }
 
-/// The whole file with these settings, one per line (the old engine reads it line by line). What it does not know, such
+/// The whole file with these settings, one per line (versions up to 2.7 read it line by line). What it does not know, such
 /// as a setting of a newer version, stays.
 pub fn text(settings: &Value, prefix: &str, user_home: &str) -> String {
     let ports = |k: &str, d: u16| json!(port(settings, k, d));

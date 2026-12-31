@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 // ── settings ────────────────────────────────────────────────────────────────
 
-/// `config\bhserve.json`. A missing or damaged file means the defaults, all of them, as C# reads it.
+/// `config\bhserve.json`. A missing or damaged file means the defaults, all of them.
 pub struct Settings {
     pub tld: String,
     pub http_port: i32,
@@ -222,7 +222,7 @@ pub fn api_paths(list: &str) -> String {
     v.join("|")
 }
 
-/// A Node site's settings, or None when C# could not read them either (a field of a wrong type): then it is no Node site.
+/// A Node site's settings, or None when a field has a wrong type: then it is no Node site.
 pub fn node_site(text: &str) -> Option<Value> {
     let part = |v: &Value| typed(v, &["Dir", "Cmd"], &["Port"], &[]);
     let v = serde_json::from_str(text).ok().filter(|v| typed(v, &["Name", "ApiPath"], &[], &[]))?;

@@ -1,4 +1,4 @@
-// Shape of `bhserve api` (macOS/Linux bash engine). Keys are as the engine prints them.
+// Shape of `bhserve api`. Keys are as the engine prints them.
 export interface EngineConfig {
   tld: string;
   http_port: number;

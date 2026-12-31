@@ -1,5 +1,5 @@
 //! The text of every file nginx and Apache read on macOS and Linux. Only text is made here; nothing is written.
-//! It must be the same as the old engine's, byte for byte (`engine/tests/compare.sh`): users have these files, and a
+//! It must be the same as in 2.7, byte for byte (`engine/tests/compare-files.sh`): users have these files, and a
 //! difference would show up as a changed site after an update.
 
 /// What the files need to know about this computer.

@@ -1,6 +1,6 @@
 [package]
 name = "bhserve-core"
-description = "The BHServe engine (being moved here from bash and C#, see docs/PHASE2-RUST-ENGINE.md)."
+description = "The BHServe engine for macOS, Linux and Windows."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

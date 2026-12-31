@@ -1,5 +1,5 @@
-# Build the Tauri BHServe for Windows (x64; Windows on Arm runs it emulated, like the WinUI build) as
-# BHServe-Setup-<ver>.exe - an Inno Setup installer that upgrades the WinUI installs in place.
+# Build BHServe for Windows (x64; Windows on Arm runs it emulated) as BHServe-Setup-<ver>.exe - an Inno Setup installer
+# that upgrades every older version in place.
 # Run on Windows with Rust, Node 22 and Inno Setup 6 (CI: the windows job in
 # .github/workflows/tauri.yml).   Output: app\dist-windows\BHServe-Setup-<ver>.exe
 $ErrorActionPreference = "Stop"

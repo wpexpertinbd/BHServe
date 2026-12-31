@@ -1,9 +1,13 @@
 # BHServe for Linux / Ubuntu — Port Plan & Architecture Spec
 
+> **Historical.** Written for the separate apps and engines before 3.0 (SwiftUI, WinUI, GTK, Bash, C#). Since 3.0 all three
+> systems share one app (`app/`) and one engine (`crates/`), so nothing has to be copied from one to the other any more.
+> The files named here are in the git history, last in commit `087f80d`.
+
 > Written **from the macOS codebase** as the build spec for the Linux version.
 > **Current as of macOS v1.7.4.** Get the code with `git clone https://github.com/wpexpertinbd/BHServe`;
 > the Linux app lives in **`linux/`** — start with [`linux/README.md`](../linux/README.md) (kickoff +
-> WSL2 dev), then [`linux/engine/DELTAS.md`](../linux/engine/DELTAS.md) (the exact macOS→Linux engine
+> WSL2 dev), then `linux/engine/DELTAS.md` (the exact macOS→Linux engine
 > changes). Build/test on an actual Ubuntu box, a VM, or **WSL2** (Windows-Claude's path in).
 >
 > **Feature scope = full parity with macOS v1.7.4**, which is more than this doc's first draft (v1.5.5)

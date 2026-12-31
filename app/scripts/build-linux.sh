@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Tauri BHServe for Linux as a .deb that UPGRADES the GTK app in place:
+# Build BHServe for Linux as a .deb that UPGRADES every older version in place, also the GTK app of up to 1.0.x:
 # same package name (bhserve), same engine path (/usr/lib/bhserve/engine/bhserve — the boot unit
 # /etc/systemd/system/bhserve.service and the `bhserve` CLI point there), same launcher names
 # (bhserve-gui: the login autostart runs `bhserve-gui --background`; bhserve-tray: older entries),

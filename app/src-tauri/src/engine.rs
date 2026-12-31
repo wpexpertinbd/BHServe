@@ -14,7 +14,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Engine verbs the GUI may run (the set the macOS SwiftUI app and Linux GTK app use).
+/// Engine verbs the GUI may run.
 const VERBS: &[&str] = &[
     "adminer", "api", "bootstrap", "config", "db", "disable", "dns", "enable", "helper", "init", "install", "loginitem",
     "logs", "mailpit", "node", "nodesite", "php", "pma", "pysite", "restart", "resecure", "secure",

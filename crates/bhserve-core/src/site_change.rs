@@ -84,7 +84,7 @@ impl Changing<'_> {
         })
     }
 
-    /// The folder is there already: outside the user's home only the old engine, as root, can make it.
+    /// The folder is there already.
     fn add(&mut self, name: &str, server: &str, php: &str, https: &str, project: &str, root: &str) -> Result<(), String> {
         if !matches!(server, "nginx" | "apache") {
             return Err("--server must be nginx or apache".into());
@@ -155,7 +155,7 @@ impl Changing<'_> {
         if keys.iter().zip(values).any(|(k, v)| k.ends_with("dir") && !v.is_empty() && !v.starts_with('/')) {
             return Some(Err("a folder must be an absolute path".into()));
         }
-        // One per line, everything as text: the old engine reads it line by line.
+        // One per line, everything as text: versions up to 2.7 read it line by line.
         let domain = format!("{name}.{}", self.tld);
         let all = [("name", name), ("domain", &domain)].into_iter().chain(keys.iter().copied().zip(values.iter().copied()));
         let lines: Vec<String> = all.map(|(k, v)| format!("\"{k}\": {}", json!(v))).collect();

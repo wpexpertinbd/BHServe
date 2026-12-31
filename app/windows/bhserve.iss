@@ -1,6 +1,6 @@
-; BHServe for Windows - installer for the cross-platform (Tauri) app. Built by app/scripts/build-windows.ps1:
+; BHServe for Windows - the installer. Built by app/scripts/build-windows.ps1:
 ;   iscc /DMyAppVersion=<ver> /DStage=<dir> app\windows\bhserve.iss
-; It UPGRADES the WinUI installs in place: same AppId, install folder, GUI exe name (BHServe.App.exe - the
+; It UPGRADES every older version in place, also the WinUI app of up to 1.x: same AppId, install folder, GUI exe name (BHServe.App.exe - the
 ; start-at-login Run key and shortcuts point at it) and output name, so the old in-app updater (win-v* tag,
 ; first .exe asset) installs it like any other update. Data stays in %LOCALAPPDATA%\BHServe.
 

@@ -130,7 +130,7 @@ impl Output {
     pub(crate) fn text(s: impl Into<String>) -> Output {
         Output { code: 0, stdout: s.into().into_bytes(), stderr: Vec::new() }
     }
-    /// As the old engines do it: bash prints errors to stdout, C# to stderr.
+    /// The app and scripts of users expect an error where it always was: on stdout, on Windows on stderr.
     pub(crate) fn error(msg: &str) -> Output {
         if cfg!(windows) {
             Output { code: 1, stdout: Vec::new(), stderr: format!("  ✗ {msg}\n").into_bytes() }
@@ -141,7 +141,7 @@ impl Output {
 }
 
 impl Ctx {
-    /// From the environment, as the old engines find it. None = there is no home folder to look in.
+    /// From the environment. None = there is no home folder to look in.
     pub fn detect() -> Option<Ctx> {
         if let Some(h) = std::env::var_os("BHSERVE_HOME").filter(|h| !h.is_empty()) {
             return Some(Ctx { home: h.into() });

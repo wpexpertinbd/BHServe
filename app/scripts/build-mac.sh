@@ -21,7 +21,7 @@ SRC="$CARGO_TARGET_DIR/release/bundle/macos/BHServe.app"
 echo "▶ checking the bundle…"
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SRC/Contents/Info.plist")
 EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Contents/Info.plist")
-# Same identity as the SwiftUI app: existing users upgrade in place (a new id = two apps).
+# The same identity since the first version: existing users upgrade in place (a new id = two apps).
 [ "$ID" = "com.biswashost.bhserve" ] || { echo "✗ bundle id is $ID" >&2; exit 1; }
 # The .pkg preinstall quits the running app by this exact path.
 [ "$EXE" = "BHServe" ] && [ -x "$SRC/Contents/MacOS/BHServe" ] || { echo "✗ executable is $EXE" >&2; exit 1; }

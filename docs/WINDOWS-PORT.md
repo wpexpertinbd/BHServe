@@ -1,5 +1,9 @@
 # BHServe for Windows — Port Plan & Architecture Spec
 
+> **Historical.** Written for the separate apps and engines before 3.0 (SwiftUI, WinUI, GTK, Bash, C#). Since 3.0 all three
+> systems share one app (`app/`) and one engine (`crates/`), so nothing has to be copied from one to the other any more.
+> The files named here are in the git history, last in commit `087f80d`.
+
 > This document is written **from the macOS codebase** as the build spec for the
 > Windows version. Do the actual build **on a Windows machine** (you cannot build
 > or test WinUI 3, Windows services, the hosts file, or an MSI from macOS).

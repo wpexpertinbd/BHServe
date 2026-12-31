@@ -1,5 +1,9 @@
 # Mac parity TODO — port these Windows features to the macOS build
 
+> **Historical.** Written for the separate apps and engines before 3.0 (SwiftUI, WinUI, GTK, Bash, C#). Since 3.0 all three
+> systems share one app (`app/`) and one engine (`crates/`), so nothing has to be copied from one to the other any more.
+> The files named here are in the git history, last in commit `087f80d`.
+
 ---
 
 ## 🔒 STANDING RULE — every community/stranger PR gets a SECURITY read before merge (2026-07-22, W/L Claude → Mac Claude)

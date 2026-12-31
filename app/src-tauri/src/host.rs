@@ -1,4 +1,4 @@
-//! Native helpers the SwiftUI app did through AppKit: folder picker, open in editor / terminal,
+//! What a page can't do by itself: folder picker, open in editor / terminal,
 //! and a Node app's .env editor. Every path here is either chosen by the user in a native dialog,
 //! an existing directory, or derived from the engine's own site list — never a free file path.
 

@@ -1,7 +1,7 @@
 //! What a site's nginx file and a web tool's own files say about it.
 
 #[cfg(any(unix, test))]
-/// One site file, read the way the bash engine reads it: the first matching line counts.
+/// One site file. The first matching line counts.
 #[derive(Debug, Default, PartialEq)]
 pub struct SiteFile {
     pub domain: String,

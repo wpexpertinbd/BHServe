@@ -1,5 +1,9 @@
 # BHServe macOS — Feature & GUI Reference (parity checklist for the Windows/Linux ports)
 
+> **Historical.** Written for the separate apps and engines before 3.0 (SwiftUI, WinUI, GTK, Bash, C#). Since 3.0 all three
+> systems share one app (`app/`) and one engine (`crates/`), so nothing has to be copied from one to the other any more.
+> The files named here are in the git history, last in commit `087f80d`.
+
 > **Purpose:** the complete, authoritative description of what the **shipping macOS
 > app** (v1.5.7) does and how its UI is laid out, so the Windows (and later Linux)
 > build can be compared screen-by-screen and bring every missing feature to parity.
