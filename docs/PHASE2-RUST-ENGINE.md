@@ -333,7 +333,7 @@ There is no old code to fall back on for this part: if `bhserve-admin` is missin
 
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
-Status: **approved 2026-12-31; 2.6.0 released 2026-12-31, next is 2.7.** It replaces "3.0 = steps 6 + 7" in the tables above.
+Status: **approved 2026-12-31; 2.6.0 and 2.7.0 released 2026-12-31, next is 3.0.** It replaces "3.0 = steps 6 + 7" in the tables above.
 
 ### What is left
 
@@ -427,7 +427,8 @@ A BHServe that belongs to root itself (some WSL and server installs) keeps worki
 1. As before: comparison tests, all three systems on GitHub, both VMs, then the Mac.
 2. For 2.7 also a test that tries to misuse `bhserve-admin`: wrong words, paths, links, other users, a changed environment.
 3. A **security** review by Codex (Extra High) of `bhserve-admin` and of everything that calls it, before 2.7 is published. The
-   reviews of 2.4 and 2.5 only looked at correct behaviour.
+   reviews of 2.4 and 2.5 only looked at correct behaviour. *What came of it: Codex looked for bugs twice, but declined the
+   security part. 2.7.0 was released on the owner's decision with two security readings of our own.*
 4. Updating is tested from 2.5 and from the version before, with password-less mode on and off, with a restart.
 
 ### Decided (2026-12-31)
