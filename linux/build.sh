@@ -3,6 +3,9 @@
 # Run on Ubuntu/Debian (or WSL2):  ./linux/build.sh [version]
 # Produces: linux/dist/bhserve_<version>_all.deb
 set -euo pipefail
+# The engine needs bhserve-engine and bhserve-admin, which this old package does not have.
+# (app/scripts/build-linux.sh takes its postinst from this file.)
+echo "This package of the old app is not built any more — use: bash app/scripts/build-linux.sh" >&2; exit 1
 
 VERSION="${1:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -104,24 +107,16 @@ cat > "$PKG/DEBIAN/postinst" <<'POST'
 set -e
 update-desktop-database -q 2>/dev/null || true
 gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
-# Self-heal: BHServe ≤1.0.47 ran the "Start at login" toggle with root privileges, which
-# could leave root-owned files under the user's ~/.config/systemd. The toggle now runs
-# unprivileged (systemctl --user must run as the desktop user) and can't overwrite them
-# → "Permission denied". Chown that tree back to the installing user — it is always meant
-# to be user-owned.
+# Up to 1.0.49 "Start at login" was a unit of the user, which could never start the services. It goes, by the user's own
+# hands: root must not change anything along a path that programs of the user can bend.
 if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != root ]; then
   u_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-  if [ -n "$u_home" ] && [ -d "$u_home/.config/systemd" ]; then
-    chown -R "$SUDO_USER":"$SUDO_USER" "$u_home/.config/systemd" 2>/dev/null || true
-  fi
-  # Retire the ≤1.0.49 per-user start-at-login unit — replaced in 1.0.50 by a SYSTEM unit
-  # (the user unit could never start the services: they need root, so it just prompted at
-  # login and did nothing). Bus-free removal always works; user-bus disable is best-effort.
   if [ -n "$u_home" ] && [ -f "$u_home/.config/systemd/user/bhserve.service" ]; then
     XDG_RUNTIME_DIR="/run/user/$(id -u "$SUDO_USER")" runuser -u "$SUDO_USER" -- \
       systemctl --user disable bhserve.service 2>/dev/null || true
-    rm -f "$u_home/.config/systemd/user/bhserve.service" \
-          "$u_home/.config/systemd/user/default.target.wants/bhserve.service" 2>/dev/null || true
+    runuser -u "$SUDO_USER" -- rm -f "$u_home/.config/systemd/user/bhserve.service" \
+      "$u_home/.config/systemd/user/default.target.wants/bhserve.service" 2>/dev/null \
+      || echo "BHServe: an old, unused file could not be deleted: $u_home/.config/systemd/user/bhserve.service"
   fi
 fi
 exit 0

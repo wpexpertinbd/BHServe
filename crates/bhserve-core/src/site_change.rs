@@ -3,15 +3,24 @@
 use crate::change::Change;
 use crate::report::Report;
 use crate::settings::is_php_key;
-use crate::site::valid_host;
+use crate::site::{not_too_long, valid_host};
 use crate::sites::{names, write, Sites};
 use serde_json::json;
+use bhserve_admin::tasks;
 use std::path::Path;
 
 pub fn valid_name(name: &str) -> Result<(), String> {
     let good = name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
     if good { Ok(()) } else { Err(format!("invalid site name '{name}' (use lowercase letters, digits, hyphens, dots)")) }
+}
+
+/// OpenLiteSpeed's settings belong to root, and `bhserve-admin` takes only plain names and folders into them: said before
+/// the site is saved, or it would be a site that never opens.
+fn for_ols(name: &str, names: &[String], root: &str, php: &str) -> Result<(), String> {
+    let php = php.strip_prefix("php@").unwrap_or("8.4"); // "php": the default one, which is known
+    let all = ["ols", "sites", name, &names.join(","), root, php].map(str::to_string);
+    tasks::parse(tasks::System::Linux, &all).map(|_| ()).map_err(|_| tasks::NOT_FOR_OLS.into())
 }
 
 /// A folder as it may stand in nginx's files, where these characters end the value or mean something.
@@ -46,6 +55,11 @@ impl Changing<'_> {
         };
         if let Err(e) = valid_name(name) {
             return Some(Err(e));
+        }
+        if matches!(*command, "add" | "put" | "proxy" | "add-app") {
+            if let Err(e) = not_too_long(name) {
+                return Some(Err(e));
+            }
         }
         Some(match (*command, words) {
             ("add", [_, _, server, php, https, project, root]) => self.add(name, server, php, https, project, root),
@@ -188,6 +202,9 @@ impl Changing<'_> {
             return Err(format!("unknown PHP version '{key}'"));
         }
         let mut site = self.php_site(name)?;
+        if site.kind == "ols" {
+            for_ols(name, &site.site.names, &site.site.root, key)?;
+        }
         site.site.php = key.into();
         self.report.next(format!("php {key}"));
         self.store(name, site, &format!("{name} now uses {key}"))
@@ -197,6 +214,9 @@ impl Changing<'_> {
         valid_root(folder)?;
         let mut site = self.sites.load(name)?;
         only_php(name, &site)?;
+        if site.kind == "ols" {
+            for_ols(name, &site.site.names, folder, &site.site.php)?;
+        }
         site.site.root = folder.into();
         // The project folder recorded when the site was added belongs to the old one.
         let record = self.sites.home.join("sites-meta").join(format!("{name}.root"));
@@ -219,6 +239,9 @@ impl Changing<'_> {
             return Err(if cfg!(target_os = "linux") { "server must be nginx, apache or ols" } else { "server must be nginx or apache" }.into());
         }
         let mut site = self.php_site(name)?;
+        if server == "ols" {
+            for_ols(name, &site.site.names, &site.site.root, &site.site.php)?;
+        }
         site.kind = server.into();
         if server == "nginx" {
             let apache = self.sites.apache_file(name);

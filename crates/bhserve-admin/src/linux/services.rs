@@ -22,7 +22,7 @@ pub fn never_alone(unit: &str) {
     quiet("systemctl", &["disable", "--now", unit]);
 }
 
-const MAILPIT: &str = "/etc/systemd/system/mailpit.service";
+pub const MAILPIT: &str = "/etc/systemd/system/mailpit.service";
 /// Mailpit brings no unit. Only this computer reaches it; nginx passes its page on.
 pub fn mailpit_unit() -> Done {
     let text = "[Unit]\nDescription=Mailpit (BHServe mail catcher)\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025\nRestart=on-failure\nDynamicUser=yes\n\n[Install]\nWantedBy=multi-user.target\n";

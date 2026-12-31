@@ -4,18 +4,20 @@
 use bhserve_admin::tasks::{Task, CANT_WRITE, DOWNLOAD_FAILED, NOT_MICROSOFT, SETUP_FAILED, TOO_FEW_RIGHTS};
 use std::ffi::{c_void, OsString};
 use std::fs;
+use bhserve_admin::overwrite::overwrite;
 use std::io::Write;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::Security::WinTrust::*;
 use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, FILE_FLAG_DELETE_ON_CLOSE, REPLACEFILE_IGNORE_MERGE_ERRORS};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -80,6 +82,8 @@ const TAG: &[u8] = b"# BHServe";
 /// Windows' hosts file knows no patterns: one line for each name, with our mark.
 fn names(add: &[String], remove: &[String]) -> i32 {
     let Some(file) = folder(&FOLDERID_System).map(|s| s.join("drivers").join("etc").join("hosts")) else { return CANT_WRITE };
+    // Two sites at once: the second one waits, or it would write back what the first one read before its change.
+    let Some(_one) = alone(&file.with_extension("bhserve-lock")) else { return CANT_WRITE };
     // Scanners look at this file, and hold it for a moment.
     for wait in [0, 200, 500, 1000, 2000] {
         std::thread::sleep(Duration::from_millis(wait));
@@ -89,14 +93,26 @@ fn names(add: &[String], remove: &[String]) -> i32 {
             Err(_) => continue,
         };
         let new = with_names(&old, add, remove);
-        if new == old || (put(&file, &new) && fs::read(&file).is_ok_and(|t| t == new)) {
+        if new == old || (put(&file, &new, &old) && fs::read(&file).is_ok_and(|t| t == new)) {
             return 0;
         }
     }
     CANT_WRITE
 }
 
-fn put(file: &Path, text: &[u8]) -> bool {
+/// Only an administrator can make files in that folder. Nobody else can open it as long as we have it, and it goes with us.
+fn alone(lock: &Path) -> Option<fs::File> {
+    let begin = Instant::now();
+    loop {
+        match fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(lock) {
+            Ok(f) => return Some(f),
+            Err(_) if begin.elapsed() < Duration::from_secs(20) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return None,
+        }
+    }
+}
+
+fn put(file: &Path, text: &[u8], old: &[u8]) -> bool {
     let new = file.with_extension("bhserve-new");
     let written = fs::File::create(&new).and_then(|mut f| f.write_all(text).and_then(|()| f.sync_all()));
     if written.is_err() {
@@ -106,7 +122,7 @@ fn put(file: &Path, text: &[u8]) -> bool {
     // Keeps the rights of the old file. SAFETY: both texts end with a zero.
     let done = unsafe { ReplaceFileW(wide(file).as_ptr(), wide(&new).as_ptr(), null(), REPLACEFILE_IGNORE_MERGE_ERRORS, null(), null()) } != 0;
     // Not there yet, or a scanner does not let go of it: then into the file itself.
-    let done = done || fs::write(file, text).is_ok();
+    let done = done || overwrite(file, text, old).is_ok();
     let _ = fs::remove_file(&new);
     done
 }

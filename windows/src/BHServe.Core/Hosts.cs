@@ -11,10 +11,10 @@ public static class Hosts
     private const string Tag = "# BHServe";
 
     /// <summary>A strict hostname: lowercase labels of [a-z0-9-] joined by dots, no leading/trailing
-    /// hyphen, max 253 chars. bhserve-admin.exe checks it again.</summary>
+    /// hyphen, max 63 chars each and 253 in all. bhserve-admin.exe checks it again.</summary>
     public static bool IsValidDomain(string domain) =>
         !string.IsNullOrEmpty(domain) && domain.Length <= 253 &&
-        Regex.IsMatch(domain, @"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\z");
+        Regex.IsMatch(domain, @"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\z");
 
     /// <summary>Our tagged line for exactly this name (adminer.test must not match myadminer.test).</summary>
     private static bool IsOurLine(string l, string domain) =>

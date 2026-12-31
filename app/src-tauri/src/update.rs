@@ -384,8 +384,11 @@ pub fn install(it: &Installer, version: &str, engine: &std::path::Path) -> Resul
     let path = it.path.as_path();
     if cfg!(target_os = "macos") {
         // The .pkg's preinstall quits the running app by its exact path; postinstall reopens it.
-        std::process::Command::new("/usr/bin/open").arg(path).spawn().map_err(|e| format!("couldn't open the installer ({e})"))?;
-        Ok(true)
+        match std::process::Command::new("/usr/bin/open").arg(path).status() {
+            Ok(s) if s.success() => Ok(true),
+            Ok(_) => Err(format!("macOS couldn't open the installer — open it yourself: {}", path.display())),
+            Err(e) => Err(format!("couldn't open the installer ({e})")),
+        }
     } else if cfg!(windows) {
         // Through the shell (like the WinUI updater's UseShellExecute): the installer needs admin,
         // and a plain CreateProcess of it fails with ERROR_ELEVATION_REQUIRED instead of asking UAC.

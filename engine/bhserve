@@ -145,12 +145,12 @@ bh_files_ask(){ BHSERVE_HOME="$BH_HOME" "$bh_new" _files "$@" </dev/null; }
 bh_next(){
   case "$1" in
     reload) case "${2:-}" in apache) apache_reload ;; nginx) maybe_reload_nginx ;; esac ;;
-    restart) if [ "${2:-}" = nginx ]; then hosts_sync_all; nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"; fi ;;
+    restart) if [ "${2:-}" = nginx ]; then names_and_restart; fi ;;
     start) if [ "${2:-}" = apache ]; then apache_start >/dev/null 2>&1 || true; fi ;;
     php) render_fpm_pool "$2" || true; fpm_start "$2" >/dev/null 2>&1 || true ;;
     web) { if nginx_running; then nginx_reload; else nginx_start; fi; } >/dev/null 2>&1 || true ;;
-    names) site_names_changed "$2" || true ;;
-    tld) tld_changed "$2" || true ;;
+    names) site_names_changed "$2" ;;
+    tld) tld_changed "$2" ;;
     db-upgraded) db_post_upgrade ;;
     mongo-upgraded) mongo_post_upgrade ;;
     mongo-setup) mongo_setup ;;
@@ -1657,11 +1657,16 @@ site_names_load(){
   local conf="$1"
   if [ "$(vhost_server "$conf")" = apache ]; then apache_reload; fi
   if grep -q "ssl_certificate " "$conf"; then
-    hosts_sync_all
-    nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
+    names_and_restart
   else
     maybe_reload_nginx
   fi
+}
+# A certificate changed, and maybe the names of a site. Fails when a name could not be set up (Linux: /etc/hosts).
+names_and_restart(){
+  local rc=0; hosts_sync_all || rc=1
+  nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
+  return "$rc"
 }
 # A site's names changed: its certificate has to have them, and the servers.
 site_names_changed(){
@@ -2124,8 +2129,9 @@ site_rm() {
         "$BH_HOME/apache/sites/$name.conf" "$(site_meta_root_file "$name")" "$(site_meta_db_file "$name")"
   ok "removed vhost for $name"
   [ "$purge" = 1 ] || info "(site files + database left in place)"
-  maybe_reload_nginx
+  local rc=0; maybe_reload_nginx || rc=1
   apache_reload
+  return "$rc"
 }
 
 site_list() {
@@ -2207,8 +2213,7 @@ _rerender_site_vhost() {
   name="${domain%.$tld}"
   [ -f "$(vhost_file "$name")" ] || return 0   # no vhost for this domain — cert changed but nothing to re-render
   vhost_rerender "$name" "$domain" || die "could not write the site's nginx file"
-  hosts_sync_all
-  nginx_restart >/dev/null 2>&1 || warn "restart nginx (bhserve restart nginx)"
+  names_and_restart
 }
 
 # Write one site's vhost again as the kind of site it is (PHP on any server, Node, Python, web tool),
@@ -3099,7 +3104,7 @@ config_set(){
       if [ -n "$why" ]; then vhosts_back; die "$key was not changed: $why"; fi
       apache_reload
       warn "restart nginx to apply (bhserve restart nginx)"
-      if [ "$key" = tld ]; then tld_changed "$val"; warn "TLD changed — HTTPS certs are per-domain; re-run 'bhserve secure <name>.$val' per site"; fi ;;
+      if [ "$key" = tld ]; then tld_changed "$val" || warn "the new names are not set up everywhere yet"; warn "TLD changed — HTTPS certs are per-domain; re-run 'bhserve secure <name>.$val' per site"; fi ;;
   esac
   ok "set $key = $val"
 }
@@ -3805,20 +3810,22 @@ db_ext_ensure(){ printf '%s\n' "$(php_key "${1:-default}")"; }
 tool_autosecure(){
   local domain="$1"
   svc_installed mkcert || { info "install mkcert for HTTPS on $domain (bhserve install mkcert)"; return 0; }
-  cmd_secure "$domain" >/dev/null 2>&1 && ok "secured: https://$domain" || warn "could not auto-secure $domain (run: bhserve secure $domain)"
+  # On its own: a refusal in it ends only itself, not the setup of the tool, and is told here.
+  ( cmd_secure "$domain" ) >/dev/null 2>&1 && ok "secured: https://$domain" || warn "could not auto-secure $domain (run: bhserve secure $domain)"
 }
 
 cmd_mailpit(){ need_init; case "${1:-setup}" in setup) mailpit_setup ;; *) die "usage: bhserve mailpit setup" ;; esac; }
 mailpit_setup(){
   svc_installed mailpit || die "mailpit not installed — bhserve install mailpit"
   mailpit_platform_setup
-  brew services start mailpit >/dev/null 2>&1 || true
+  local started=1; brew services start mailpit >/dev/null 2>&1 || started=0
   enable_svc mailpit   # keep it in the auto-start set so Start All restarts it
   local tld; tld="$(jget tld test)"
   render_nginx_proxy_site mailpit "mailpit.$tld" 8025
   tool_autosecure "mailpit.$tld"   # re-renders the proxy vhost with HTTPS if mkcert is present
   # route PHP mail() to Mailpit for every pool (sendmail_path picked up on regen)
   local k; for k in $(fpm_keys); do render_fpm_pool "$k" >/dev/null 2>&1 || true; done
+  if [ "$started" = 0 ]; then maybe_reload_nginx; die "Mailpit is set up, but did not start — try: bhserve start mailpit"; fi
   hdr "Mailpit ready"
   info "URL : https://mailpit.$tld   (SMTP 127.0.0.1:1025 · UI 127.0.0.1:8025)"
   info "PHP mail() now delivers to Mailpit (restart pools already done)"

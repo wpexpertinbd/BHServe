@@ -39,11 +39,19 @@ pub fn install(who: &Who) -> Done {
 
 /// Its settings are ours from now on. The original stays beside them.
 pub fn configure(who: &Who) -> Done {
-    let old = read(SETTINGS).unwrap_or_default();
-    if !old.contains(BEGIN) {
+    // Any letters can be in it. One that is there and can't be read is not the same as none.
+    let old = match std::fs::read(SETTINGS) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return no(format!("{SETTINGS} can't be read, so it was left as it is: {e}")),
+        old => old.unwrap_or_default(),
+    };
+    if !old.windows(BEGIN.len()).any(|w| w == BEGIN.as_bytes()) {
         // The package has started it with its own settings, beside systemd; it holds the ports.
         end();
-        write(format!("{SETTINGS}.bhserve-orig"), old.as_bytes(), 0o640)?;
+        // The first one is the package's own. One that somebody made later is kept too.
+        let first = format!("{SETTINGS}.bhserve-orig");
+        if !old.is_empty() {
+            write(if Path::new(&first).exists() { format!("{SETTINGS}.bhserve-before") } else { first }, &old, 0o640)?;
+        }
         write(SETTINGS, settings(who).as_bytes(), 0o640)?;
         ok(format!("OpenLiteSpeed uses BHServe's settings (only this computer reaches it; it works as {})", who.name));
     }
@@ -158,7 +166,7 @@ pub fn sites(who: &Who, sites: &[OlsSite]) -> Done {
             let _ = std::fs::remove_dir(f.path());
         }
     }
-    let old = read(SETTINGS).unwrap_or_default();
+    let Some(old) = read(SETTINGS) else { return no(format!("{SETTINGS} can't be read, so it was left as it is")) };
     let new = with_sites(&old, sites);
     if new != old {
         write(SETTINGS, new.as_bytes(), 0o640)?;
@@ -280,6 +288,9 @@ pub fn control(action: &str) -> Done {
     match action {
         "stop" => {
             end();
+            if !processes().is_empty() {
+                return no("OpenLiteSpeed does not stop");
+            }
             ok("OpenLiteSpeed stopped");
             return Ok(());
         }
@@ -288,7 +299,7 @@ pub fn control(action: &str) -> Done {
             if !(quiet("systemctl", &["is-active", "--quiet", "lshttpd"]) && quiet("systemctl", &["reload", "lshttpd"])) {
                 quiet_control("restart");
             }
-            return Ok(());
+            return if until(|| TcpStream::connect(("127.0.0.1", PORT)).is_ok(), 10) { Ok(()) } else { no(format!("OpenLiteSpeed did not come back with its new settings — see {HOME}/logs/error.log")) };
         }
         "reload" => return Ok(()),
         _ if runs() => {

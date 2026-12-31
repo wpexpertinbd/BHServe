@@ -105,9 +105,10 @@ apache_start(){ bh_engine start httpd; }
 fpm_start(){ bh_engine start "$1"; }
 fpm_stop(){ bh_engine stop "$1"; }
 # The names in /etc/hosts follow the sites; then nginx reads its files again, or starts.
-hosts_sync_all(){ bh_engine _step names || true; }
+hosts_sync_all(){ bh_engine _step names; }
 nginx_reload(){ bh_engine _step web; }
-maybe_reload_nginx(){ bh_engine _step web || true; }
+_bh_later=""   # set while OpenLiteSpeed has to know a site before nginx sends visitors there
+maybe_reload_nginx(){ [ -n "$_bh_later" ] || bh_engine _step web; }
 
 # ── databases ────────────────────────────────────────────────────────────────
 MYSQL_CLI(){ local c; for c in /usr/bin/mariadb /usr/bin/mysql; do [ -x "$c" ] && { echo "$c"; return; }; done; echo /usr/bin/mariadb; }
@@ -134,7 +135,8 @@ db_ready_rootblank(){
 db_ext_ensure(){
   local key b; key="$(php_key "${1:-default}")"; b="$(php_fpm_bin "$key")"
   if [ -x "$b" ] && ! "$b" -m 2>/dev/null | grep -i '^mysqli$' >/dev/null; then
-    { bh_engine _admin package install "php-mysql@${key#php@}" && if fpm_running "$key"; then bh_engine restart "$key"; fi; } >&2 || true
+    { bh_engine _admin package install "php-mysql@${key#php@}" && if fpm_running "$key"; then bh_engine restart "$key"; fi; } >&2 \
+      || warn "$key can't open MySQL databases yet: phpMyAdmin, Adminer and WordPress need its extension mysqli" >&2
   fi
   printf '%s\n' "$key"
 }
@@ -165,22 +167,32 @@ cloudflared_install(){
 # ── HTTPS ────────────────────────────────────────────────────────────────────
 # This computer and its browsers have to believe our certificates: looked at whenever a certificate is made, because a
 # browser can be new since last time.
+_bh_untrusted=0
 _bh_trust(){
-  bh_engine _step trust || true
+  bh_engine _step trust || _bh_untrusted=1
   # mkcert would ask for the administrator by itself, in its own way.
   [ -f "$HOME/.local/share/mkcert/rootCA.pem" ] || die "HTTPS needs the administrator's approval once — try again"
 }
 eval "$(declare -f cmd_secure | sed '1s/^cmd_secure/_bh_shared_cmd_secure/')"
-cmd_secure(){ if [ $# -ge 1 ] && svc_installed mkcert; then _bh_trust; fi; _bh_shared_cmd_secure "$@"; }
+cmd_secure(){
+  if [ $# -ge 1 ] && svc_installed mkcert; then _bh_trust; fi
+  _bh_shared_cmd_secure "$@"
+  [ "$_bh_untrusted" = 0 ] || die "https://$1 works, but this computer does not trust its certificate yet, so browsers will warn — approve the question and try again: bhserve secure $1"
+}
 eval "$(declare -f site_autosecure | sed '1s/^site_autosecure/_bh_shared_site_autosecure/')"
-site_autosecure(){ if svc_installed mkcert; then ( _bh_trust ) >/dev/null || true; fi; _bh_shared_site_autosecure "$@"; }
+site_autosecure(){
+  if svc_installed mkcert; then
+    ( _bh_trust; exit "$_bh_untrusted" ) >/dev/null || _bh_untrusted=1
+  fi
+  _bh_shared_site_autosecure "$@"
+}
 
 # ── OpenLiteSpeed: a third server for sites, only here ───────────────────────
 # nginx stays in front (names, HTTPS) and passes these sites on to it (127.0.0.1:8088). Its own files belong to the
 # administrator and are made from the list of our sites.
 have_ols_sites(){ grep -lq "server=ols" "$BH_HOME"/nginx/sites/*.conf 2>/dev/null; }
 _bh_is_ols(){ local conf; conf="$(vhost_file "$1")"; [ -f "$conf" ] && [ "$(vhost_server "$conf")" = ols ]; }
-_ols_apply(){ bh_engine _step ols || warn "OpenLiteSpeed still has its old settings — try again: bhserve start ols"; }
+_ols_apply(){ bh_engine _step ols || { no "OpenLiteSpeed still has its old settings — try again: bhserve start ols"; return 1; }; }
 ols_install(){ svc_installed openlitespeed || bh_engine install openlitespeed; }
 
 # A new site begins on nginx (database, HTTPS, first page) and changes over.
@@ -194,28 +206,40 @@ site_add(){
   if [ "$want_ols" = 1 ]; then ols_install || die "OpenLiteSpeed install failed"; fi
   _bh_shared_site_add ${out[@]+"${out[@]}"}
   if [ "$want_ols" = 1 ]; then site_set_server "$1" ols; fi
+  [ "$_bh_untrusted" = 0 ] || die "the site is there, but this computer does not trust its HTTPS certificate yet, so browsers will warn — approve the question and try again: bhserve secure $1.$(jget tld test)"
 }
 eval "$(declare -f site_set_server | sed '1s/^site_set_server/_bh_shared_site_set_server/')"
 site_set_server() {
   [ $# -ge 2 ] || die "usage: bhserve site server <name> <nginx|apache|ols>"
-  local was=0; valid_site_name "$1"
+  local was=0 before; valid_site_name "$1"
   if _bh_is_ols "$1"; then was=1; fi
   case "$2" in
     ols|openlitespeed)
       [ -f "$(vhost_file "$1")" ] || die "no site '$1'"
       ols_install || die "OpenLiteSpeed install failed"
-      bh_did site server "$1" ols || die "$1 stays as it is" ;;
-    nginx|apache) _bh_shared_site_set_server "$@"; [ "$was" = 1 ] || return 0 ;;
+      before="$(vhost_server "$(vhost_file "$1")")"
+      _bh_later=1
+      bh_did site server "$1" ols || die "$1 stays as it is"
+      if ! _ols_apply; then
+        if [ "$before" != ols ] && ( bh_did site server "$1" "$before" ) >/dev/null; then die "$1 stays on $before"; fi
+        exit 1
+      fi
+      _bh_later=""; maybe_reload_nginx ;;
+    nginx|apache)
+      _bh_shared_site_set_server "$@"
+      if [ "$was" = 1 ]; then _ols_apply; fi ;;
     *) die "server must be nginx, apache or ols" ;;
   esac
-  _ols_apply
 }
+_bh_site_files(){ cat "$BH_HOME"/nginx/sites/*.conf 2>/dev/null | cksum; }
 # What else changes such a site: its server has the list of names, folders and PHP versions too.
 _bh_ols_follows(){ # function, words of the command, the site's name
-  local site="${*: -1}" was=0 rc=0
+  local site="${*: -1}" was=0 rc=0 before
   if _bh_is_ols "$site"; then was=1; fi
-  "$1" "${@:2:$#-2}" || rc=$?
-  if [ "$was" = 1 ] || _bh_is_ols "$site"; then _ols_apply; fi
+  before="$(_bh_site_files)"
+  # On its own: what it saved counts here too when something after it went wrong.
+  ( "$1" "${@:2:$#-2}" ) || rc=$?
+  if { [ "$was" = 1 ] || _bh_is_ols "$site"; } && [ "$before" != "$(_bh_site_files)" ]; then _ols_apply || rc=1; fi
   return "$rc"
 }
 for _f in site_set_php site_set_root site_toggle site_subdomain site_rm; do eval "$(declare -f "$_f" | sed "1s/^$_f/_bh_shared_$_f/")"; done; unset _f
@@ -230,6 +254,8 @@ site_rm(){
 }
 # A new domain ending: the names are in /etc/hosts, and OpenLiteSpeed has its own list of them.
 tld_changed(){
-  hosts_sync_all
-  if have_ols_sites; then _ols_apply; fi
+  local rc=0
+  hosts_sync_all || rc=1
+  if have_ols_sites; then _ols_apply || rc=1; fi
+  return "$rc"
 }

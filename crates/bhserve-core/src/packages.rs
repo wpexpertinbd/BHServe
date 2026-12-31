@@ -349,11 +349,15 @@ impl Work<'_> {
             self.run.report.info(format!("{key} not running — changes apply on next start"));
             return Ok(());
         }
+        // One of root (from a version up to 2.6) can't be stopped by the user; the others that ended with it come back.
+        let was = self.end_servers_of_root(true)?;
+        let others: Vec<String> = was.into_iter().filter(|k| *k != key).collect();
+        let back = self.start_again(&others);
         if self.step(|w| w.run.php_stop(&key)).is_err() || self.php_start(&key).is_err() {
             return self.run.refuse(format!("{key} did not start again — check the php.ini you saved"));
         }
         self.run.report.ok(format!("php-fpm {key} reloaded"));
-        Ok(())
+        back
     }
 
     /// The file the program that serves the sites uses. The command-line PHP can have another one (Debian: cli/ and fpm/).

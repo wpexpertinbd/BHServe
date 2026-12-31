@@ -14,6 +14,10 @@ public sealed class Engine
     public Action<string> Out { get; init; } = Console.WriteLine;
     public Action<string> Err { get; init; } = Console.Error.WriteLine;
 
+    /// <summary>What was saved but does not work yet, because Windows was told no or did not keep it. The command goes on
+    /// to its end and then says that not all of it is done.</summary>
+    public List<string> NotDone { get; } = new();
+
     private void Ok(string m)   => Out($"  ✓ {m}");
     private void No(string m)   => Err($"  ✗ {m}");
     private void Warn(string m) => Out($"  ! {m}");
@@ -666,9 +670,7 @@ public sealed class Engine
                 File.WriteAllText(Path.Combine(folder, "index.php"), DefaultIndexPhp);
         var (add, remove) = HostsOf(a);
         foreach (var d in add.Where(Hosts.Has)) Ok($"hosts: {d} (already mapped)");
-        foreach (var d in SetHosts(add, remove))
-            Warn($"hosts not updated — add manually: 127.0.0.1 {d}  " +
-                 "(some antivirus/security tools block edits to the hosts file — allow hosts changes there, or add the line by hand)");
+        foreach (var d in SetHosts(add, remove)) NoName(d);
         return a.Ok ? true : throw new BhException(a.Why);
     }
 
@@ -1286,10 +1288,11 @@ public sealed class Engine
     private void EnsureHosts(string domain)
     {
         if (Hosts.Has(domain)) { Ok($"hosts: {domain} (already mapped)"); return; }
-        if (SetHosts(new[] { domain }, Array.Empty<string>()).Count > 0)
-            Warn($"hosts not updated — add manually: 127.0.0.1 {domain}  " +
-                 "(some antivirus/security tools block edits to the hosts file — allow hosts changes there, or add the line by hand)");
+        if (SetHosts(new[] { domain }, Array.Empty<string>()).Count > 0) NoName(domain);
     }
+    private void NoName(string domain) => NotDone.Add(
+        $"{domain} is saved, but does not open yet: its name is not in Windows' hosts file. Try again and say Yes to Windows' question. " +
+        $"If a security program blocks the change, allow it there, or add this line by hand: 127.0.0.1 {domain}");
 
     /// <summary>Make sure that mkcert's CA exists and is really trusted, by this user and by the whole computer: security
     /// programs that look into HTTPS (ESET, Kaspersky) only ask the computer. mkcert itself always runs as the user; the
@@ -1319,6 +1322,11 @@ public sealed class Engine
         if (CaTrusted(rootPem)) { Ok("mkcert CA installed (browsers + AV scanners will trust BHServe certs)"); return; }
         // For this user it goes without the administrator; Windows shows its own question.
         Proc.Capture(mkc, "-install", dialogs: true);
+        if (!CaTrusted(rootPem, computer: false))
+        {
+            NotDone.Add($"HTTPS is set up, but Windows does not trust BHServe's certificates, so browsers will warn: {why ?? "Windows did not keep the change"}. Try again and say Yes to Windows' question");
+            return;
+        }
         Warn($"BHServe's certificates are not trusted by the whole computer: {why ?? "Windows did not keep the change"}. " +
              "Browsers may accept them for your account; a security program that checks HTTPS will not");
     }
@@ -1326,7 +1334,7 @@ public sealed class Engine
     /// <summary>True when the given CA pem is present in BOTH the user and machine Root stores.
     /// The machine store matters because HTTPS-scanning security software (ESET etc.) validates
     /// against it; user-store-only trust shows ERR_CERT_AUTHORITY_INVALID behind such scanners.</summary>
-    private static bool CaTrusted(string rootPem)
+    private static bool CaTrusted(string rootPem, bool computer = true)
     {
         try
         {
@@ -1334,6 +1342,7 @@ public sealed class Engine
             foreach (var loc in new[] { System.Security.Cryptography.X509Certificates.StoreLocation.CurrentUser,
                                         System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine })
             {
+                if (!computer && loc == System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine) continue;
                 using var store = new System.Security.Cryptography.X509Certificates.X509Store(
                     System.Security.Cryptography.X509Certificates.StoreName.Root, loc);
                 store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadOnly);

@@ -20,6 +20,8 @@ param(
     [string]$TimestampUrl = "http://timestamp.sectigo.com"
 )
 $ErrorActionPreference = "Stop"
+# The commands need bhserve-engine.exe and bhserve-admin.exe, which this old installer does not have.
+throw "This installer of the old app is not built any more - use: app\scripts\build-windows.ps1"
 Set-Location $PSScriptRoot
 
 # ── version: the installer .iss is the SINGLE SOURCE OF TRUTH ─────────────────────

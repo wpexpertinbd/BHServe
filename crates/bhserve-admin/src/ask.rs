@@ -98,6 +98,10 @@ pub fn ask(fd: RawFd, words: &[String], mut input: Option<std::fs::File>, out: &
     }
     // SAFETY: just made, and nobody else has it.
     let mut s = unsafe { UnixStream::from_raw_fd(copy) };
+    // The other end would not read more: said here, before it is half way there.
+    if words.len() > MAX_WORDS as usize || words.iter().any(|w| w.len() > MAX_WORD as usize) || words.iter().map(String::len).sum::<usize>() > MAX_ALL {
+        return Err(bad("this is too much for one question"));
+    }
     let mut q = u32::try_from(words.len()).map_err(|_| bad("too many words"))?.to_be_bytes().to_vec();
     for w in words {
         q.extend(u32::try_from(w.len()).map_err(|_| bad("too long"))?.to_be_bytes());
@@ -136,10 +140,15 @@ pub fn ask(fd: RawFd, words: &[String], mut input: Option<std::fs::File>, out: &
 /// Answer questions until the other end is closed (or [`UnixStream::shutdown`] is called on this one). `start` makes the
 /// program for the words; an error of it is the answer.
 pub fn serve(s: &UnixStream, start: &mut dyn FnMut(&[String]) -> Result<Command, String>) {
-    while let Ok(Some(words)) = question(s) {
-        if answer(s, &words, start).is_err() {
-            return;
+    let mut all = || -> io::Result<()> {
+        while let Some(words) = question(s)? {
+            answer(s, &words, start)?;
         }
+        Ok(())
+    };
+    // Whoever asked would wait for ever: others hold this end open too.
+    if all().is_err() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -282,6 +291,17 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         let want = [(5, "2:a b\n", "e\n"), (127, "", "not that\n"), (0, "300000\n", ""), (0, "x\n", ""), (5, "1:again\n", "e\n")];
         assert_eq!(got.iter().map(|(c, o, e)| (*c, o.as_str(), e.as_str())).collect::<Vec<_>>(), want);
+    }
+
+    #[test]
+    fn too_much_for_one_question_is_said_before_it_is_sent() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let fd = number(a);
+        for words in [vec!["x".repeat(MAX_WORD as usize + 1)], vec![String::new(); MAX_WORDS as usize + 1], vec!["x".repeat(MAX_WORD as usize); MAX_ALL / MAX_WORD as usize + 1]] {
+            assert!(ask(fd, &words, None, &mut Vec::new(), &mut Vec::new()).is_err_and(|e| e.to_string().contains("too much")));
+        }
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        assert_eq!((&b).read(&mut [0; 4]).unwrap(), 0, "nothing was sent");
     }
 
     /// Only the program it is given to has it, not what that one starts by itself.

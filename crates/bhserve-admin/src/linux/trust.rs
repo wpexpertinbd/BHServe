@@ -16,12 +16,13 @@ pub fn add(who: &Who) -> Done {
     }
     let file = who.home.join(".local/share/mkcert/rootCA.pem");
     // Read by a program of the user: a link there leads nowhere the user could not look anyway.
-    let read = || said(as_user(who, "/usr/bin/head").args(["-c", "65536", "--"]).arg(&file)).0;
+    // With an end: it could be a pipe nobody writes into, and all other tasks would wait.
+    let read = || said(as_user(who, "/usr/bin/timeout").args(["-k", "5", "20", "/usr/bin/head", "-c", "65536", "--"]).arg(&file)).0;
     let mut certificate = certificate_in(&read());
     if certificate.is_none() {
         // The first certificate makes the authority.
         let script = "t=$(mktemp -d) && mkcert -cert-file \"$t/c.pem\" -key-file \"$t/k.pem\" bhserve.test; rm -rf \"${t:?}\"";
-        said(as_user(who, "/bin/sh").args(["-c", script]));
+        said(as_user(who, "/usr/bin/timeout").args(["-k", "5", "60", "/bin/sh", "-c", script]));
         certificate = certificate_in(&read());
     }
     let Some(certificate) = certificate else { return no("could not make the local certificate authority") };

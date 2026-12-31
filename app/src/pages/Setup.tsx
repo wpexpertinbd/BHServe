@@ -92,8 +92,11 @@ export default function Setup({ onDone }: { onDone(): void }) {
       for (const m of text.matchAll(/^@@step (\w+) (run|ok|fail)$/gm)) mark(m[1], m[2] as State);
     };
     const t = window.setInterval(() => void poll(), 1500);
-    try { await s.runUser(args, "setting up BHServe…"); }
+    let done = false;
+    try { done = await s.runUser(args, "setting up BHServe…"); }
     finally { window.clearInterval(t); await poll(); }
+    // It ended before it came to these: they were not done.
+    if (!done) setSteps((all) => all?.map((x) => (x.state === "ok" || x.state === "fail" ? x : { ...x, state: "fail" as State })) ?? all);
     // Turning it off is not one of the steps the engine reports.
     if (!boot) mark("boot", !startsWithComputer(s.latest(), os) || (await applyBoot()) ? "ok" : "fail");
   };

@@ -241,7 +241,6 @@ Still open, all of it like before 2.6:
 - A `php.ini` the user made without BHServe's mark gets BHServe's values at the first start.
 - Two commands that change the domain ending at the same moment on Windows, one of which then fails.
 - A package that was updated but did not start again is a warning, not an error (macOS).
-- `start all` on Linux doesn't say when OpenLiteSpeed did not start (with its real test, 2.7).
 - An engine that crashed in the middle and then can't even be asked who it is: the old code does the command again.
 - A Node backend that puts itself in the background is not stopped when the frontend fails to start.
 
@@ -293,12 +292,32 @@ Rust, always runs as the user. For a step that needs the administrator it asks f
 - `sudo bhserve …` in a terminal works as the user and asks for single tasks only.
 - A site folder outside the user's home that the user can't make is not made by root any more: a message says how.
 - A MariaDB that BHServe did not install is not opened by the app any more: a message says how to set its root password once.
+- "Restart" asks before anything stops. After "Remove password-less control" the next start sets it up again.
+- `install all` keeps a MySQL that is there.
+- All systems: a site change whose names, HTTPS trust or OpenLiteSpeed settings were not set up (a "no" to the password) ends
+  as "not all of it is done" and says what is missing. The site itself is saved.
 
 ### What changes for the user on macOS
 
 - When the ports can't be passed on (another program on 20080 or 20443, a VPN), nginx is not started as root instead, as up
   to 2.6. The message names the port and says what can be done: close that program, or choose 8080 and 8443.
 - After a change to such high ports BHServe asks once to free the old ones.
+
+### Checked before the release
+
+- Codex read the whole change for bugs (42 points, all looked at, the real ones fixed with tests). It declined to judge the
+  security of the administrator part, so its report is no clearance for that.
+- My own second reading of everything that runs as administrator, with "what can another program of the user make it do?" in
+  mind, found and closed: on macOS the folder of Homebrew's dnsmasq was found through a link the user can bend (to `/etc`,
+  say) and then given to the user, as in 2.6; the Linux package's `postinst` changed owners along such a path; the Windows
+  installer started `tasklist` and `findstr` without their folder; a portable PHP was started as root to look at it.
+
+Still open:
+
+- On macOS an app dragged from the `.dmg` belongs to the user, so another program of the user can exchange it before the
+  password window comes. The `.pkg` is the safer way.
+- A BHServe that belongs to root itself on Linux: PHP and Apache of such an installation have no worker user of their own.
+  It is not known whether that ever worked.
 
 ### What goes from the old code
 

@@ -1,7 +1,7 @@
 //! Installing, updating and removing: with apt where the system or the makers have packages, else the makers' own file.
 
 use super::download::{file, newest_from_github, text};
-use super::services::{mailpit_unit, never_alone, no_mailpit_unit};
+use super::services::{mailpit_unit, never_alone, no_mailpit_unit, MAILPIT};
 use crate::system::{as_user, asked, find, installed, is_program, ok, os, program, quiet, read, remove as delete, said, shown, title, warn, write, Private, Who};
 use super::LIBRARY;
 use super::{no, ols, Done};
@@ -75,7 +75,15 @@ fn package(key: &str) -> Option<String> {
         },
     })
 }
+/// The server of MySQL can be there without the package that only asks for the newest one (`mysql-server-8.0`).
+fn servers(key: &str) -> Vec<String> {
+    let all = asked("dpkg-query", &["-W", "-f=${Package} ${Status}\n", &format!("{key}-server*")]).0;
+    all.lines().filter_map(|l| l.strip_suffix(" install ok installed")).map(str::to_string).collect()
+}
 fn has(key: &str) -> bool {
+    if key == "mysql" {
+        return !servers(key).is_empty();
+    }
     match key.strip_prefix("php@") {
         Some(v) => is_program(Path::new(&fpm(v))),
         None => match key {
@@ -87,17 +95,26 @@ fn has(key: &str) -> bool {
 
 // ── the tasks ───────────────────────────────────────────────────────────────
 pub fn install(who: &Who, key: &str) -> Done {
+    if let Some(v) = key.strip_prefix("php-mysql@") {
+        return php_mysql(who, v);
+    }
+    if let Some(v) = key.strip_prefix("php-mongodb@") {
+        return php_mongodb(v);
+    }
     if has(key) {
         ok(format!("{key} is already installed"));
         if key.starts_with("postgresql@") {
             postgres_user(who);
         }
-        return if key == "openlitespeed" { ols::configure(who) } else { Ok(()) };
+        return match key {
+            "openlitespeed" => ols::configure(who),
+            // One from before BHServe had a unit for it, or put there by somebody else.
+            "mailpit" if !Path::new(MAILPIT).exists() => mailpit_unit(),
+            _ => Ok(()),
+        };
     }
-    match key.split_once('@') {
-        Some(("php", v)) => return php(v),
-        Some(("php-mongodb", v)) => return php_mongodb(v),
-        _ => {}
+    if let Some(v) = key.strip_prefix("php@") {
+        return php(v);
     }
     match key {
         "nginx" => from_apt(key, &["nginx"]).map(|()| never_alone("nginx")),
@@ -138,6 +155,7 @@ pub fn update(who: &Who, key: &str) -> Done {
             let list = asked("dpkg-query", &["-W", "-f=${Package} ${Status}\n", &format!("php{v}-*")]).0;
             list.lines().filter_map(|l| l.strip_suffix(" install ok installed")).map(str::to_string).collect()
         }
+        None if key == "mysql" => servers(key),
         None => package(key).into_iter().collect::<Vec<_>>(),
     };
     refresh(false);
@@ -176,8 +194,11 @@ pub fn remove(key: &str) -> Done {
                 if key == "openlitespeed" {
                     ols::before_removal();
                 }
-                let Some(p) = package(key) else { return no(format!("{key} can't be uninstalled")) };
-                if !apt(&["remove", "-y", &p]) {
+                let all = if key == "mysql" { servers(key) } else { package(key).into_iter().collect() };
+                if all.is_empty() {
+                    return no(format!("{key} can't be uninstalled"));
+                }
+                if !apt(&[&["remove", "-y"], all.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat()) {
                     return no(format!("{key} was not uninstalled"));
                 }
             }
@@ -234,6 +255,10 @@ fn php(v: &str) -> Done {
 }
 
 fn portable_php(v: &str) -> Done {
+    // A program of a package is not ours to replace.
+    if Path::new(&fpm(v)).exists() && !is_portable(v) {
+        return no(format!("PHP {v} of this system is there, but not all it needs could be installed — see apt's words above, then try again"));
+    }
     title(format!("Installing PHP {v}  (portable)"));
     let cpu = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
     let Some(name) = text(&format!("{PHP_BUILDS}/")).as_deref().and_then(|l| newest_build(l, v, cpu)) else {
@@ -352,11 +377,31 @@ pub fn source(name: &str, key_from: &str, key: &str, line: &str) -> Done {
     write(format!("{SOURCES}/{name}.list"), line.as_bytes(), 0o644)
 }
 
+/// phpMyAdmin, Adminer and WordPress need `mysqli`.
+fn php_mysql(who: &Who, v: &str) -> Done {
+    // As the user: a portable build is no package, and root need not run it to look.
+    let there = || said(as_user(who, fpm(v)).arg("-m")).0.lines().any(|l| l.trim().eq_ignore_ascii_case("mysqli"));
+    if is_portable(v) {
+        // The first portable builds lacked it, and none can load it: only a newer build helps.
+        if !there() {
+            portable_php(v)?;
+        }
+    } else {
+        if !installed(&format!("php{v}-mysql")) {
+            from_apt(&format!("MySQL for PHP {v}"), &[&format!("php{v}-mysql")])?;
+        }
+        quiet("phpenmod", &["-v", v, "mysqli", "pdo_mysql"]);
+    }
+    if there() { Ok(()) } else { no(format!("PHP {v} still can't use MySQL (its extension mysqli does not load)")) }
+}
 fn php_mongodb(v: &str) -> Done {
     if is_portable(v) {
         return no(format!("PHP {v} is the portable build, which can't load the MongoDB extension"));
     }
-    from_apt(&format!("MongoDB for PHP {v}"), &[&format!("php{v}-cli"), &format!("php{v}-mongodb")])?;
+    // It can be there and switched off.
+    if !installed(&format!("php{v}-mongodb")) {
+        from_apt(&format!("MongoDB for PHP {v}"), &[&format!("php{v}-cli"), &format!("php{v}-mongodb")])?;
+    }
     quiet("phpenmod", &["-v", v, "mongodb"]);
     Ok(())
 }
@@ -373,7 +418,7 @@ pub fn ioncube(versions: &[String]) -> Done {
         apt_install(&["unzip"]);
     }
     file(&format!("{IONCUBE}/ioncube_loaders_lin_{cpu}.zip"), &packed)?;
-    let mut done = Ok(());
+    let (mut done, mut on) = (Ok(()), 0);
     for v in versions {
         if is_portable(v) {
             warn(format!("PHP {v} is the portable build, which can't load ionCube"));
@@ -393,11 +438,14 @@ pub fn ioncube(versions: &[String]) -> Done {
             places.iter().try_for_each(|p| write(format!("{p}/00-bhserve-ioncube.ini"), format!("zend_extension={to}\n").as_bytes(), 0o644))
         });
         match one {
-            Ok(()) => ok(format!("ionCube is on for PHP {v}")),
+            Ok(()) => {
+                on += 1;
+                ok(format!("ionCube is on for PHP {v}"));
+            }
             Err(e) => done = Err(e),
         }
     }
-    done
+    if on == 0 && done.is_ok() { no("ionCube was not switched on for any PHP") } else { done }
 }
 
 // ── databases ───────────────────────────────────────────────────────────────

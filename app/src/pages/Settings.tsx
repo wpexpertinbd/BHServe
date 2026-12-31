@@ -10,7 +10,7 @@ import { saveSettings } from "./saveSettings";
 import { LoginBlockedCard } from "./MacHints";
 import "./settings.css";
 
-const validTld = (t: string) => /^[a-z][a-z0-9-]*$/.test(t);
+const validTld = (t: string) => /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(t);
 /** The engine writes sites_root into bhserve.json without JSON escaping, so `"` and `\` would corrupt it. */
 // Backslashes are path separators on Windows (the engine writes JSON there); the bash engine forbids them.
 const validRoot = (r: string, windows: boolean) => r.trim() !== "" && oneLine(r) && !(windows ? /"/ : /["\\]/).test(r);
@@ -56,7 +56,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
   }
   const dirty = changes.length > 0 || (loaded && (!http || !https));
   const problems: string[] = [];
-  if (!validTld(tld)) problems.push("TLD: lowercase letters, digits and hyphens, starting with a letter.");
+  if (!validTld(tld)) problems.push("TLD: lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen.");
   if (!http) problems.push("HTTP port must be a number 1–65535.");
   if (!https) problems.push("HTTPS port must be a number 1–65535.");
   if (http && http === https) problems.push("HTTP and HTTPS ports must differ.");

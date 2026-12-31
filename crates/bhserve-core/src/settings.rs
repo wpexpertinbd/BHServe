@@ -59,7 +59,14 @@ pub fn check(key: &str, value: &str, default_php: &str) -> Result<Value, String>
         }
         "tld" => {
             let good = value.starts_with(|c: char| c.is_ascii_lowercase()) && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if good { Ok(json!(value)) } else { refuse("tld must be lowercase letters/digits/hyphen") }
+            if !good || value.len() > 63 || value.ends_with('-') {
+                return refuse("tld must be lowercase letters/digits/hyphen");
+            }
+            // macOS would send all of this ending to this computer, and refuses that for the ones of the internet.
+            if cfg!(target_os = "macos") && !bhserve_admin::tasks::is_tld(value) {
+                return Err(format!("'{value}' can't be the ending of your sites: it belongs to the internet"));
+            }
+            Ok(json!(value))
         }
         "sites_root" if value.is_empty() => refuse("sites_root cannot be empty"),
         "sites_root" if !value.starts_with('/') => refuse("sites_root must be an absolute path"),

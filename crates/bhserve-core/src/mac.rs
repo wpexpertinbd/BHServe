@@ -113,13 +113,13 @@ impl Work<'_> {
         }
     }
 
-    /// None: it is the user's own, or none runs.
+    /// None: it is the user's own, or none runs. The ports may be others by now, which the user may open: it is still root's.
     pub fn mac_stop_root(&mut self) -> Option<Done> {
-        if !self.state.needs_root_ports() || !self.nginx_of_root() {
+        if !self.nginx_of_root() {
             return None;
         }
         // Both end it. Before a new start only one of them leaves nothing to ask for.
-        let done = if self.permit.again { self.mac_ports().is_ok() } else { self.ask_each(&[task(&["ports", "off"])], false) == [true] };
+        let done = if self.permit.again && self.state.needs_root_ports() { self.mac_ports().is_ok() } else { self.ask_each(&[task(&["ports", "off"])], false) == [true] };
         Some(if done {
             self.run.report.ok("nginx stopped");
             Ok(())

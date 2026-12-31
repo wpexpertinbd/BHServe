@@ -65,7 +65,9 @@ place() { case "$1" in httpd) echo usr/sbin/apache2 ;; redis) echo usr/bin/redis
 unit() { case "$1" in redis) echo redis-server ;; mongodb) echo mongod ;; *) echo "$1" ;; esac; }
 one() {
   echo "  did: $*"
+  [ ! -e "$BH_T/breaks-off" ] || [ "$1 $2 $3" = "package install nginx" ] || exit 9
   case "$1 $2 $(uname)" in
+    "ols sites Linux") [ ! -e "$BH_T/fails-ols" ] ;;
     "ports on Darwin") [ ! -e "$BH_T/no-ports" ] || { echo "  ✗ port $3 can't be passed on here"; return 1; }
       rm -f "$BH_T/no-rule"; mkdir -p "$SYS/etc/pf.anchors" "$SYS/Library/LaunchDaemons"; : > "$SYS/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist"
       { printf '# BHServe: these ports of this computer go to nginx, which runs as you instead of root.\n# Remove with: sudo bhserve helper uninstall\n'
@@ -232,15 +234,24 @@ if [ $MAC = no ]; then
   yes "a system that keeps its ports: nginx starts through the administrator" 'n start all; tasks; [ "$(tasks)" = "ports on
 web start" ] && runs mariadb'
   yes "and it is not tried again" 'again; n start nginx; [ "$(tasks)" = "web start" ]'
+  low 80; n stop nginx; n start nginx; low 20000
+  yes "a restart there: asked before anything stops, and the administrator changes the one for the other" 'again; A="$(cat "$H/run/nginx.pid")"; n restart nginx > "$T/said"; R=$?; cat "$T/said"; tasks; [ $R = 0 ] && [ "$(tasks)" = "web start" ] && [ "$(cat "$H/run/nginx.pid")" = "$A" ] && kill -0 "$A"'
+  yes "a no there: it runs on" 'again; A="$(cat "$H/run/nginx.pid")"; touch "$T/says-no"; ! n restart all > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && grep "nothing was stopped" "$T/said" && kill -0 "$A" && [ "$(get)" = "php says 42" ]'
   before; low 1024
   yes "a stop asks for all services at once" 'echo mariadb >> "$T/running"; echo '"$REDIS"' >> "$T/running"; n stop all; tasks; [ "$(tasks)" = "service stop mariadb + service stop redis" ] && [ ! -s "$T/running" ]'
   yes "one that fails there is told" 'again; touch "$T/fails-mariadb"; echo mariadb > "$T/running"; ! n stop mariadb > "$T/said"; R=$?; rm "$T/fails-mariadb"; : > "$T/running"; cat "$T/said"; [ $R = 0 ] && grep "journalctl -u mariadb" "$T/said"'
   rm -f "$T/no-rule"; again
   yes "names: only when they changed" 'n _step names && [ "$(tasks)" = "names shop.test" ] && again && n _step names && [ ! -e "$T/tasks" ]'
   yes "a new site is served at once" 'n start php$V; n start nginx; again; sed "s/shop.test/blog.test www.blog.test/" "$H/nginx/sites/shop.conf" > "$H/nginx/sites/blog.conf"; n _step web && [ "$(tasks)" = "names blog.test shop.test www.blog.test" ] && [ "$(curl -s -m 5 -H "Host: www.blog.test" http://127.0.0.1:18090/)" = "php says 42" ]; R=$?; rm "$H/nginx/sites/blog.conf"; n _step web; [ $R = 0 ]'
-  yes "names that nobody wrote are told, the site stays" 'touch "$T/says-no"; sed -i "s/shop.test/shop.test new.test/" "$H/nginx/sites/shop.conf"; ! n _step web > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && grep "do not lead to this computer" "$T/said" && [ "$(curl -s -m 5 -H "Host: new.test" http://127.0.0.1:18090/)" = "php says 42" ]'
+  yes "names that nobody wrote are told, the site stays" 'touch "$T/says-no"; sed -i "s/shop.test/shop.test new.test/" "$H/nginx/sites/shop.conf"; ! n _step web > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && grep "won.t open yet" "$T/said" && [ "$(curl -s -m 5 -H "Host: new.test" http://127.0.0.1:18090/)" = "php says 42" ]'
   yes "no site left, no name left" 'again; mv "$H/nginx/sites/shop.conf" "$T/shop.conf"; n _step names; mv "$T/shop.conf" "$H/nginx/sites/"; [ "$(tasks)" = "names" ] && ! grep test "$P/system/etc/hosts"'
-  again; touch "$T/no-fnm"
+  yes "a site that can't be read: no list is made without it" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _step names > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "shop can.t be read" "$T/said" && [ ! -e "$T/tasks" ]'
+  put usr/local/lsws/bin/lswsctrl; sed "s/shop.test/ls.test/; s/server=nginx/server=ols/" "$H/nginx/sites/shop.conf" > "$H/nginx/sites/ls.conf"
+  yes "OpenLiteSpeed gets the list of its sites" 'again; n _step ols; tasks; [ "$(tasks)" = "ols sites ls ls.test,new.test $W/shop $V" ]'
+  yes "and none, when one of the sites can't be read" 'again; chmod 000 "$H/nginx/sites/shop.conf"; ! n _step ols > "$T/said"; R=$?; chmod 644 "$H/nginx/sites/shop.conf"; cat "$T/said"; [ $R = 0 ] && grep "left as it is" "$T/said" && [ ! -e "$T/tasks" ]'
+  yes "start all says that it did not start" 'touch "$T/fails-ols"; ! n start all > "$T/said"; R=$?; rm "$T/fails-ols"; cat "$T/said"; [ $R = 0 ] && grep "not started: openlitespeed" "$T/said"'
+  yes "the last of its sites can be taken from it" 'rm "$H/nginx/sites/ls.conf"; again; n start ols; tasks; [ "$(tasks)" = "ols sites + service start openlitespeed" ]'
+  rm -rf "$P/usr/local/lsws"; again; touch "$T/no-fnm"
   yes "several packages, one question" '! n install mailpit nothing fnm redis > "$T/said"; R=$?; cat "$T/said"; tasks; [ $R = 0 ] && [ "$(tasks)" = "package install mailpit + package install fnm" ] && grep "unknown service: nothing" "$T/said" && grep "redis already installed" "$T/said" && ! grep "@@task" "$T/said"'
   rm "$T/no-fnm"; again
   yes "an update starts a running Mailpit again" 'n start mailpit; again; n update mailpit; tasks; [ "$(tasks)" = "package update mailpit + service restart mailpit" ]'
@@ -249,6 +260,10 @@ web start" ] && runs mariadb'
   yes "all PHP versions are listed" 'n php status > "$T/said"; cat "$T/said"; grep "php@$V .*PHP $V .*ionCube: no" "$T/said"'
   yes "words of the setup are checked first" 'again; ! n bootstrap --db oracle && [ ! -e "$T/tasks" ]'
   yes "a no at the setup ends it" 'touch "$T/says-no"; ! n bootstrap --php "php@$V" --db none --tools "" --no-boot > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no")" = 1 ] && ! grep "@@step" "$H/logs/setup.log"'
+  yes "a setup that breaks off: what was not done is not called done" 'again; touch "$T/breaks-off"; ! n bootstrap --php "php@$V" --db none --tools "" --no-boot > "$T/said"; R=$?; rm "$T/breaks-off"; cat "$T/said" "$H/logs/setup.log"; [ $R = 0 ] && grep "^@@setup " "$H/logs/setup.log" && grep "@@step php fail" "$H/logs/setup.log" && grep "@@step https fail" "$H/logs/setup.log" && ! grep "@@step php ok" "$H/logs/setup.log"'
+  yes "removing the package with damaged settings: what BHServe set up goes" 'C="$H/config/bhserve.json"; cp "$C" "$T/c.json"; echo "{" > "$C"; again; n loginitem disable && n helper uninstall; R=$?; cp "$T/c.json" "$C"; tasks; [ $R = 0 ] && [ "$(tasks)" = "boot off
+ports off" ]'
+  yes "everything, where MySQL is: MariaDB does not take its place" 'printf "#!/bin/bash\necho \"mysql-server-8.0 install ok installed\"\n" > "$P/fake/dpkg-query"; again; n install all >/dev/null; tasks | tee "$T/said"; grep "package install nginx\|package install httpd" "$T/said" && ! grep "mariadb\|mysql" "$T/said"'
   n stop all >/dev/null
 fi
 yes "damaged settings: nothing is started, and it says why" 'C="$H/config/bhserve.json"; cp "$C" "$T/c.json"; echo "{" > "$C"; : > "$T/old"; ! n start nginx > "$T/said"; R=$?; cp "$T/c.json" "$C"; [ $R = 0 ] && grep "bhserve.json is damaged" "$T/said" && [ ! -s "$T/old" ]'

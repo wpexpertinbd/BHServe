@@ -5,7 +5,7 @@
 //! what bhserve.exe still does: PHP's start, and the names in Windows' hosts file, which needs the administrator.
 
 use crate::change::Change;
-use crate::site::{database_name, valid_host};
+use crate::site::{database_name, not_too_long, valid_host};
 use crate::win_plan::{Known, Plan, Record};
 use crate::win_processes::{ask, quiet};
 use crate::win_rules::{api_paths, is_php_key, node_site, paths_in, php_key, php_port, python_site, right_types, sites, Settings, Vhost};
@@ -107,7 +107,12 @@ impl Run {
             ["site", "unsecure", domain] => return self.unsecure(domain),
             // An app of before can end in "-".
             ["site", _, name, ..] if name.ends_with('-') && self.is_app(name).is_some() => valid_name(name.trim_end_matches('-'))?,
-            ["site", _, name, ..] => valid_name(name)?,
+            ["site", what, name, ..] => {
+                valid_name(name)?;
+                if matches!(*what, "add" | "app" | "proxy") {
+                    not_too_long(name)?;
+                }
+            }
             _ => {}
         }
         match words {

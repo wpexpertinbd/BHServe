@@ -3,7 +3,8 @@
 use crate::system::{installed, ok, quiet, read, remove, replace, title, warn, write};
 use super::{no, Done};
 use bhserve_admin::ports::{HOSTS_BEGIN as BEGIN, HOSTS_END as END};
-use std::io::{ErrorKind, Write};
+use bhserve_admin::overwrite::overwrite;
+use std::io::ErrorKind;
 use std::path::Path;
 
 const HOSTS: &str = "/etc/hosts";
@@ -19,7 +20,7 @@ pub fn set(names: &[String]) -> Done {
     // It can be a link, and in a container it is a mount, which can't be replaced, only written to.
     let path = std::fs::canonicalize(HOSTS).unwrap_or_else(|_| HOSTS.into());
     let done = replace(&path, new.as_bytes(), 0o644).or_else(|e| match e.kind() {
-        ErrorKind::ResourceBusy | ErrorKind::CrossesDevices | ErrorKind::ReadOnlyFilesystem => write_into(&path, new.as_bytes()),
+        ErrorKind::ResourceBusy | ErrorKind::CrossesDevices | ErrorKind::ReadOnlyFilesystem => overwrite(&path, new.as_bytes(), old.as_bytes()),
         _ => Err(e),
     });
     match done {
@@ -30,24 +31,22 @@ pub fn set(names: &[String]) -> Done {
         Err(e) => no(format!("/etc/hosts can't be written: {e}")),
     }
 }
-fn write_into(path: &Path, text: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
-    f.write_all(text)?;
-    f.sync_all()
-}
 
 fn with(old: &str, names: &[String]) -> Result<String, String> {
-    let (mut kept, mut inside): (Vec<&str>, bool) = (Vec::new(), false);
+    let (mut kept, mut inside, mut cut): (Vec<&str>, bool, bool) = (Vec::new(), false, false);
     for line in old.lines() {
         match line {
-            BEGIN => inside = true,
+            BEGIN => {
+                cut |= inside;
+                inside = true;
+            }
             END => inside = false,
             _ if !inside => kept.push(line),
             _ => {}
         }
     }
     // Our block has no end: what follows it could be anybody's.
-    if inside {
+    if inside || cut {
         return Err("BHServe's part of /etc/hosts has no end — it was left as it is".into());
     }
     let itself = |l: &&str| matches!(l.split_whitespace().next(), Some("127.0.0.1" | "::1"));
@@ -80,12 +79,20 @@ pub fn wildcard(tld: &str) -> Done {
     if !installed("dnsmasq") {
         return no("dnsmasq is not installed");
     }
+    // An ending that worked until now comes back when the new one does not.
+    let before = [DNSMASQ, RESOLVED].map(|f| (f, read(f)));
+    let back = || {
+        for (file, text) in &before {
+            let _ = text.as_ref().map_or_else(|| remove(file), |t| write(file, t.as_bytes(), 0o644));
+        }
+        quiet("systemctl", &["restart", "dnsmasq"]);
+    };
     write(DNSMASQ, format!("no-resolv\nlisten-address=127.0.0.54\nbind-interfaces\naddress=/{tld}/127.0.0.1\n").as_bytes(), 0o644)?;
     if !quiet("systemctl", &["restart", "dnsmasq"]) {
-        remove(DNSMASQ)?;
-        return no("dnsmasq did not start — see: journalctl -u dnsmasq");
+        back();
+        return no("dnsmasq did not start with the new ending — nothing was changed. See: journalctl -u dnsmasq");
     }
-    write(RESOLVED, format!("[Resolve]\nDNS=127.0.0.54\nDomains=~{tld}\n").as_bytes(), 0o644)?;
+    write(RESOLVED, format!("[Resolve]\nDNS=127.0.0.54\nDomains=~{tld}\n").as_bytes(), 0o644).inspect_err(|_| back())?;
     if !quiet("systemctl", &["restart", "systemd-resolved"]) {
         warn("systemd-resolved did not restart: the names work after a restart of the computer");
     }
@@ -120,7 +127,7 @@ mod tests {
         assert_eq!(with(&one, &[]).unwrap(), plain, "no site: no block");
         // Lines somebody wrote after our block stay.
         assert_eq!(with(&format!("{block}::1 localhost\n\n\n"), &names(&["c.test"])).unwrap(), format!("::1 localhost\n{BEGIN}\n127.0.0.1 c.test\n{END}\n"));
-        for bad in ["", "1.2.3.4 nas\n", &format!("127.0.0.1 localhost\n{BEGIN}\n127.0.0.1 a.test\n5.6.7.8 printer\n")] {
+        for bad in ["", "1.2.3.4 nas\n", &format!("127.0.0.1 localhost\n{BEGIN}\n127.0.0.1 a.test\n5.6.7.8 printer\n"), &format!("127.0.0.1 localhost\n{BEGIN}\n5.6.7.8 printer\n{block}")] {
             assert!(with(bad, &names(&["a.test"])).is_err(), "{bad:?}");
         }
     }

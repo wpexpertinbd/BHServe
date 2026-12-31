@@ -1,7 +1,7 @@
 //! Ports 80 and 443 for programs of the user, and the rule that lets the user start and stop the databases without a
 //! password. nginx, Apache and PHP then need no administrator at all.
 
-use crate::system::{become_user, find, is_program, ok, quiet, read, remove, said, write, Private, Who};
+use crate::system::{as_user, become_user, find, is_program, ok, quiet, read, remove, said, warn, write, Private, Who};
 use super::{boot, no, Done, Failed};
 use bhserve_admin::ports::{is_ours, REFUSED};
 use bhserve_admin::tasks::unit;
@@ -91,10 +91,13 @@ pub fn off(who: &Who) -> Done {
     }
     let was = noted("previous");
     remove(RULE)?;
-    remove(PORTS)?;
     // Without our note we never changed it.
     if let Some(was) = was {
         set_floor(was);
+    }
+    remove(PORTS)?;
+    if was.is_some_and(|w| floor() != w) {
+        warn("programs of normal users may still use the ports from 80 on until this computer starts again: the system did not take the change now");
     }
     boot::renew(who)?;
     ok("password-less control removed — the next start asks for your password once and sets it up again");
@@ -105,7 +108,7 @@ pub fn off(who: &Who) -> Done {
 /// trusts no file of the user that names a process.
 fn stop_what_ran_as_root(who: &Who) {
     let homes: Vec<PathBuf> = [Some(who.bhserve()), boot::home()].into_iter().flatten().collect();
-    let running = || processes().into_iter().filter(|(_, line)| homes.iter().any(|h| is_ours(line, h))).map(|(pid, _)| pid).collect::<Vec<_>>();
+    let running = || processes(0).into_iter().filter(|(_, line)| homes.iter().any(|h| is_ours(line, h))).map(|(pid, _)| pid).collect::<Vec<_>>();
     let end = |signal: i32| {
         for pid in running() {
             // SAFETY: it takes two numbers. The list was made a moment ago, and only has processes of root.
@@ -121,17 +124,18 @@ fn stop_what_ran_as_root(who: &Who) {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
-/// What runs as root: its number and its command line.
-fn processes() -> Vec<(i32, String)> {
+/// What runs as this user: its number and its command line.
+fn processes(uid: u32) -> Vec<(i32, String)> {
     let Ok(all) = std::fs::read_dir("/proc") else { return Vec::new() };
     all.flatten()
         .filter_map(|p| Some((p.file_name().to_str()?.parse::<i32>().ok()?, p.path())))
-        .filter(|(_, p)| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0))
+        .filter(|(_, p)| std::fs::metadata(p).is_ok_and(|m| m.uid() == uid))
         .filter_map(|(pid, p)| Some((pid, String::from_utf8_lossy(&std::fs::read(p.join("cmdline")).ok()?).replace('\0', " "))))
         .collect()
 }
 
-/// Where the ports can't be opened: nginx as the user, with this one right more than the user has.
+/// Where the ports can't be opened: nginx as the user, with this one right more than the user has. One that runs is
+/// ended first: so a restart asks before anything stops, and only one time.
 pub fn web_start(who: &Who) -> Done {
     if who.is_root() {
         return no("root's own BHServe starts it by itself");
@@ -141,11 +145,40 @@ pub fn web_start(who: &Who) -> Done {
         return no("nginx is not installed");
     }
     let folder = who.bhserve().join("nginx");
-    let mut c = Command::new(nginx);
-    c.arg("-c").arg(folder.join("nginx.conf")).arg("-p").arg(&folder);
-    c.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").env("HOME", &who.home).env("USER", &who.name).current_dir("/").stdin(Stdio::null());
-    become_user(&mut c, who, &[NET_BIND_SERVICE]);
-    match said(&mut c) {
+    let settings = folder.join("nginx.conf");
+    let command = |more: &[&str]| {
+        let mut c = Command::new(nginx);
+        c.args(more).arg("-c").arg(&settings).arg("-p").arg(&folder);
+        c.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").env("HOME", &who.home).env("USER", &who.name).current_dir("/").stdin(Stdio::null());
+        become_user(&mut c, who, &[NET_BIND_SERVICE]);
+        c
+    };
+    // Only processes of this very user: whatever they call themselves, nobody else loses one.
+    let running = || {
+        let ours = format!("{}", settings.display());
+        processes(who.uid).into_iter().filter(|(_, l)| l.starts_with("nginx: master") && l.contains(&ours)).map(|(pid, _)| pid).collect::<Vec<_>>()
+    };
+    if !running().is_empty() {
+        let (why, good) = said(&mut command(&["-t"]));
+        if !good && !why.contains("syntax is ok") {
+            let line = why.lines().find(|l| l.contains("[emerg]")).unwrap_or(why.trim());
+            return no(format!("nginx runs on with its old settings, the new ones have an error: {line}"));
+        }
+        for signal in ["TERM", "KILL"] {
+            // With the user's own rights: a number that means another program by now can only be one of the user's too.
+            for pid in running() {
+                said(as_user(who, "/bin/sh").args(["-c", "kill -s \"$1\" \"$2\"", "sh", signal, &pid.to_string()]));
+            }
+            let begin = Instant::now();
+            while !running().is_empty() && begin.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if !running().is_empty() {
+            return no("nginx does not stop");
+        }
+    }
+    match said(&mut command(&[])) {
         (_, true) => {
             ok("nginx started");
             Ok(())

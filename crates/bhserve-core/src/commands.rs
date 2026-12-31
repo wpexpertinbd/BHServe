@@ -32,7 +32,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     if !MAC && !ctx.initialized() && words.first() == Some(&"bootstrap") {
         old_engine(&old, ctx).arg("init").stdout(Stdio::null()).status().ok()?;
     }
-    if !ctx.initialized() && !(!MAC && words.first().is_some_and(|w| w.starts_with("self"))) {
+    if !ctx.initialized() && !(!MAC && (words.first().is_some_and(|w| w.starts_with("self")) || taken_back(&words))) {
         report.no(NOT_INITIALIZED);
         report.show();
         return Some(1);
@@ -41,6 +41,8 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     let config = match ctx.initialized().then(|| settings::read(&ctx.home)) {
         None => serde_json::json!({}),
         Some(Ok(config)) => config,
+        // What is taken back before the package goes needs none of them.
+        Some(Err(_)) if taken_back(&words) => serde_json::json!({}),
         Some(Err(why)) => {
             report.no(format!("BHServe's settings: {why}"));
             report.show();
@@ -61,6 +63,11 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
     };
     work.show();
     Some(i32::from(done.is_err()))
+}
+
+/// Linux: what the package's removal asks for.
+fn taken_back(words: &[&str]) -> bool {
+    !MAC && matches!(words, ["loginitem", "disable"] | ["helper", "uninstall"])
 }
 
 pub(crate) struct Work<'a> {
@@ -162,17 +169,17 @@ impl Work<'_> {
                 return self.run.refuse(format!("unknown PHP version: {key}"));
             }
         }
-        let was = self.end_servers_of_root()?;
-        if verb == "start" || !matches!(what, What::All) {
-            self.start_again(&was);
-        }
+        let back = match &what {
+            What::All | What::Nginx | What::Apache | What::Php(_) => self.not_as_root(verb, &what)?,
+            _ => Ok(()),
+        };
         self.permit.again = verb == "restart";
         if verb == "restart" && matches!(what, What::All | What::Nginx) && !self.may_start_again() {
             return self.run.refuse("nothing was stopped: it runs as before");
         }
         let mut stopped = if verb == "start" { Ok(()) } else { self.stop(name, &what) };
         if verb == "stop" {
-            return stopped;
+            return stopped.and(back);
         }
         if verb == "restart" && !self.wait_until_stopped(&what) {
             stopped = self.run.refuse(match what { What::All => "not all of it stopped: some still run as before".into(), _ => format!("{name} did not stop: it still runs as before") });
@@ -182,7 +189,21 @@ impl Work<'_> {
         if stopped.is_err() && !matches!(what, What::All) {
             return stopped;
         }
-        self.start(name, &what).and(stopped)
+        self.start(name, &what).and(stopped).and(back)
+    }
+    /// Linux: what a version up to 2.6 started as root ends, and comes back as the user's. Not what is stopped now: a
+    /// restart starts it anyway.
+    fn not_as_root(&mut self, verb: &str, what: &What) -> Result<Done, Failed> {
+        let ends = |key: &str| verb != "start" && match what {
+            What::All => true,
+            What::Nginx => key == "nginx",
+            What::Apache => key == "httpd",
+            What::Php(k) => key == k,
+            _ => false,
+        };
+        let mut was = self.end_servers_of_root(verb != "stop" || !ends("nginx"))?;
+        was.retain(|k| !ends(k));
+        Ok(self.start_again(&was))
     }
 
     /// nginx runs, and needs the administrator before it can start again: that is asked before it is stopped.
@@ -269,6 +290,10 @@ impl Work<'_> {
                 _ => {}
             }
             self.show();
+        }
+        if !MAC && self.permit.gone_wrong("openlitespeed") {
+            failed.push("openlitespeed".into());
+            self.run.report.warn("openlitespeed failed to start (continuing) — its sites don't open until: bhserve start ols");
         }
         if apache_sites(&self.ctx.home, "apache") && !self.state.is_running_now("httpd") {
             let quiet = std::mem::take(&mut self.run.report);
@@ -406,6 +431,9 @@ impl Work<'_> {
     }
 
     pub fn nginx_start(&mut self) -> Done {
+        if self.permit.web {
+            return Ok(());
+        }
         if !MAC {
             if let Some(done) = self.nginx_with_admin() {
                 return done;
@@ -451,6 +479,9 @@ impl Work<'_> {
     }
 
     fn nginx_stop(&mut self) -> Done {
+        if self.permit.web {
+            return Ok(());
+        }
         if let Some(done) = if MAC { self.mac_stop_root() } else { None } {
             return done;
         }

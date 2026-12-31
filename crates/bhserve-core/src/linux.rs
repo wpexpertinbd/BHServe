@@ -7,6 +7,7 @@
 use crate::admin::{self, task, Event, Not, Task};
 use crate::change::Change;
 use crate::commands::{answers, names_in, own_files, until, user_id, Work};
+use crate::half::nginx_complaint;
 use crate::processes::{all_output, birth_text, output_of, succeeds};
 use crate::programs::{Done, Failed};
 use crate::sites::write;
@@ -21,6 +22,7 @@ use std::time::Duration;
 
 const MAC: bool = cfg!(target_os = "macos");
 const DNSMASQ: &str = "/etc/dnsmasq.d/bhserve.conf";
+const RESOLVED: &str = "/etc/systemd/resolved.conf.d/bhserve.conf";
 const AUTHORITIES: &str = "/usr/local/share/ca-certificates";
 const RELEASES: &str = "https://github.com/wpexpertinbd/BHServe/releases";
 /// Set while the first setup runs: names that no site has yet are there on purpose.
@@ -46,10 +48,18 @@ pub(crate) struct Asked {
     pub ports: Option<Result<(), Not>>,
     /// It is stopped only to be started again.
     pub again: bool,
+    /// Linux: the administrator has put a new nginx in the place of the old one. This restart is done with it.
+    pub web: bool,
     /// macOS: how `dns on` ended.
     pub dns: Option<bool>,
     /// Services that could not be started or stopped, to be told once.
     failed: Vec<String>,
+}
+
+impl Asked {
+    pub fn gone_wrong(&self, key: &str) -> bool {
+        self.failed.iter().any(|k| k == key)
+    }
 }
 
 /// What systemd did, asked directly.
@@ -163,9 +173,27 @@ impl Work<'_> {
         self.permit.ports = Some(done);
         done
     }
-    /// Where the system refuses the setting, the administrator starts nginx, and is asked then.
+    /// Where the system refuses the setting, the administrator changes the nginx that runs for a new one, now: `web` says
+    /// that nothing is left to do for it.
     pub fn linux_may_start_again(&mut self) -> bool {
-        unix::linux_ports_refused() || matches!(self.ports_on(), Ok(()) | Err(Not::PortsRefused))
+        if !unix::linux_ports_refused() {
+            match self.ports_on() {
+                Ok(()) if !self.state.needs_root_ports() => return true,
+                Ok(()) | Err(Not::PortsRefused) => {}
+                Err(_) => return false,
+            }
+        }
+        self.permit.web = self.web_with_admin().is_ok();
+        self.permit.web
+    }
+    fn web_with_admin(&mut self) -> Done {
+        if !self.usual_folder() {
+            return self.run.refuse("this system lets nobody but the administrator open ports below 1024, and that only works with BHServe's usual folder (~/.bhserve) — choose other ports in the settings (8080 and 8443, say)");
+        }
+        if let Err(why) = self.nginx_files() {
+            return self.run.refuse(why);
+        }
+        self.asked(&[task(&["web", "start"])])
     }
     /// Would `ports on` change anything here?
     fn can_be_set_up(&self) -> bool {
@@ -176,10 +204,11 @@ impl Work<'_> {
         if is_root() {
             return self.run.refuse("root needs no password and may use every port already");
         }
-        let was = self.end_servers_of_root()?;
+        let was = self.end_servers_of_root(true)?;
         let done = self.ports_on();
-        self.start_again(&was);
+        let back = self.start_again(&was);
         match done {
+            Ok(()) | Err(Not::PortsRefused) if back.is_err() => back,
             Ok(()) => Ok(()),
             Err(Not::PortsRefused) => {
                 self.run.report.info("databases start and stop without a password now; nginx still asks at every start");
@@ -192,10 +221,17 @@ impl Work<'_> {
     // ── what a version up to 2.6 started as root ────────────────────────────
 
     /// Only the administrator can end them; from now on they run as the user. What comes back is what ran.
-    pub fn end_servers_of_root(&mut self) -> Result<Vec<String>, Failed> {
+    /// `stays`: nginx has to come back after it, so its settings have to be good now.
+    pub fn end_servers_of_root(&mut self, stays: bool) -> Result<Vec<String>, Failed> {
         let was = unix::servers_of_root(&self.ctx.home);
         if was.is_empty() {
             return Ok(was);
+        }
+        if stays && was.iter().any(|k| k == "nginx") {
+            if let Some(why) = nginx_complaint(&self.ctx.home, &self.run.computer.nginx) {
+                self.run.report.no(why);
+                return self.run.refuse("a site's nginx config has an error — fix it first; until then everything runs on as it is").map(|()| was);
+            }
         }
         self.run.report.info("nginx, Apache and PHP run as you from now on, not as the administrator any more — this needs your password once");
         let _ = self.ports_on();
@@ -208,7 +244,8 @@ impl Work<'_> {
         own_files(&self.ctx.home);
         Ok(was)
     }
-    pub fn start_again(&mut self, keys: &[String]) {
+    pub fn start_again(&mut self, keys: &[String]) -> Done {
+        let mut all = Ok(());
         for key in keys {
             let done = match key.as_str() {
                 "nginx" => self.nginx_start(),
@@ -216,10 +253,12 @@ impl Work<'_> {
                 _ => self.php_start(key),
             };
             if done.is_err() {
-                self.run.report.warn(format!("{key} did not start again — bhserve start {key}"));
+                self.run.report.no(format!("{key} did not start again — bhserve start {key}"));
+                all = done;
             }
         }
         self.show();
+        all
     }
 
     // ── starting and stopping ───────────────────────────────────────────────
@@ -239,10 +278,7 @@ impl Work<'_> {
         if self.state.is_running_now("nginx") {
             return None; // which says so
         }
-        if let Err(why) = self.nginx_files() {
-            return Some(self.run.refuse(why));
-        }
-        Some(self.asked(&[task(&["web", "start"])]))
+        Some(self.web_with_admin())
     }
 
     /// systemd, where this user may; as root always.
@@ -257,9 +293,14 @@ impl Work<'_> {
             _ => Direct::Failed,
         }
     }
-    fn service_task(&mut self, action: &str, key: &str) -> Task {
-        let sites = if key == "openlitespeed" && action == "start" { self.ols_task() } else { Vec::new() };
-        if sites.len() > 2 { sites } else { task(&["service", action, key]) }
+    /// OpenLiteSpeed gets the list of its sites first. Without any that ends it, so it is started after.
+    fn service_tasks(&mut self, action: &str, key: &str) -> Result<Vec<Task>, String> {
+        let one = task(&["service", action, key]);
+        if key != "openlitespeed" || action != "start" {
+            return Ok(vec![one]);
+        }
+        let sites = self.ols_task()?;
+        Ok(if sites.len() > 2 { vec![sites] } else { vec![sites, one] })
     }
 
     /// Several at once, and one question for those that need it. Who failed is told when its turn comes.
@@ -272,9 +313,21 @@ impl Work<'_> {
                 Direct::Failed => self.permit.failed.push(key.clone()),
             }
         }
-        let all: Vec<Task> = asking.iter().map(|k| self.service_task(action, k)).collect();
+        let (mut all, mut whose) = (Vec::new(), Vec::new());
+        for key in asking {
+            match self.service_tasks(action, &key) {
+                Ok(tasks) => {
+                    whose.extend(tasks.iter().map(|_| key.clone()));
+                    all.extend(tasks);
+                }
+                Err(why) => {
+                    self.run.report.warn(format!("{key}: {why}"));
+                    self.permit.failed.push(key);
+                }
+            }
+        }
         let good = self.ask_each(&all, false);
-        self.permit.failed.extend(asking.into_iter().zip(good).filter(|(_, good)| !good).map(|(k, _)| k));
+        self.permit.failed.extend(whose.into_iter().zip(good).filter(|(_, good)| !good).map(|(k, _)| k));
     }
 
     /// Everything "start all" needs the administrator for, before it starts: one question, not one per server.
@@ -288,15 +341,18 @@ impl Work<'_> {
     }
 
     pub fn linux_control(&mut self, action: &str, key: &str) -> Done {
-        if !self.permit.failed.iter().any(|k| k == key) {
+        if !self.permit.gone_wrong(key) {
             let mut done = self.direct(action, key);
             // The first start sets it up for all that follow; a stop alone is not worth a change of the system.
             if matches!(done, Direct::NotAllowed) && action != "stop" && key != "openlitespeed" && self.can_be_set_up() && matches!(self.ports_on(), Ok(()) | Err(Not::PortsRefused)) {
                 done = self.direct(action, key);
             }
             if matches!(done, Direct::NotAllowed) {
-                let one = self.service_task(action, key);
-                done = if self.ask_each(&[one], false) == [true] { Direct::Good } else { Direct::Failed };
+                let all = match self.service_tasks(action, key) {
+                    Ok(all) => all,
+                    Err(why) => return self.run.refuse(format!("{key}: {why}")),
+                };
+                done = if self.ask_each(&all, false).iter().all(|good| *good) { Direct::Good } else { Direct::Failed };
             }
             if matches!(done, Direct::Good) || (action == "stop" && !self.permit.no && until(Duration::from_secs(5), || !self.state.service_runs(key))) {
                 return Ok(());
@@ -323,9 +379,9 @@ impl Work<'_> {
 
     /// After a change of a site: its name leads here, and nginx knows it.
     fn web_follows(&mut self) -> Done {
-        let was = self.end_servers_of_root()?;
-        self.start_again(&was);
-        let named = self.names();
+        let was = self.end_servers_of_root(true)?;
+        let back = self.start_again(&was);
+        let named = self.names().and(back);
         if self.state.is_running_now("nginx") {
             self.step(|w| w.run.nginx_reload())?;
             // It answers from the old settings for a moment: a site opened at once got another site's certificate.
@@ -342,8 +398,8 @@ impl Work<'_> {
     /// What has to change so that the names of all sites lead to this computer.
     fn name_tasks(&self, more: &[String]) -> Result<Vec<Task>, String> {
         let mut want: Vec<String> = more.to_vec();
-        for (name, text) in self.state.site_texts() {
-            want.extend(server_names(&text.ok_or_else(|| format!("the site {name} can't be read"))?));
+        for (_, text) in self.state.site_texts()? {
+            want.extend(server_names(&text));
         }
         want.sort();
         want.dedup();
@@ -367,7 +423,7 @@ impl Work<'_> {
                 self.run.report.warn(format!("/etc/hosts was left as it is: {why}"));
                 Err(Failed)
             }
-            Ok(all) => self.asked(&all).inspect_err(|_| self.run.report.warn("the names of the sites do not lead to this computer yet — try again with: bhserve dns")),
+            Ok(all) => self.asked(&all).inspect_err(|_| self.run.report.no("/etc/hosts does not have the names of your sites as they are now, so a new one won't open yet — try again with: bhserve dns")),
         }
     }
 
@@ -377,7 +433,7 @@ impl Work<'_> {
             Ok(all) => all,
             Err(why) => return self.run.refuse(why),
         };
-        if system_file(DNSMASQ).exists() {
+        if [DNSMASQ, RESOLVED].iter().any(|f| system_file(f).exists()) {
             all.retain(|t| t.first().is_some_and(|w| w != "dns"));
             all.push(task(&["dns", "off"]));
         }
@@ -451,10 +507,16 @@ impl Work<'_> {
     // ── OpenLiteSpeed ───────────────────────────────────────────────────────
 
     /// `ols sites` with all of its sites: name, names in the browser, folder, PHP.
-    fn ols_task(&mut self) -> Task {
+    fn ols_task(&mut self) -> Result<Task, String> {
+        if !self.usual_folder() {
+            return Err("OpenLiteSpeed only works with BHServe's usual folder (~/.bhserve)".into());
+        }
         let mut all = task(&["ols", "sites"]);
-        for (name, text) in self.state.site_texts() {
-            let Some(site) = text.map(|t| SiteFile::parse(&t)).filter(|s| s.server == "ols") else { continue };
+        for (name, text) in self.state.site_texts()? {
+            let site = SiteFile::parse(&text);
+            if site.server != "ols" {
+                continue;
+            }
             let names: Vec<String> = std::iter::once(site.domain).chain(site.aliases).filter(|n| tasks::is_domain(n)).collect();
             let php = if site.php == "php" { self.state.default_php() } else { site.php };
             let one = [name.clone(), names.join(","), site.root, php_label(&php).to_string()];
@@ -462,17 +524,23 @@ impl Work<'_> {
             if tasks::parse(tasks::System::Linux, &[&task(&["ols", "sites"])[..], &one[..]].concat()).is_ok() {
                 all.extend(one);
             } else {
-                self.run.report.warn(format!("{name}: OpenLiteSpeed can't serve a site with this name or folder (no spaces or special characters)"));
+                self.run.report.warn(format!("{name}: {}", tasks::NOT_FOR_OLS));
             }
         }
-        all
+        Ok(all)
     }
     fn ols_sites(&mut self) -> Done {
         if !self.state.is_installed("openlitespeed") {
             return Ok(());
         }
-        let all = self.ols_task();
-        self.asked(&[all])
+        match self.ols_task() {
+            Ok(all) => self.asked(&[all]),
+            Err(why) => self.run.refuse(format!("OpenLiteSpeed was left as it is: {why}")),
+        }
+    }
+    /// The administrator's half only knows `~/.bhserve`: nobody can lead it to another folder.
+    fn usual_folder(&self) -> bool {
+        self.ctx.home == user_home().join(".bhserve")
     }
 
     // ── packages ────────────────────────────────────────────────────────────
@@ -497,7 +565,8 @@ impl Work<'_> {
 
     fn linux_install(&mut self, keys: &[&str]) -> Done {
         // MariaDB and MySQL can't be there both, and MongoDB is only for those who want it.
-        let everything: Vec<String> = self.state.keys().into_iter().filter(|k| k != "mysql" && k != "mongodb").collect();
+        let mysql = self.state.is_installed("mysql");
+        let everything: Vec<String> = self.state.keys().into_iter().filter(|k| k != "mysql" && k != "mongodb" && !(k == "mariadb" && mysql)).collect();
         let keys: Vec<&str> = if keys == ["all"] { everything.iter().map(String::as_str).collect() } else { keys.to_vec() };
         let (mut keys, _) = self.wanted(&keys, false);
         keys.retain(|key| {
@@ -510,12 +579,17 @@ impl Work<'_> {
             !done
         });
         let mut all: Vec<Task> = keys.iter().map(|k| task(&["package", "install", k])).collect();
-        if keys.iter().any(|k| k == "mkcert") {
+        let trust = keys.iter().any(|k| k == "mkcert");
+        if trust {
             all.push(task(&["trust"]));
         }
         let good = self.ask_each(&all, true);
         self.look_again();
         let mut done = Ok(());
+        if trust && good.last() != Some(&true) {
+            self.run.report.no("this computer does not trust BHServe's certificates yet, so browsers will warn — try again with: bhserve secure <site>");
+            done = Err(Failed);
+        }
         for (key, good) in keys.iter().zip(&good) {
             if !good || !self.state.is_installed(key) {
                 if *good {
@@ -593,11 +667,19 @@ impl Work<'_> {
     fn linux_uninstall(&mut self, keys: &[&str]) -> Done {
         let (keys, _) = self.wanted(keys, true);
         let mut stopped = Vec::new();
+        // What still belongs to root can't be stopped by the user. The rest of it comes back at once.
+        let was = self.end_servers_of_root(false)?;
+        let (going, staying): (Vec<String>, Vec<String>) = was.into_iter().partition(|k| keys.contains(k));
+        let back = self.start_again(&staying);
+        stopped.extend(going);
         for key in &keys {
             // Ours end here; those of the system are ended by their packages.
             let runs = if key.starts_with("php@") { self.state.php_running(key) } else { matches!(key.as_str(), "nginx" | "httpd") && self.state.is_running_now(key) };
             if runs {
-                self.stop_one(key)?;
+                if self.stop_one(key).is_err() {
+                    let _ = self.start_again(&stopped);
+                    return self.run.refuse(format!("nothing was uninstalled: {key} does not stop"));
+                }
                 stopped.push(key.clone());
             }
         }
@@ -606,8 +688,8 @@ impl Work<'_> {
         self.look_again();
         // Still there: it runs again as before.
         stopped.retain(|k| self.state.is_installed(k));
-        self.start_again(&stopped);
-        if good.iter().all(|g| *g) { Ok(()) } else { Err(Failed) }
+        let again = self.start_again(&stopped);
+        if good.iter().all(|g| *g) { back.and(again) } else { Err(Failed) }
     }
 
     // ── PHP ─────────────────────────────────────────────────────────────────
@@ -647,7 +729,7 @@ impl Work<'_> {
     // ── start with the computer ─────────────────────────────────────────────
 
     fn with_the_computer(&mut self, on: bool) -> Done {
-        if on && self.ctx.home != user_home().join(".bhserve") {
+        if on && !self.usual_folder() {
             return self.run.refuse(format!("only the usual folder can start with the computer: {}", user_home().join(".bhserve").display()));
         }
         self.asked(&[task(&["boot", if on { "on" } else { "off" }])])?;
@@ -768,12 +850,15 @@ impl Work<'_> {
         if o.tools.contains(&"mailpit") {
             parts.push(("mailpit", vec![task(&["package", "install", "mailpit"])], true));
         }
-        let boot = o.boot || starts_with_computer();
+        // Another folder can't start with the computer: said at its step, all else is done.
+        let boot = self.usual_folder() && (o.boot || starts_with_computer());
         if boot {
             parts.push(("boot", vec![task(&["boot", if o.boot { "on" } else { "off" }])], true));
         }
 
         let Ok(screen) = Screen::into_file(&log) else { return self.run.refuse(format!("{} can't be written", log.display())) };
+        // The app waits for a log that is not the one from before, even if all goes the same way again.
+        println!("@@setup {} {}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis()));
         if let Some(kept) = kept {
             println!("{kept} is already installed — keeping it");
         }
@@ -783,7 +868,9 @@ impl Work<'_> {
         let last = |n: usize| owner.get(n) != owner.get(n + 1);
         let first = |n: usize| n == 0 || owner.get(n - 1) != owner.get(n);
         let mut begun = false;
-        let mut bad = vec![false; parts.len()];
+        // Only what was said to be done is done: the administrator's half can end in the middle.
+        let mut left: Vec<usize> = parts.iter().map(|(_, tasks, _)| tasks.len()).collect();
+        let mut told = vec![false; parts.len()];
         let asked = self.ask_with(&all, None, &mut |e| match e {
             // Before the first one begins, only a refusal has something to say.
             Event::Text(t) if begun => admin::show(t),
@@ -796,17 +883,22 @@ impl Work<'_> {
             }
             Event::Ended(n, good) => {
                 let Some((i, (key, _, later))) = owner.get(n - 1).and_then(|i| Some((*i, parts.get(*i)?))) else { return };
-                if let Some(b) = bad.get_mut(i) {
-                    *b |= !good;
-                    if last(n - 1) && (*b || !later) {
-                        steps.end(key, !*b);
-                    }
+                let (Some(left), Some(told)) = (left.get_mut(i), told.get_mut(i)) else { return };
+                *left -= usize::from(good && *left > 0);
+                if last(n - 1) && (*left > 0 || !later) {
+                    *told = true;
+                    steps.end(key, *left == 0);
                 }
             }
         });
         if !begun {
             steps.screen.back();
             return asked.map_err(|_| Failed);
+        }
+        for (((key, ..), left), told) in parts.iter().zip(&left).zip(&told) {
+            if *left > 0 && !told {
+                steps.end(key, false);
+            }
         }
         self.permit.ports = Some(if steps.failed.iter().any(|k| k == "nopassword") { asked } else { Ok(()) });
         self.look_again();
@@ -815,17 +907,18 @@ impl Work<'_> {
         // From here on everything is the user's.
         let done = |steps: &Steps, key: &str| !steps.failed.iter().any(|k| k == key);
         if done(&steps, "web") {
-            if o.web == "apache" {
-                let _ = self.enable("httpd", true);
-            }
-            self.old_now(&["config", "set", "default_web", o.web]);
+            let on = o.web != "apache" || self.enable("httpd", true).is_ok();
+            let good = self.old_now(&["config", "set", "default_web", o.web]) && on;
+            self.not_saved(&mut steps, "web", good);
         }
         if done(&steps, "php") {
-            let _ = self.enable(&php, true);
-            self.old_now(&["config", "set", "default_php", &php]);
+            let on = self.enable(&php, true).is_ok();
+            let good = self.old_now(&["config", "set", "default_php", &php]) && on;
+            self.not_saved(&mut steps, "php", good);
         }
         if db != "none" && done(&steps, "db") {
-            let _ = self.enable(db, true); // "start all" starts MySQL only when it was chosen
+            let good = self.enable(db, true).is_ok(); // "start all" starts MySQL only when it was chosen
+            self.not_saved(&mut steps, "db", good);
         }
         self.reread();
         if done(&steps, "https") {
@@ -849,6 +942,10 @@ impl Work<'_> {
         if boot && done(&steps, "boot") {
             let good = self.at_the_login(o.boot).is_ok() && self.old_now(&["config", "set", "autostart", if o.boot { "true" } else { "false" }]);
             self.finish(&mut steps, "boot", good);
+        } else if o.boot && !boot {
+            steps.begin("boot");
+            self.run.report.no("only BHServe's usual folder (~/.bhserve) can start with the computer");
+            self.finish(&mut steps, "boot", false);
         }
         steps.screen.back();
         if !steps.failed.is_empty() {
@@ -856,6 +953,12 @@ impl Work<'_> {
         }
         self.run.report.ok("BHServe is ready — add your first site");
         Ok(())
+    }
+    /// The step was called done when its packages were there. It was not, when its settings could not be saved.
+    fn not_saved(&mut self, steps: &mut Steps, key: &str, good: bool) {
+        if !good {
+            self.finish(steps, key, false);
+        }
     }
     fn finish(&mut self, steps: &mut Steps, key: &str, good: bool) {
         self.show();

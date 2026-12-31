@@ -198,6 +198,7 @@ pub fn unit(key: &str) -> Option<&'static str> {
     })
 }
 
+pub const NOT_FOR_OLS: &str = "OpenLiteSpeed can't serve a site with this name, folder or PHP version (no spaces or special characters, PHP 7.4 or newer)";
 /// Name, names in the browser (with commas), folder, PHP. The folder stands in a settings file: only signs that mean
 /// nothing there.
 fn ols_site(words: &[&str]) -> Option<OlsSite> {

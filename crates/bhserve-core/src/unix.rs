@@ -436,9 +436,15 @@ impl State<'_> {
         keys.dedup();
         keys
     }
-    /// The sites that are switched on: name, and nginx's file. None: it can't be read.
-    pub fn site_texts(&self) -> Vec<(String, Option<String>)> {
-        files(&self.home.join("nginx/sites"), ".conf").into_iter().map(|(name, file)| (name, read(file))).collect()
+    /// The files of all sites that are switched on, or why this list would not be complete: whatever is made from it would
+    /// lose the sites that are missing.
+    pub fn site_texts(&self) -> Result<Vec<(String, String)>, String> {
+        let folder = self.home.join("nginx/sites");
+        match std::fs::read_dir(&folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{} can't be read: {e}", folder.display())),
+            _ => {}
+        }
+        files(&folder, ".conf").into_iter().map(|(name, file)| read(file).map(|t| (name.clone(), t)).ok_or_else(|| format!("the site {name} can't be read"))).collect()
     }
     /// The program that serves this version's sites.
     pub fn php_server(&self, key: &str) -> PathBuf {

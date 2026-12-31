@@ -5,9 +5,11 @@
 E=/usr/lib/bhserve/engine/bhserve
 UNIT=/etc/systemd/system/bhserve.service
 PORTS=/etc/sysctl.d/60-bhserve.conf
+# The unit starts the engine, or bhserve-admin, which starts it as the user.
+ours(){ [ -f "$UNIT" ] && grep -Eq '^ExecStart=.*/usr/lib/bhserve/(engine/bhserve|bhserve-admin) ' "$UNIT"; }
 [ -x "$E" ] || exit 0
 uid=""; home=""
-if [ -f "$UNIT" ] && grep -q "$E" "$UNIT"; then
+if ours; then
   uid="$(sed -n 's/^Environment=BHSERVE_OWNER_UID=\([0-9][0-9]*\)$/\1/p' "$UNIT" | head -1)"
   home="$(sed -n 's/^Environment=BHSERVE_HOME=\(\/.*\)$/\1/p' "$UNIT" | head -1)"
 fi
@@ -23,7 +25,7 @@ RUNS='^nginx: master process .*/\.bhserve/nginx/nginx\.conf|^php-fpm: master pro
 pkill -TERM -f "$RUNS" >/dev/null 2>&1 || true
 for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$RUNS" >/dev/null 2>&1 || break; sleep 0.5; done
 # Whatever the engine could not do: nothing may point to a program that is gone.
-if [ -f "$UNIT" ] && grep -q "$E" "$UNIT"; then systemctl disable bhserve.service >/dev/null 2>&1 || true; rm -f "$UNIT"; fi
+if ours; then systemctl disable bhserve.service >/dev/null 2>&1 || true; rm -f "$UNIT"; fi
 if [ -f /etc/systemd/system/bhserve-ols-watch.service ]; then
   systemctl disable --now bhserve-ols-watch.service >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/bhserve-ols-watch.service

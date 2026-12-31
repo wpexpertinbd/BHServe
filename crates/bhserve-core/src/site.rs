@@ -61,10 +61,15 @@ pub fn uses_bare_php(text: &str) -> bool {
 }
 
 /// Written out as nginx compares it: labels of a-z, 0-9 and inner hyphens, at least two.
+/// Only for a new site: one that is there already can still be changed and removed.
+pub fn not_too_long(name: &str) -> Result<(), String> {
+    if name.len() <= 180 && name.split('.').all(|l| l.len() <= 63) { Ok(()) } else { Err("this site name is too long: at most 63 characters between two dots".into()) }
+}
 pub fn valid_host(host: &str) -> bool {
     let inner = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let label = |l: &str| l.bytes().next().is_some_and(inner) && l.bytes().last().is_some_and(inner) && l.bytes().all(|b| inner(b) || b == b'-');
-    host.contains('.') && host.split('.').all(label)
+    // As long as DNS allows: the hosts file and dnsmasq take no more.
+    host.len() <= 253 && host.contains('.') && host.split('.').all(|l| l.len() <= 63 && label(l))
 }
 
 /// "https://some-words.trycloudflare.com". Cloudflare's own `api.` is in its error messages.

@@ -95,8 +95,13 @@ function Get-Files {
 }
 function Get-Page($scheme, $name) {
     $port = (Get-Content "$h\config\bhserve.json" -Raw | ConvertFrom-Json)."${scheme}_port"; $page = "$Work\$Side\page.txt"
-    Remove-Item $page -ErrorAction SilentlyContinue
-    $code = & curl.exe -s -m 20 --ssl-no-revoke --resolve "${name}:${port}:127.0.0.1" -o $page -w "%{http_code}" "${scheme}://${name}:${port}/"
+    # nginx for Windows can refuse a connection for a moment while it reads its settings again: 000 is no answer yet.
+    foreach ($try in 1..8) {
+        Remove-Item $page -ErrorAction SilentlyContinue
+        $code = & curl.exe -s -m 20 --ssl-no-revoke --resolve "${name}:${port}:127.0.0.1" -o $page -w "%{http_code}" "${scheme}://${name}:${port}/"
+        if ($code -ne "000") { break }
+        Start-Sleep -Milliseconds 250
+    }
     if ((Test-Path $page) -and (Select-String $page -Pattern "Welcome to Your New Site" -Quiet)) { "$code our page" } else { "$code another page" }
 }
 

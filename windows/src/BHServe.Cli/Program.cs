@@ -248,7 +248,8 @@ try
         case "help" or "-h" or "--help": Usage(); break;
         default: Usage(); return 1;
     }
-    return 0;
+    foreach (var why in engine.NotDone) Console.Error.WriteLine($"  ✗ {why}");
+    return engine.NotDone.Count > 0 ? 1 : 0;
 }
 catch (BhException ex)
 {

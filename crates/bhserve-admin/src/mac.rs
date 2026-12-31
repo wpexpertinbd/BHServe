@@ -13,7 +13,7 @@ use std::ffi::CString;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ pub fn one(who: &Who, task: &Task) -> Done {
     match task {
         Task::PortsOn(Some((http, https))) => ports_on(who, *http, *https),
         Task::PortsOff => {
-            ports_away();
+            ports_away()?;
             root_nginx_away(who)?;
             old_rule_away()?;
             ok("ports 80 and 443 are no longer passed on to nginx");
@@ -48,21 +48,38 @@ fn daemon() -> String {
     )
 }
 /// pf itself stays on: something else may rely on it by now.
-fn ports_away() {
+fn ports_away() -> Done {
     quiet("launchctl", &["bootout", &format!("system/{LABEL}")]);
-    for f in [DAEMON, RULES] {
-        let _ = remove(f);
-    }
+    let files = [DAEMON, RULES].map(remove);
     for what in ["nat", "rules"] {
         quiet("pfctl", &["-q", "-a", ANCHOR, "-F", what]);
+    }
+    files.into_iter().collect::<Result<Vec<_>, _>>()?;
+    if in_use() > 0 {
+        return no("macOS still passes the ports on: its firewall did not take the change. A restart of the Mac ends it");
+    }
+    Ok(())
+}
+/// The ports that were passed on until now, again: a change that failed must not take away what worked.
+fn as_before(old: Option<String>, want: &str) {
+    match old.filter(|t| t != want && lines(t) > 0) {
+        Some(t) if write(RULES, t.as_bytes(), 0o644).is_ok() => {
+            quiet("sh", &["-c", &load()]);
+            quiet("launchctl", &["bootstrap", "system", DAEMON]);
+        }
+        _ => {
+            let _ = ports_away();
+        }
     }
 }
 fn lines(text: &str) -> usize {
     text.lines().filter(|l| l.starts_with("rdr ") || l.starts_with("block ")).count()
 }
+fn in_use() -> usize {
+    lines(&["nat", "rules"].map(|w| asked("pfctl", &["-a", ANCHOR, "-s", w]).0).concat())
+}
 fn loaded(want: &str) -> bool {
-    let now = ["nat", "rules"].map(|w| asked("pfctl", &["-a", ANCHOR, "-s", w]).0).concat();
-    lines(&now) == lines(want)
+    in_use() == lines(want)
 }
 
 fn ports_on(who: &Who, http: u16, https: u16) -> Done {
@@ -70,23 +87,27 @@ fn ports_on(who: &Who, http: u16, https: u16) -> Done {
     if lines(&want) == 0 {
         // Ports the user may open anyway.
         if Path::new(RULES).exists() {
-            ports_away();
+            ports_away()?;
         }
     } else if !(read(RULES).as_deref() == Some(want.as_str()) && Path::new(DAEMON).is_file() && loaded(&want)) {
         title(format!("Letting nginx run as {} instead of root", who.name));
+        let before = read(RULES);
         write(RULES, want.as_bytes(), 0o644)?;
-        write(DAEMON, daemon().as_bytes(), 0o644)?;
+        if let Err(e) = write(DAEMON, daemon().as_bytes(), 0o644) {
+            as_before(before, &want);
+            return Err(e);
+        }
         quiet("launchctl", &["bootout", &format!("system/{LABEL}")]);
         quiet("sh", &["-c", &load()]);
         quiet("launchctl", &["bootstrap", "system", DAEMON]);
         for port in [http, https].into_iter().filter(|p| *p < 1024) {
             if !arrives(who, port) {
-                ports_away();
+                as_before(before, &want);
                 return no(format!("port {port} can't be passed on here: another program uses port {}, or a VPN or firewall app blocks it. Close that program and try again, or choose other ports in the settings (8080 and 8443, say)", PASSED + port));
             }
         }
         if !quiet("launchctl", &["print", &format!("system/{LABEL}")]) {
-            ports_away();
+            as_before(before, &want);
             return no("macOS did not take the port service");
         }
         ok(format!("ports are passed on to nginx, which runs as {}", who.name));
@@ -209,12 +230,18 @@ fn old_dns_away() -> Done {
 }
 /// `sudo brew services` had made Homebrew's dnsmasq root's, and Homebrew can't update it then.
 fn keg_back(who: &Who) {
-    for link in ["/opt/homebrew/opt/dnsmasq", "/usr/local/opt/dnsmasq"] {
-        let Ok(keg) = std::fs::canonicalize(link) else { continue };
+    for homebrew in ["/opt/homebrew", "/usr/local"] {
+        let Some(keg) = keg(Path::new(homebrew)) else { continue };
         if give_back(&keg, who, 0) > 0 {
             ok(format!("Homebrew's dnsmasq belongs to {} again", who.name));
         }
     }
+}
+/// The link is the user's, and could lead to `/etc`: only a folder of Homebrew's dnsmasq itself counts.
+fn keg(homebrew: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(homebrew.join("opt/dnsmasq")).ok()?;
+    let version = real.strip_prefix(homebrew.join("Cellar/dnsmasq")).ok()?;
+    (version.components().count() == 1).then_some(real)
 }
 /// The user can change this folder while we look at it. So every file is opened without following any link on the way, and
 /// looked at when it is open: one that has a second name somewhere (`/etc/sudoers`, say) is left alone.
@@ -271,6 +298,20 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         assert!(good, "{said}");
         assert_eq!(command.trim_end(), load());
+    }
+
+    #[test]
+    fn only_homebrews_own_dnsmasq_goes_back() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("bhserve-keg-link-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Cellar/dnsmasq/2.91/sbin")).unwrap();
+        std::fs::create_dir_all(d.join("Cellar/other/1")).unwrap();
+        std::fs::create_dir_all(d.join("opt")).unwrap();
+        for (to, good) in [("../Cellar/dnsmasq/2.91", true), ("/private/etc", false), ("../Cellar/other/1", false), ("../Cellar/dnsmasq", false), ("../Cellar/dnsmasq/2.91/sbin", false), ("../Cellar/dnsmasq/2.91/../../../..", false)] {
+            let _ = std::fs::remove_file(d.join("opt/dnsmasq"));
+            std::os::unix::fs::symlink(to, d.join("opt/dnsmasq")).unwrap();
+            assert_eq!(keg(&d).is_some(), good, "{to}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
