@@ -1,7 +1,6 @@
 #!/bin/bash
-# Build the Tauri BHServe.app for a macOS release into macos/dist/BHServe.app (same place and
-# identity as the SwiftUI build, so macos/make-dist.sh packages it into the same branded .pkg/.dmg).
-# Run from anywhere: app/scripts/build-mac.sh   (macos/make-dist.sh --tauri calls it)
+# Build BHServe.app for a macOS release into macos/dist/. macos/make-dist.sh calls it and makes the .pkg and .dmg.
+# Run from anywhere: app/scripts/build-mac.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."            # app/
 ROOT="$(cd .. && pwd)"

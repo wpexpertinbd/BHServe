@@ -68,11 +68,19 @@ mod versions;
 #[cfg(unix)]
 mod vhost;
 #[cfg(windows)]
+mod win_all;
+#[cfg(windows)]
+mod win_app_commands;
+#[cfg(windows)]
+mod win_commands;
+#[cfg(windows)]
 mod win_db;
+#[cfg(windows)]
+mod win_follow;
 #[cfg(windows)]
 mod win_get;
 #[cfg(windows)]
-mod win_all;
+mod win_install;
 #[cfg(windows)]
 mod win_php;
 #[cfg(any(windows, test))]
@@ -88,11 +96,15 @@ mod win_run;
 #[cfg(windows)]
 mod win_servers;
 #[cfg(windows)]
+mod win_site_commands;
+#[cfg(windows)]
 mod win_sites;
 #[cfg(any(windows, test))]
 mod win_sources;
 #[cfg(any(windows, test))]
 mod win_text;
+#[cfg(any(windows, test))]
+mod win_words;
 #[cfg(windows)]
 mod windows;
 
@@ -165,30 +177,18 @@ fn moved(ctx: &Ctx, args: &[String]) -> bool {
     let verb = args.first().map(String::as_str).unwrap_or_default();
     #[cfg(unix)]
     return !unix::is_foreign_root(&ctx.home) && matches!(verb, "api" | "logs" | "status" | "doctor");
-    // On Windows `doctor` also repairs, and `status` is only for the terminal, which still uses bhserve.exe.
+    // On Windows `doctor` also repairs, and `status` is only for the terminal: both are in win_commands.rs.
     #[cfg(windows)]
     return matches!((ctx, verb), (_, "api" | "logs"));
 }
 
-/// Steps of the commands that are still in C# (bhserve.exe asks for them). None: not known here.
-#[cfg(windows)]
-pub fn step(ctx: &Ctx, kind: &str, args: &[String]) -> Option<Output> {
-    match kind {
-        "_files" => win_sites::run(ctx, args),
-        "_db" => win_db::run(ctx, args),
-        "_run" => win_run::run(ctx, args),
-        "_get" => win_get::run(ctx, args),
-        _ => None,
-    }
-}
-
-/// A command that changes something, done from the first word to the last (see `commands.rs`): its exit code. Only as a
-/// program of its own, never inside the app. It prints by itself. None: [`read`] answers it.
+/// A command that changes something, done from the first word to the last (see `commands.rs`, `win_commands.rs`): its exit
+/// code. Only as a program of its own, never inside the app. It prints by itself. None: [`read`] answers it.
 pub fn act(ctx: &Ctx, args: &[String]) -> Option<i32> {
     #[cfg(unix)]
     return commands::run(ctx, args);
     #[cfg(windows)]
-    return win_all::run(ctx, args);
+    return win_commands::run(ctx, args);
 }
 
 /// The user signs out or turns the computer off: stop all servers, in the few seconds there are. For the app itself: Windows

@@ -8,7 +8,7 @@
   #error Pass /DMyAppVersion=<version>
 #endif
 #ifndef Stage
-  #error Pass /DStage=<folder with BHServe.App.exe, bhserve.exe, bhserve-engine.exe, bhserve-admin.exe>
+  #error Pass /DStage=<folder with BHServe.App.exe, bhserve.exe, bhserve-admin.exe>
 #endif
 #define MyAppName "BHServe"
 #define MyAppPublisher "BiswasHost"
@@ -35,7 +35,7 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible arm64
 ArchitecturesInstallIn64BitMode=x64compatible arm64
 WizardStyle=modern
-SetupIconFile=..\..\windows\src\BHServe.Desktop\Assets\AppIcon.ico
+SetupIconFile=..\..\macos\icon\AppIcon.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 ; The tray GUI hides-to-tray when asked to close, which fools Windows' Restart Manager (it sees the
 ; window vanish, assumes the app closed, but the process is still alive and holding BHServe.App.exe /
@@ -56,8 +56,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "addtopath"; Description: "Add the bhserve CLI to PATH"; GroupDescription: "Command line:"
 
 [Files]
-; The Tauri GUI (renamed to BHServe.App.exe), the engine CLI bhserve.exe (self-contained .NET) with
-; bhserve-engine.exe, bhserve-admin.exe (the only one that runs as administrator), plus the WebView2 bootstrapper.
+; The app (BHServe.App.exe), the commands (bhserve.exe) and bhserve-admin.exe, the only one that runs as administrator;
+; plus the WebView2 bootstrapper.
 Source: "{#Stage}\*"; DestDir: "{app}"; Excludes: "MicrosoftEdgeWebview2Setup.exe,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Stage}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsWebView2
 
@@ -67,6 +67,27 @@ Type: files; Name: "{app}\bhserve-elevate.exe"
 Type: files; Name: "{app}\bhserve-elevate.dll"
 Type: files; Name: "{app}\bhserve-elevate.deps.json"
 Type: files; Name: "{app}\bhserve-elevate.runtimeconfig.json"
+; Up to 2.7 bhserve.exe was a .NET program that asked bhserve-engine.exe. Now it is that program itself: .NET goes.
+Type: files; Name: "{app}\bhserve-engine.exe"
+Type: files; Name: "{app}\bhserve.dll"
+Type: files; Name: "{app}\bhserve.deps.json"
+Type: files; Name: "{app}\bhserve.runtimeconfig.json"
+Type: files; Name: "{app}\BHServe.Core.dll"
+Type: files; Name: "{app}\System.*.dll"
+Type: files; Name: "{app}\Microsoft.CSharp.dll"
+Type: files; Name: "{app}\Microsoft.DiaSymReader.Native.*.dll"
+Type: files; Name: "{app}\Microsoft.VisualBasic*.dll"
+Type: files; Name: "{app}\Microsoft.Win32.*.dll"
+Type: files; Name: "{app}\System.dll"
+Type: files; Name: "{app}\WindowsBase.dll"
+Type: files; Name: "{app}\clr*.dll"
+Type: files; Name: "{app}\coreclr.dll"
+Type: files; Name: "{app}\createdump.exe"
+Type: files; Name: "{app}\hostfxr.dll"
+Type: files; Name: "{app}\hostpolicy.dll"
+Type: files; Name: "{app}\mscor*.dll"
+Type: files; Name: "{app}\msquic.dll"
+Type: files; Name: "{app}\netstandard.dll"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
@@ -101,8 +122,8 @@ begin
   Result := '';
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BHServe.App.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
   for i := 1 to 240 do begin
-    // findstr ends with 0 when one is in the list. bhserve.exe too: it works between two calls of the engine. And
-    // bhserve-admin.exe, which may be installing a part of Windows for it.
+    // findstr ends with 0 when one is in the list. bhserve-engine.exe is from up to 2.7; bhserve-admin.exe may be
+    // installing a part of Windows.
     if not Exec(ExpandConstant('{sys}\cmd.exe'), ExpandConstant('/c {sys}\tasklist.exe /NH /FI "IMAGENAME eq bhserve*" | {sys}\findstr.exe /I /B "bhserve.exe bhserve-engine.exe bhserve-admin.exe"'), ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then Break;
     Sleep(500);
   end;

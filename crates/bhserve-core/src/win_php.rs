@@ -143,7 +143,7 @@ impl Run {
     // ── ionCube ─────────────────────────────────────────────────────────────
 
     /// The loader files PHP is told to use; empty: no ionCube here.
-    fn loaders(&self, version: &str) -> Vec<String> {
+    pub fn loaders(&self, version: &str) -> Vec<String> {
         let own = self.php_exe(version).map(|e| e.with_file_name("php.ini"));
         let more = fs::read_dir(self.home("php/conf.d").join(version)).into_iter().flatten().flatten().map(|f| f.path());
         let all = own.into_iter().chain(more.filter(|p| p.extension().is_some_and(|e| e == "ini")));
@@ -198,12 +198,11 @@ impl Run {
     }
 
     /// Every active version that should have ionCube gets it: a missing file is downloaded again, workers without it are
-    /// replaced, a few times. True: all is well now.
-    pub fn php_heal(&mut self, tries: u32) -> Result<(bool, String), String> {
+    /// replaced once.
+    pub fn php_heal(&mut self) -> Done {
         // Two at once would end each other's workers.
         let _one = files::lock(&self.m.home, "php-heal.lock").map_err(|e| format!("another repair can't be waited for: {e}"))?;
         let mut said = Vec::new();
-        let mut all_good = true;
         for version in self.active_php() {
             let named = self.loaders(&version);
             if self.php_exe(&version).is_none() || named.is_empty() {
@@ -218,10 +217,7 @@ impl Run {
                 self.unlock();
             }
             let mut good = self.has_ioncube(&version);
-            for _ in 0..tries {
-                if good || crate::win_all::windows_is_ending() {
-                    break;
-                }
+            if !good && !crate::win_all::windows_is_ending() {
                 self.heal_log(&format!("php {version}: workers without ionCube, starting it again"));
                 self.lock()?;
                 if let Err(e) = self.php_stop(&version).and_then(|_| self.php_start(&version)) {
@@ -230,12 +226,11 @@ impl Run {
                 self.unlock();
                 good = self.has_ioncube(&version);
             }
-            all_good &= good;
             said.push(format!("PHP {version} {}", if good { "✓" } else { "✗" }));
         }
         let text = if said.is_empty() { "No PHP version has ionCube configured.".to_string() } else { said.join("   ") };
         self.heal_log(&text);
-        Ok((all_good, text))
+        Ok(text)
     }
     fn heal_log(&self, text: &str) {
         // SAFETY: a structure of plain numbers, which Windows fills.

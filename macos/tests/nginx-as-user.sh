@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 # As in the app: the three programs in one folder. `e` is the user, who is asked by sudo (no password here); `r` is
 # `sudo bhserve …`, which goes back to the user and does the tasks itself.
-D="$(mktemp -d)"; cp engine/bhserve engine/platform-linux.sh engine/adminer-login.php engine/mongo-admin.php target.noindex/debug/bhserve-engine target.noindex/debug/bhserve-admin "$D/"
+D="$(mktemp -d)"; cp engine/bhserve engine/adminer-login.php engine/mongo-admin.php target.noindex/debug/bhserve-engine target.noindex/debug/bhserve-admin "$D/"
 E="$D/bhserve"; e(){ /bin/bash "$E" "$@" </dev/null; }; r(){ sudo /bin/bash "$E" "$@" </dev/null; }
 H="$HOME/.bhserve"; RULES=/etc/pf.anchors/com.biswashost.bhserve; DAEMON=/Library/LaunchDaemons/com.biswashost.bhserve.ports.plist
 fail(){ echo "FAIL: $*"; tail -5 "$H/logs/nginx-error.log" 2>/dev/null; sudo pfctl -a com.apple/250.BHServe -s nat 2>/dev/null; exit 1; }

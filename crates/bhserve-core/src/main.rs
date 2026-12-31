@@ -11,8 +11,8 @@ fn main() {
         println!("  a name has characters that are not valid text (UTF-8)");
         std::process::exit(1);
     }
-    // No word at all: the check of this computer.
-    let args = if args.is_empty() { vec!["doctor".to_string()] } else { args };
+    // No word at all: the check of this computer. On Windows that also repairs, so there it is only a look.
+    let args = if args.is_empty() { vec![if cfg!(windows) { "status" } else { "doctor" }.to_string()] } else { args };
     let Some(ctx) = Ctx::detect() else {
         println!("  BHServe can't tell where your home folder is");
         std::process::exit(1);
@@ -33,10 +33,6 @@ fn main() {
 fn answer(ctx: &Ctx, args: &[String]) -> Option<Output> {
     if let Some(code) = bhserve_core::act(ctx, args) {
         std::process::exit(code);
-    }
-    #[cfg(windows)]
-    if let Some((kind, rest)) = args.split_first().filter(|(k, _)| k.starts_with('_')) {
-        return bhserve_core::step(ctx, kind, rest);
     }
     bhserve_core::read(ctx, args)
 }

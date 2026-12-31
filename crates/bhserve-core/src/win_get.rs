@@ -1,28 +1,17 @@
-//! Installing and updating on Windows. bhserve.exe calls it, says the messages to the user, and takes care of the servers:
-//!   bhserve-engine _get -- install nginx
-//!
-//! Every line is printed at once: `pct 45` while something is downloaded, then `ok`, `warn`, `say` or `no` with a text.
-//! `ready`: the new files are made and tried out, and a program is running from the old ones, or can be. bhserve.exe ends
-//! it and answers `go`; without that answer nothing changes.
+//! Downloading and unpacking on Windows. What is said about it, and which servers stop for it, is in win_install.rs.
 
 use crate::fetch::{self, As, Place, Work, PHPMYADMIN};
-use crate::win_processes::{ask, prepare, quiet, Machine};
+use crate::win_processes::{ask, quiet, Machine};
 use crate::win_rules::{find_program, is_php_key};
 use crate::win_sources::{program, python_newest, sources, Source};
 use crate::windows::settings;
-use crate::{files, win_ini, Ctx, Output};
+use crate::{files, win_ini, Ctx};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 
 type Done = Result<(), String>;
-
-pub fn say(line: &str) {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(format!("{line}\n").as_bytes()).and_then(|()| out.flush());
-}
 
 /// Two that write the same folder wait for each other. A step with the servers can follow while it is held, never the other
 /// way round.
@@ -30,53 +19,37 @@ pub fn one(home: &Path, what: &str) -> Result<fs::File, String> {
     files::lock(home, &format!("get-{what}.lock")).map_err(|e| format!("another download of BHServe can't be waited for: {e}"))
 }
 
-/// None: not a command that has moved, bhserve.exe does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let words: Vec<&str> = args.strip_prefix(&["--".to_string()])?.iter().map(String::as_str).collect();
-    let what = match words.as_slice() {
-        ["install", "php", v] if is_php_key(&format!("php@{v}")) => format!("php-{v}"),
-        ["install", key] if *key != "php" && program(key).is_some() => key.to_string(),
-        ["ioncube", vc @ ("vc15" | "vc16" | "vc17")] => format!("ioncube-{vc}"),
-        ["adminer" | "adminer-mongo", _] => "adminer".into(),
-        [what @ "phpmyadmin", _] | [what @ "wordpress", _, _] | [what @ "php-mongodb", _, _, _] => what.to_string(),
-        ["node", "list"] => String::new(),
-        ["node", "install" | "default" | "uninstall", v] if !v.starts_with('-') => "node".into(),
-        _ => return None,
-    };
-    prepare();
-    let home = ctx.home.as_path();
-    let one = if what.is_empty() { Ok(None) } else { one(home, &what).map(Some) };
-    let done = match (one, words.as_slice()) {
-        (Err(e), _) => Err(e),
-        (_, ["install", key]) => install(ctx, key, "", &what),
-        (_, ["install", key, version]) => install(ctx, key, version, &what),
-        (_, ["ioncube", vc]) => ioncube(home, vc, &what),
-        (_, ["phpmyadmin", dir]) => phpmyadmin(ctx, Path::new(dir)),
-        (_, ["adminer", to]) => Work::new(home, &what).and_then(|work| {
-            let new = work.0.join("adminer.php");
-            fetch::adminer_page(&new)?;
-            fetch::put(&new, Path::new(to))
-        }),
-        (_, ["adminer-mongo", dir]) => fetch::adminer_mongo(home, Path::new(dir)),
-        (_, ["wordpress", root, database]) => {
-            // An address, not a name: Windows tries IPv6 first for "localhost" and waits for it on every page.
-            fetch::wordpress(home, Path::new(root), database, &settings(home).root_password, Some("127.0.0.1")).map(drop)
-        }
-        (_, ["php-mongodb", file, sha, to]) => php_mongodb(home, file, sha, Path::new(to), &what),
-        (_, ["node", words @ ..]) => node(ctx, words),
-        _ => return None,
-    };
-    if let Err(why) = &done {
-        why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| say(&format!("no {l}")));
-    }
-    Some(Output { code: i32::from(done.is_err()), stdout: Vec::new(), stderr: Vec::new() })
+/// The Adminer page alone, put at `to`.
+pub fn adminer(home: &Path, to: &Path) -> Done {
+    let _one = one(home, "adminer")?;
+    let work = Work::new(home, "adminer")?;
+    let new = work.0.join("adminer.php");
+    fetch::adminer_page(&new)?;
+    fetch::put(&new, to)
+}
+pub fn adminer_mongo(home: &Path, dir: &Path) -> Done {
+    let _one = one(home, "adminer")?;
+    fetch::adminer_mongo(home, dir)
+}
+pub fn wordpress(home: &Path, root: &Path, database: &str) -> Done {
+    let _one = one(home, "wordpress")?;
+    // An address, not a name: Windows tries IPv6 first for "localhost" and waits for it on every page.
+    fetch::wordpress(home, root, database, &settings(home).root_password, Some("127.0.0.1")).map(drop)
 }
 
 // ── programs ────────────────────────────────────────────────────────────────
 
-fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
+/// The newest build of a program, also in place of one that is there. `version`: of PHP. `ready` is called when the new
+/// files are made and tried out, and a program can be running from the old ones: it ends that. If it can't, nothing changes.
+pub fn install(ctx: &Ctx, key: &str, version: &str, ready: &mut dyn FnMut() -> Done) -> Done {
+    if (key == "php") != is_php_key(&format!("php@{version}")) {
+        return Err(format!("unknown PHP version '{version}'"));
+    }
+    let name = if version.is_empty() { key.to_string() } else { format!("{key}-{version}") };
+    let name = name.as_str();
     let home = ctx.home.as_path();
     let (exe, shows) = program(key).ok_or("unknown program")?;
+    let _one = one(home, name)?;
     let folder = if version.is_empty() { PathBuf::from(key) } else { Path::new(key).join(version) };
     let place = Place::new(&home.join("bin").join(&folder));
     place.mend()?;
@@ -127,7 +100,7 @@ fn install(ctx: &Ctx, key: &str, version: &str, name: &str) -> Done {
     // Nothing starts it from the old files between its stop and the new ones.
     let _servers = files::lock(home, "programs.lock").map_err(|e| format!("a start or stop can't be waited for: {e}"))?;
     let server = !matches!(key, "python" | "cloudflared" | "mkcert" | "fnm");
-    if update && server && !Machine::new(ctx).running(&folder.to_string_lossy(), &[exe]).is_empty() {
+    if update && server && !Machine::new(ctx).running(&folder.to_string_lossy(), &[exe, "php-cgi.exe", "mariadbd.exe"]).is_empty() {
         return Err(format!("{key} was started again in the meantime, the installed one stays. Stop it, then update again"));
     }
     place.swap(&place.fresh)
@@ -169,14 +142,6 @@ fn list(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
     match fs::read_dir(dir).and_then(|all| all.collect::<Result<Vec<_>, _>>()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         done => done.map_err(|e| format!("{} can't be read: {e}", dir.display())),
-    }
-}
-fn ready() -> Done {
-    say("ready");
-    let mut answer = String::new();
-    match std::io::stdin().read_line(&mut answer) {
-        Ok(_) if answer.trim() == "go" => Ok(()),
-        _ => Err("the update was stopped, nothing was changed".into()),
     }
 }
 
@@ -332,7 +297,8 @@ pub fn php_mongodb(home: &Path, file: &str, sha: &str, to: &Path, name: &str) ->
 
 // ── phpMyAdmin ──────────────────────────────────────────────────────────────
 
-fn phpmyadmin(ctx: &Ctx, dir: &Path) -> Done {
+pub fn phpmyadmin(ctx: &Ctx, dir: &Path) -> Done {
+    let _one = one(&ctx.home, "phpmyadmin")?;
     let place = Place::among_sites(dir);
     place.mend()?;
     let empty = !dir.exists() || fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
@@ -362,13 +328,81 @@ fn random() -> Result<String, String> {
 
 // ── Node versions ───────────────────────────────────────────────────────────
 
-fn node(ctx: &Ctx, words: &[&str]) -> Done {
+/// What fnm says to these words. Only looking at the list needs no turn.
+pub fn node(ctx: &Ctx, words: &[&str]) -> Result<String, String> {
+    let _one = if words == ["list"] { None } else { Some(one(&ctx.home, "node")?) };
     let fnm = Machine::new(ctx).find("fnm", "fnm.exe").ok_or("fnm is not installed: bhserve install fnm")?;
     let dir = ctx.home.join("node");
     fetch::make_folder(Some(&dir))?;
     let mut c = quiet(&fnm);
     c.current_dir(&dir).env("FNM_DIR", &dir).args(words);
     let said = ask(c, "", Duration::from_secs(1800));
-    said.text().lines().for_each(|l| say(&format!("say {l}")));
-    if said.good { Ok(()) } else { Err(format!("fnm {} failed", words.join(" "))) }
+    if said.good { Ok(said.text()) } else { Err(format!("fnm {} failed: {}", words.join(" "), said.text())) }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A folder of its own with these files; `new` beside it.
+    fn folders(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bhserve get {name} {}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (file, text) in files {
+            let file = dir.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        (dir.join("old"), dir.join("new"), dir)
+    }
+
+    #[test]
+    fn an_update_of_php_keeps_settings_and_extensions() {
+        let ini = "memory_limit = 3G\r\nextension=redis\r\nextension=curl\r\nextension=gone\r\nzend_extension = \"C:\\x\\ioncube.dll\"\r\n";
+        let (old, new, dir) = folders("php", &[
+            ("old/php.ini", ini), ("old/ext/php_redis.dll", "mine"), ("old/ext/php_curl.dll", "old"), ("old/libmine.dll", "mine"),
+            ("old/icudt70.dll", "old"), ("new/ext/php_curl.dll", "new"), ("new/php.ini-development", "memory_limit = 128M\r\n"),
+        ]);
+        assert!(php(&old, &new).unwrap_err().contains("php-cgi.exe is not in the download"));
+        fs::write(new.join("php-cgi.exe"), "").unwrap();
+        php(&old, &new).unwrap();
+        let read = |f: &str| fs::read_to_string(new.join(f)).unwrap();
+        assert!(read("php.ini").contains(&ini.replace("extension=gone", ";extension=gone")), "{}", read("php.ini"));
+        assert_eq!((read("ext/php_redis.dll"), read("ext/php_curl.dll"), read("libmine.dll")), ("mine".into(), "new".into(), "mine".into()));
+        assert!(!new.join("icudt70.dll").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_update_of_python_keeps_packages() {
+        let (old, new, dir) = folders("python", &[
+            ("old/python/python.exe", ""), ("old/python/python3.dll", ""), ("old/python/python313.dll", ""),
+            ("old/python/Lib/site-packages/flask/x.py", "f"), ("old/python/Lib/site-packages/pip-1.dist-info/x", ""),
+            ("old/python/Scripts/flask.exe", "s"), ("new/python/python.exe", ""), ("new/python/python3.dll", ""),
+            ("new/python/python314.dll", ""), ("new/python/Lib/site-packages/pip/x", ""),
+        ]);
+        let packages = new.join("python/Lib/site-packages");
+        python_packages(&old, &new).unwrap();
+        assert!(!packages.join("flask").exists(), "those of another Python version do not fit");
+        fs::rename(new.join("python/python314.dll"), new.join("python/python313.dll")).unwrap();
+        python_packages(&old, &new).unwrap();
+        assert!(packages.join("flask/x.py").is_file() && new.join("python/Scripts/flask.exe").is_file());
+        assert!(!packages.join("pip-1.dist-info").exists(), "one pip");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn databases_know_their_server() {
+        let (old, new, dir) = folders("databases", &[
+            ("old/mysql_upgrade_history", "{\"upgrade_history\":[{\"version\":\"8.4.0\"},{\"version\":\"9.1.0\",\"x\":1}]}"), ("new/PG_VERSION", "17\n"),
+        ]);
+        assert_eq!(mysql_version(None, &old), Ok(Some(vec![9, 1, 0])));
+        assert_eq!(mysql_version(Some(Path::new("C:\\b\\mysql-9.7.1-winx64\\bin\\mysqld.exe")), &old), Ok(Some(vec![9, 7, 1])));
+        assert_eq!(mysql_version(None, &dir.join("none")), Ok(None));
+        assert!(mysql_version(None, &new).unwrap_err().contains("nothing was changed"));
+        assert_eq!(postgresql_series(&new), Ok(Some("17".into())));
+        assert!(postgresql_series(&old).unwrap_err().contains("nothing was changed"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

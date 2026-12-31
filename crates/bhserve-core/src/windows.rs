@@ -5,15 +5,16 @@ use crate::win_processes::{port_open, process_list, Machine, Process};
 use crate::win_rules::{api_paths, has_program, node_site, php_key, python_site, sites, Settings, Vhost};
 use crate::Ctx;
 use serde_json::{json, Map, Value};
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows_sys::core::{GUID, PWSTR};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
-    FOLDERID_ProgramFilesX86, FOLDERID_Public, FOLDERID_RoamingAppData, FOLDERID_Windows, SHGetKnownFolderPath,
+    FOLDERID_ProgramFilesX86, FOLDERID_Public, FOLDERID_RoamingAppData, FOLDERID_System, FOLDERID_Windows, SHGetKnownFolderPath,
 };
 
 /// `%LOCALAPPDATA%\BHServe`. The variable first: right after the login Windows itself can answer with a wrong folder.
@@ -155,10 +156,27 @@ impl State<'_> {
     }
 }
 
-/// The user's "start with Windows" entry.
-fn starts_at_login() -> bool {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Run"), wide("BHServe"));
+/// For Windows: its own letters, with a zero at the end.
+pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain([0]).collect()
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// The user's "start with Windows" entry: made with this command, or taken away.
+pub fn start_at_login(command: Option<&str>) -> std::io::Result<()> {
+    let (key, name) = (wide(RUN), wide("BHServe"));
+    // SAFETY: ended strings; the size is the one of the text, in bytes.
+    let code = unsafe {
+        match command.map(wide) {
+            Some(text) => RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, text.as_ptr().cast(), size_of_val(text.as_slice()) as u32),
+            None => RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()),
+        }
+    };
+    let gone = command.is_none() && code == ERROR_FILE_NOT_FOUND;
+    if code == 0 || gone { Ok(()) } else { Err(std::io::Error::from_raw_os_error(code as i32)) }
+}
+pub fn starts_at_login() -> bool {
+    let (key, name) = (wide(RUN), wide("BHServe"));
     let null = std::ptr::null_mut();
     // SAFETY: two ended strings; without places for an answer Windows only tells whether the value is there.
     let found = unsafe {
@@ -214,6 +232,10 @@ pub fn known_folders() -> Vec<PathBuf> {
         &FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86, &FOLDERID_ProgramData, &FOLDERID_Public,
     ];
     all.into_iter().filter_map(known_folder).collect()
+}
+/// `C:\Windows\System32`, whatever the environment says.
+pub fn windows_system() -> Option<PathBuf> {
+    known_folder(&FOLDERID_System)
 }
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     let mut text: PWSTR = std::ptr::null_mut();

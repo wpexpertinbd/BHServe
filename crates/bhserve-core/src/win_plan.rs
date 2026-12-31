@@ -79,6 +79,10 @@ fn real(p: &Path) -> PathBuf {
 fn same(a: &Path, b: &Path) -> bool {
     text(a).to_lowercase() == text(b).to_lowercase()
 }
+#[cfg(windows)]
+pub fn same_folder(a: &str, b: &str) -> bool {
+    !a.is_empty() && same(&full(Path::new(a)), &full(Path::new(b)))
+}
 fn inside(inner: &Path, outer: &Path) -> bool {
     is_under(&text(inner), &text(outer))
 }

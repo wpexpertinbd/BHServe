@@ -1,5 +1,4 @@
-//! Starting and stopping on Windows. bhserve.exe calls it and says the messages to the user (see [`crate::report`]):
-//!   bhserve-engine _run -- nginx start
+//! Starting and stopping on Windows, one program at a time: `nginx start`.
 //!
 //! What PHP needs before it starts is in win_php.rs, everything at once in win_all.rs.
 
@@ -12,7 +11,7 @@ use crate::win_rules::{is_name, node_site, php_port, python_site, with_port, Set
 use crate::win_text::{crlf, slashes, Place, APACHE_PORT};
 use crate::windows::{read, settings};
 use crate::win_servers::ENGINES;
-use crate::{files, Ctx, Output};
+use crate::{files, Ctx};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::os::windows::process::CommandExt;
@@ -40,27 +39,15 @@ pub fn may_start() -> Result<(), String> {
 /// What to tell the user, or why it did not work.
 pub type Done = Result<String, String>;
 
-/// None: not a command that has moved, bhserve.exe does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let words: Vec<&str> = args.strip_prefix(&["--".to_string()])?.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["nginx", "test" | "start" | "stop" | "reload" | "restart"] | ["apache", "start" | "stop" | "reload"]
-        | ["redis" | "memcached" | "mailpit" | "mariadb" | "mysql" | "postgresql" | "mongodb", "start" | "stop"] | ["database", "stop"]
-        | ["php" | "node" | "python" | "tunnel", "start" | "stop", _]);
-    if !known {
-        return None;
-    }
+/// One start or stop, alone. What else there is to say is in the report.
+pub fn one(ctx: &Ctx, words: &[&str]) -> (Report, Done) {
     let mut r = Run::new(ctx);
     let done = r.lock().and_then(|()| {
         // The settings can have changed while we waited.
         r.set = settings(&ctx.home);
-        r.command(&words)
+        r.command(words)
     });
-    let good = done.is_ok();
-    match &done {
-        Ok(text) => r.report.ok(text),
-        Err(why) => why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| r.report.no(l)),
-    }
-    Some(Output { code: i32::from(!good), stdout: r.report.into_text().into_bytes(), stderr: Vec::new() })
+    (r.report, done)
 }
 
 impl Run {
@@ -497,7 +484,7 @@ impl Run {
         self.launch(c, "it", &format!("{file}.json"), with_pid(json!({ "pid": 0, "port": port }))).map(|_| ())
     }
     /// The programs of the user's Node version: the default one, else the newest.
-    fn node_folder(&self) -> Option<PathBuf> {
+    pub fn node_folder(&self) -> Option<PathBuf> {
         let root = self.home("node");
         let default = root.join("aliases").join("default");
         let exe = Some(default.join("node.exe")).filter(|p| p.is_file()).or_else(|| crate::win_rules::find_program(&root, "node.exe"))?;

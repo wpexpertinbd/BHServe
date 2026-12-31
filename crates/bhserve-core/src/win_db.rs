@@ -1,59 +1,44 @@
-//! Databases on Windows: listing, making, deleting, passwords. bhserve.exe calls it, the password in BHSERVE_DB_PASSWORD:
-//!   bhserve-engine _db -- create shop mysql
+//! Databases on Windows: listing, making, deleting, passwords. One step each: `create shop mysql`.
 //!
 //! It works through the databases' own clients. Neither a password nor SQL (it can hold one) is ever put on a command
 //! line, which other programs can read: SQL goes through the client's input, passwords through its environment.
 
 use crate::change::Change;
 use crate::db_rules::{engine, text, valid, Engine};
+use crate::report::Report;
 use crate::win_processes::{ask, quiet, Said};
 use crate::win_run::Run;
 use crate::win_servers::{MYSQL, POSTGRES};
 use crate::win_sites::valid_name;
 use crate::windows::settings;
-use crate::{files, Ctx, Output};
-use serde_json::json;
+use crate::{files, Ctx};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 type Done = Result<(), String>;
 
-/// None: not a command that has moved, bhserve.exe does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let words: Vec<&str> = args.strip_prefix(&["--".to_string()])?.iter().map(String::as_str).collect();
+/// One change, alone, and what it has to say.
+pub fn change(ctx: &Ctx, password: &str, words: &[&str]) -> (Report, Done) {
     let mut r = Run::new(ctx);
-    // These two answer with their text alone.
-    match words.as_slice() {
-        // Exit 1: bhserve.exe asks by itself then, and says why.
-        ["list"] => return Some(match r.databases() { Ok(all) => Output::text(format!("{all}\n")), Err(_) => Output { code: 1, ..Output::text("") } }),
-        ["root-status"] => {
-            let said = if r.mysql_engine().is_none() { "unavailable" } else if r.set.root_password.is_empty() { "blank" } else { "set" };
-            return Some(Output::text(format!("{said}\n")));
-        }
-        ["create" | "drop" | "passwd", _, _] | ["root-passwd"] | ["site-new", _, _] => {}
-        _ => return None,
-    }
-    let password = std::env::var("BHSERVE_DB_PASSWORD");
     // Both: the server must not become another one between two steps. Always in this order.
     let locks = files::lock(&ctx.home, "files.lock").map_err(|e| e.to_string()).and_then(|one| r.lock().map(|()| one));
-    let done = match (password, locks) {
-        (Err(std::env::VarError::NotUnicode(_)), _) => Err("the password has characters that are not valid text (UTF-8)".into()),
-        (_, Err(e)) => Err(format!("another change of BHServe can't be waited for: {e}")),
-        (password, Ok(_one)) => {
-            let password = password.unwrap_or_default();
-            r.set = settings(&ctx.home);
-            match words.as_slice() {
-                ["create", name, e] => engine(e).and_then(|e| r.create(e, name, &password)),
-                ["drop", name, e] => engine(e).and_then(|e| r.drop_database(e, name)),
-                ["passwd", name, e] => engine(e).and_then(|e| r.set_password(e, name, &password)),
-                ["site-new", site, name] => r.site_new(site, name),
-                _ => r.root_password(&password),
-            }
+    let done = locks.map_err(|e| format!("another change of BHServe can't be waited for: {e}")).and_then(|_one| {
+        r.set = settings(&ctx.home);
+        match words {
+            ["create", name, e] => engine(e).and_then(|e| r.create(e, name, password)),
+            ["drop", name, e] => engine(e).and_then(|e| r.drop_database(e, name)),
+            ["passwd", name, e] => engine(e).and_then(|e| r.set_password(e, name, password)),
+            ["site-new", site, name] => r.site_new(site, name),
+            ["root-passwd"] => r.root_password(password),
+            _ => Err("unknown command".into()),
         }
-    };
-    if let Err(why) = &done {
-        why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| r.report.no(l));
-    }
-    Some(Output { code: i32::from(done.is_err()), stdout: std::mem::take(&mut r.report).into_text().into_bytes(), stderr: Vec::new() })
+    });
+    (r.report, done)
+}
+/// For the app: is there a password for root?
+pub fn root_status(ctx: &Ctx) -> &'static str {
+    let r = Run::new(ctx);
+    if r.mysql_engine().is_none() { "unavailable" } else if r.set.root_password.is_empty() { "blank" } else { "set" }
 }
 
 /// Can a database of this name have a user of the same name?
@@ -143,7 +128,7 @@ impl Run {
             return Err(NO_MYSQL.into());
         }
         let file = self.home("config/bhserve.json");
-        let settings = self.settings_with("root_password", password.into())?;
+        let settings = self.settings_with(&[("root_password", password.into())])?;
         let mut change = Change::default();
         change.write(&file, &settings).map_err(|e| format!("the password was not changed: {} can't be written ({e})", file.display()))?;
         let new = text(password);
@@ -173,7 +158,7 @@ impl Run {
     // ── the commands ────────────────────────────────────────────────────────
 
     /// For the app. A server that does not answer has no databases to show.
-    fn databases(&self) -> Result<serde_json::Value, String> {
+    pub fn databases(&self) -> Result<Value, String> {
         let mut all = Vec::new();
         if self.mysql_engine().is_some() {
             let names = self.mysql_names()?;

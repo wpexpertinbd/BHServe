@@ -135,6 +135,37 @@ fn version_in(head: &str, key: &str, lines: usize) -> String {
         .unwrap_or_default()
 }
 
+/// The same on all systems. `fetch.rs` knows it by its first line: WordPress may take its place.
+pub const FIRST_PAGE: &str = r#"<?php // BHServe default page - replace this index.php with your own site. ?>
+<!doctype html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>Welcome to Your New Site!</title>
+<style>
+  body { font-family:Arial, sans-serif; margin:0; padding:0; display:flex; justify-content:center; align-items:center; min-height:100vh; background-color:#f8f8f8; }
+  .container { max-width:600px; width:90%; padding:32px 20px; background:#fff; border-radius:10px; box-shadow:0 4px 8px rgba(0,0,0,.1); text-align:center; }
+  h1 { color:#20a53a; margin:0 0 6px; }
+  h3 { color:#555; font-weight:normal; }
+  ul { list-style-type:none; padding:0; }
+  ul li { margin:10px 0; font-size:16px; color:#444; }
+  code { background:#eef7ee; color:#20a53a; padding:1px 6px; border-radius:4px; }
+</style>
+</head>
+<body>
+  <div class='container'>
+    <h1>🎉 Congratulations!<br>Your website is live now!</h1>
+    <h3>This default page has been automatically generated.</h3>
+    <ul>
+      <li>Your site's <code>index.php</code> file is located in the root directory.</li>
+      <li>Feel free to modify, delete, or replace this page to customize your site!</li>
+    </ul>
+  </div>
+</body>
+</html>
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

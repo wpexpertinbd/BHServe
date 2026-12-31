@@ -41,8 +41,8 @@ We don't ask you to exclude BHServe's folders: everything placed in them later w
 
 ## For maintainers
 
-- Signing the Windows files is what really helps. `windows/build.ps1` can sign (`-CertPath` / `-CertSubject`);
-  the v2 build is `app/scripts/build-windows.ps1`. SignPath Foundation offers certificates to open-source projects.
+- Signing the Windows files is what really helps: the three programs before `app/scripts/build-windows.ps1` packs them, then
+  the installer. SignPath Foundation offers certificates to open-source projects.
 - The `.sig` file next to each installer is BHServe's own update signature. The app checks it before it installs
   an update; Windows knows nothing about it.
 - Send false alarms to the maker's own form (Microsoft, ESET, ...), for each build.

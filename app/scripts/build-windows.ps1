@@ -1,6 +1,6 @@
 # Build the Tauri BHServe for Windows (x64; Windows on Arm runs it emulated, like the WinUI build) as
 # BHServe-Setup-<ver>.exe - an Inno Setup installer that upgrades the WinUI installs in place.
-# Run on Windows with Rust, Node 22, the .NET 8 SDK and Inno Setup 6 (CI: the windows job in
+# Run on Windows with Rust, Node 22 and Inno Setup 6 (CI: the windows job in
 # .github/workflows/tauri.yml).   Output: app\dist-windows\BHServe-Setup-<ver>.exe
 $ErrorActionPreference = "Stop"
 $App  = Split-Path -Parent $PSScriptRoot            # app\
@@ -25,8 +25,8 @@ Invoke-Checked "tauri build" { npx tauri build --no-bundle }
 $gui = Join-Path $env:CARGO_TARGET_DIR "release\BHServe.exe"
 if (-not (Test-Path $gui)) { throw "GUI binary not found: $gui" }
 
-# The new engine, called by bhserve.exe, and the program for administrator tasks. With Microsoft's runtime inside: they have
-# to start before that is installed.
+# The commands, and the program for administrator tasks. With Microsoft's runtime inside: they have to start before that is
+# installed.
 $env:RUSTFLAGS += " -C target-feature=+crt-static"
 Invoke-Checked "cargo build engine" { cargo build --release --locked --manifest-path (Join-Path $Root "Cargo.toml") -p bhserve-core -p bhserve-admin }
 
@@ -34,13 +34,10 @@ $stage = Join-Path $App "stage-windows"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory $stage | Out-Null
 
-# Engine CLI, self-contained, deterministic paths, no PDBs.
-$net = @("-c", "Release", "-r", "win-x64", "--self-contained", "true", "-p:Version=$ver",
-         "-p:ContinuousIntegrationBuild=true", "-p:DebugType=none", "-p:DebugSymbols=false", "-o", $stage)
-Invoke-Checked "publish cli" { dotnet publish (Join-Path $Root "windows\src\BHServe.Cli\BHServe.Cli.csproj") @net }
 Copy-Item $gui (Join-Path $stage "BHServe.App.exe")
-Copy-Item (Join-Path $env:CARGO_TARGET_DIR "release\bhserve-engine.exe"), (Join-Path $env:CARGO_TARGET_DIR "release\bhserve-admin.exe") $stage
-foreach ($f in @("BHServe.App.exe", "bhserve.exe", "bhserve-engine.exe", "bhserve-admin.exe")) {
+Copy-Item (Join-Path $env:CARGO_TARGET_DIR "release\bhserve-engine.exe") (Join-Path $stage "bhserve.exe")
+Copy-Item (Join-Path $env:CARGO_TARGET_DIR "release\bhserve-admin.exe") $stage
+foreach ($f in @("BHServe.App.exe", "bhserve.exe", "bhserve-admin.exe")) {
     if (-not (Test-Path (Join-Path $stage $f))) { throw "missing from the package: $f" }
 }
 

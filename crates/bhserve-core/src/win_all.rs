@@ -1,19 +1,19 @@
 //! Whole commands on Windows: everything started or stopped in the right order, one of them, the choice of what starts by
-//! itself, the first setup, PHP's settings. bhserve.exe calls it and says each line to the user when it comes:
-//!   bhserve-engine _do -- start all
+//! itself, the first setup, PHP's settings. Each line is said when it comes.
 //!
 //! And the end of the session: [`session_ends`], called by the app itself.
 
 use crate::change::Change;
-use crate::win_get::say;
 use crate::win_processes::{end_group, process_list, wait_for};
-use crate::win_rules::{is_php_key, php_key, sites};
+use crate::win_rules::{self, is_php_key, php_key, sites};
 use crate::win_servers::ENGINES;
+use crate::win_sources::program;
 use crate::win_run::{make_folder, Done, Run};
 use crate::windows::{read, settings};
 use crate::{files, Ctx};
 use serde_json::json;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::time::Duration;
 use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
@@ -23,21 +23,10 @@ const KEYS: [&str; 13] =
     ["php", "nginx", "apache", "mysql", "mariadb", "postgresql", "mongodb", "redis", "memcached", "mkcert", "mailpit", "fnm", "python"];
 const TOOLS: [&str; 5] = ["python", "python3", "fnm", "node", "mkcert"];
 
-/// None: not a command that has moved, bhserve.exe does it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
-    let words: Vec<&str> = args.strip_prefix(&["_do".to_string(), "--".to_string()])?.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["init"] | ["session-ends", "really" | "cancelled"] | ["start" | "stop" | "restart" | "enable" | "disable", _] | ["php", "status" | "heal" | "ioncube"]
-        | ["php", "ini" | "reload" | "ioncube" | "mongodb", _]);
-    if !known {
-        return None;
-    }
-    if let ["session-ends", how] = words.as_slice() {
-        // What the app does, for the tests.
-        session_ends(ctx, &|| *how == "really").iter().for_each(|c| say(&format!("info {}", c.join(" "))));
-        return Some(0);
-    }
+/// The answer is the reason when it did not work; everything else was said.
+pub fn run(ctx: &Ctx, words: &[&str]) -> Result<(), String> {
     let mut r = Run::new(ctx);
-    let done = match words.as_slice() {
+    let done = match words {
         ["init"] => r.first_setup(),
         ["start", "all"] => r.start_all(),
         ["stop", "all"] => r.stop_all(),
@@ -49,30 +38,32 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Option<i32> {
         ["restart", one] => r.one_of("stop", one).map(|said| r.report.ok(said)).and_then(|()| r.one_of("start", one)),
         [verb @ ("start" | "stop"), one] => r.one_of(verb, one),
         [verb, key] if *verb != "php" => r.choose_start(key, *verb == "enable"),
-        ["php", what] => match *what {
-            "status" => r.php_status(),
-            // After a login some workers can fail to load it: once more is enough when the computer is calm again.
-            what => match r.php_heal(if what == "heal" { 1 } else { 3 }) {
-                Ok((false, text)) if what != "heal" => Err(text),
-                done => done.map(|(_, text)| text),
-            },
-        },
+        ["php", "status"] => r.php_status(),
         ["php", what, version] => r.php_version(version).and_then(|v| r.alone(|r| match *what {
-            "ini" => r.php_ini(&v).map(|p| p.to_string_lossy().into_owned()),
             "reload" => r.php_reload(&v),
             "ioncube" => r.ioncube(&v),
             _ => r.php_mongodb(&v),
         })),
-        _ => return None,
+        _ => Err("unknown command".into()),
     };
-    r.show();
-    match &done {
-        Ok(text) if text.is_empty() => {}
-        Ok(text) => r.report.ok(text),
-        Err(why) => why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| r.report.no(l)),
+    r.report.show();
+    let text = done?;
+    if !text.is_empty() {
+        r.report.ok(text);
+        r.report.show();
     }
-    r.show();
-    Some(i32::from(done.is_err()))
+    Ok(())
+}
+/// After a login some PHP workers can fail to load ionCube: the app calls this when the computer is calm again. What it did
+/// is also in logs\php-heal.log.
+pub fn php_heal(ctx: &Ctx) -> Result<String, String> {
+    Run::new(ctx).php_heal()
+}
+/// Where its php.ini is. It is made when there is none.
+pub fn php_ini(ctx: &Ctx, version: &str) -> Result<String, String> {
+    let mut r = Run::new(ctx);
+    let version = r.php_version(version)?;
+    r.alone(|r| r.php_ini(&version).map(|p| p.to_string_lossy().into_owned()))
 }
 
 /// Windows lets no new program start any more, and one that is started all the same shows an error on the user's screen.
@@ -82,9 +73,6 @@ pub fn windows_is_ending() -> bool {
 }
 
 impl Run {
-    fn show(&mut self) {
-        std::mem::take(&mut self.report).into_text().lines().for_each(say);
-    }
     /// Alone with the servers, with the settings as they are then.
     fn alone(&mut self, what: impl FnOnce(&mut Self) -> Done) -> Done {
         self.lock()?;
@@ -105,7 +93,7 @@ impl Run {
                 why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| self.report.failed(format!("{name}: {l}")));
             }
         }
-        self.show();
+        self.report.show();
     }
 
     /// The web servers first: they don't need PHP to start, and so nothing that is wrong with a PHP takes every site down.
@@ -203,7 +191,7 @@ impl Run {
     }
 
     /// The tunnels and apps that run: what they are, and the name.
-    fn apps(&self) -> Vec<(&'static str, String)> {
+    pub fn apps(&self) -> Vec<(&'static str, String)> {
         let names = |dir: &str, start: &str, end: &str| -> Vec<String> {
             let all = std::fs::read_dir(self.home(dir)).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned());
             let mut v: Vec<String> = all.filter_map(|n| n.strip_prefix(start)?.strip_suffix(end).map(str::to_string)).collect();
@@ -244,7 +232,7 @@ impl Run {
     }
 
     /// "8.4", "php8.4", "php@8.4", and "php" or "default" for the default one → "8.4".
-    fn php_version(&self, name: &str) -> Result<String, String> {
+    pub fn php_version(&self, name: &str) -> Result<String, String> {
         let name = name.strip_prefix("php").map(|v| v.trim_start_matches('@')).unwrap_or(name);
         let version = if matches!(name, "" | "default") { self.set.php_version("php") } else { name.to_string() };
         if is_php_key(&format!("php@{version}")) { Ok(version) } else { Err(format!("unknown PHP version '{version}'")) }
@@ -273,26 +261,37 @@ impl Run {
         }
         v
     }
-    fn is_installed(&self, key: &str) -> bool {
+    /// The program of a tool. `version`: of PHP.
+    pub fn exe(&self, key: &str, version: &str) -> Option<PathBuf> {
         match key {
-            "mysql" | "mariadb" => ["mysqld.exe", "mariadbd.exe"].iter().any(|p| self.m.find(key, p).is_some()),
-            "redis" => self.m.find(key, "redis-server.exe").is_some(),
-            _ => self.m.find(key, &format!("{key}.exe")).is_some(),
+            "php" => self.php_exe(version),
+            "mysql" | "mariadb" => ["mysqld.exe", "mariadbd.exe"].iter().find_map(|p| self.m.find(key, p)),
+            _ => self.m.find(key, program(key)?.0),
         }
     }
-    /// With both installed and chosen it is the one started last, else the only one with databases.
-    fn database_to_start(&self, chosen: &[String]) -> Option<&'static str> {
-        let mut left = vec!["mariadb", "mysql"];
-        left.retain(|e| chosen.iter().any(|k| k == e) && self.is_installed(e));
+    pub fn is_installed(&self, key: &str) -> bool {
+        self.exe(key, "").is_some()
+    }
+    /// Is it a server that runs now?
+    pub fn runs(&self, key: &str, version: &str) -> bool {
+        let (tool, programs) = match key {
+            "php" => (format!("php/{version}"), vec!["php-cgi.exe"]),
+            "mysql" | "mariadb" => (key.into(), vec!["mysqld.exe", "mariadbd.exe"]),
+            key if TOOLS.contains(&key) || !KEYS.contains(&key) => return false,
+            key => (key.into(), program(key).map(|p| p.0).into_iter().collect()),
+        };
+        !self.m.running(&tool, &programs).is_empty()
+    }
+    pub fn database_to_start(&self, chosen: &[String]) -> Option<&'static str> {
+        let mut may = vec!["mariadb", "mysql"];
+        may.retain(|e| chosen.iter().any(|k| k == e) && self.is_installed(e));
         let last = read(self.home("config/db-engine")).unwrap_or_default();
-        let used: Vec<&str> = left.iter().copied().filter(|e| self.mysql_folder(e).join("mysql").is_dir()).collect();
-        let pick = left.iter().find(|e| **e == last.trim()).or(match used.as_slice() { [one] => left.iter().find(|e| *e == one), _ => None });
-        pick.or(left.first()).copied()
+        win_rules::database_to_start(&may, &last, &|e| self.mysql_folder(e).join("mysql").is_dir())
     }
 
     // ── what starts by itself ───────────────────────────────────────────────
 
-    fn chosen(&self) -> Vec<String> {
+    pub fn chosen(&self) -> Vec<String> {
         if let Some(list) = read(self.home("config/enabled")) {
             return list.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         }

@@ -1,32 +1,25 @@
 #!/bin/bash
 # Build distributables: BHServe.app → BHServe-<ver>.dmg (drag install) + .pkg (installer).
 # Ad-hoc signed (local). Run: ./make-dist.sh
+# Same bundle id, path and .pkg scripts as the SwiftUI app of up to 1.7, so existing users upgrade in place.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="BHServe"
-VERSION="1.7.29"          # keep in sync with build-app.sh
 IDENT="com.biswashost.bhserve"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
-# --tauri: the app in app/. Same bundle id, path and .pkg scripts as the SwiftUI app before it, so existing users
-# upgrade in place. Its version comes from the Cargo workspace. The SwiftUI app can't be released any more: since 2.7 the
-# engine needs two programs that only this app has.
-GUI="tauri"; [ "${1:-}" = "--tauri" ] || { echo "✗ say it: macos/make-dist.sh --tauri" >&2; exit 2; }
 SIGN_KEY="$HOME/.bh-release/update-signing.key"
 
-echo "▶ building app ($GUI)..."
-if [ "$GUI" = "tauri" ]; then
-  VERSION=$(/usr/bin/sed -n 's/^version = "\([0-9.]*\)"$/\1/p' ../Cargo.toml | /usr/bin/head -1)
-  [ -n "$VERSION" ] || { echo "✗ no version in ../Cargo.toml" >&2; exit 1; }
-  CONF=$(/usr/bin/sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' ../app/src-tauri/tauri.conf.json)
-  [ "$CONF" = "$VERSION" ] || { echo "✗ tauri.conf.json version $CONF != Cargo $VERSION" >&2; exit 1; }
-  # The in-app updater refuses unsigned installers: no key = no release.
-  [ -f "$SIGN_KEY" ] || { echo "✗ update-signing key missing: $SIGN_KEY" >&2; exit 1; }
-  ../app/scripts/build-mac.sh
-else
-  ./build-app.sh >/dev/null
-fi
+echo "▶ building app..."
+# Its version is the one of the Cargo workspace.
+VERSION=$(/usr/bin/sed -n 's/^version = "\([0-9.]*\)"$/\1/p' ../Cargo.toml | /usr/bin/head -1)
+[ -n "$VERSION" ] || { echo "✗ no version in ../Cargo.toml" >&2; exit 1; }
+CONF=$(/usr/bin/sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' ../app/src-tauri/tauri.conf.json)
+[ "$CONF" = "$VERSION" ] || { echo "✗ tauri.conf.json version $CONF != Cargo $VERSION" >&2; exit 1; }
+# The in-app updater refuses unsigned installers: no key = no release.
+[ -f "$SIGN_KEY" ] || { echo "✗ update-signing key missing: $SIGN_KEY" >&2; exit 1; }
+../app/scripts/build-mac.sh
 echo "✓ $APP"
 
 # ── DMG (drag BHServe.app → Applications) ────────────────────────────────────
@@ -130,12 +123,8 @@ echo "✓ $PKG ($(du -h "$PKG" | cut -f1))  (branded installer)"
 
 # Signature for the in-app updater (<pkg>.sig, BH family key, BHServe label). Signed and then
 # re-verified with the app's own verifier; upload BOTH files to the release.
-if [ -f "$SIGN_KEY" ]; then
-  (cd .. && cargo run -q -p bhserve --example release_sign -- sign "$SIGN_KEY" "macos/$PKG" </dev/null)
-  echo "✓ $PKG.sig"
-elif [ "$GUI" = "tauri" ]; then
-  echo "✗ cannot sign $PKG" >&2; exit 1
-fi
+(cd .. && cargo run -q -p bhserve --example release_sign -- sign "$SIGN_KEY" "macos/$PKG" </dev/null)
+echo "✓ $PKG.sig"
 
 # Drop the build artifact so it doesn't show up as a second BHServe.app in
 # Spotlight/Launchpad — the .dmg and .pkg already contain it.
@@ -145,6 +134,6 @@ echo
 echo "Distributables in $PWD/$DIST:"
 echo "  • $APP_NAME-$VERSION.dmg   — open, drag BHServe to Applications"
 echo "  • $APP_NAME-$VERSION.pkg   — double-click to install to /Applications"
-[ -f "$PKG.sig" ] && echo "  • $APP_NAME-$VERSION.pkg.sig — upload with the .pkg (the in-app updater checks it)"
+echo "  • $APP_NAME-$VERSION.pkg.sig — upload with the .pkg (the in-app updater checks it)"
 echo "Note: ad-hoc signed (no Developer ID) — on another Mac, right-click → Open"
 echo "      (or System Settings ▸ Privacy & Security ▸ Open Anyway) the first time."

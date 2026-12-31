@@ -1,15 +1,12 @@
 //! What one step of a command has to say: messages for the user, and what the servers have to do next.
 //! One per line, in the order they belong: `ok text`, `warn text`, `info text`, `no text`, `next words`, and `plan_… text`.
-//! The words after `next` are fixed ones and checked names (`Work::next` in commands.rs).
+//! The words after `next` are fixed ones and checked names (`Work::next` in commands.rs, `Work::follow` in win_follow.rs).
 
-#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(unix)]
 static QUIET: AtomicUsize = AtomicUsize::new(0);
 
 /// Everything this program says to the user goes through here.
-#[cfg(unix)]
 pub fn print(text: &[u8]) {
     use std::io::Write;
     if QUIET.load(Ordering::Relaxed) == 0 {
@@ -29,6 +26,20 @@ pub fn quietly<T>(what: impl FnOnce() -> T) -> T {
 #[cfg(unix)]
 pub fn is_quiet() -> bool {
     QUIET.load(Ordering::Relaxed) > 0
+}
+
+/// One line on Windows: no colours, and what went wrong goes where errors belong.
+#[cfg(windows)]
+pub fn tell(kind: &str, text: &str) {
+    use std::io::Write;
+    match kind {
+        "ok" => print(format!("  ✓ {text}\n").as_bytes()),
+        "warn" => print(format!("  ! {text}\n").as_bytes()),
+        "info" => print(format!("    {text}\n").as_bytes()),
+        "title" => print(format!("\n{text}\n").as_bytes()),
+        "no" | "failed" => drop(std::io::stderr().write_all(format!("  ✗ {text}\n").as_bytes())),
+        _ => {}
+    }
 }
 
 #[derive(Default)]
@@ -77,6 +88,16 @@ impl Report {
             print(text.as_bytes());
         }
     }
+    /// The same on Windows, line by line.
+    #[cfg(windows)]
+    pub fn show(&mut self) {
+        std::mem::take(self).lines().for_each(|(kind, text)| tell(kind, text));
+    }
+    /// Kind and text.
+    #[cfg(windows)]
+    pub fn lines(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.lines().map(|l| l.split_once(' ').unwrap_or((l, "")))
+    }
     /// The same in its order: what was said, and what has to happen before the rest is said.
     #[cfg(unix)]
     pub fn steps(self) -> Vec<(Report, Option<String>)> {
@@ -94,6 +115,7 @@ impl Report {
         }
         steps
     }
+    #[cfg(unix)]
     pub fn no(&mut self, text: impl AsRef<str>) {
         self.line("no", text.as_ref());
     }
@@ -106,7 +128,6 @@ impl Report {
     pub fn plan(&mut self, part: &str, text: &str) {
         self.line(&format!("plan_{part}"), text);
     }
-    #[cfg(unix)]
     pub fn planned(&self, part: &str) -> String {
         let start = format!("plan_{part} ");
         self.0.lines().find_map(|l| l.strip_prefix(&start)).unwrap_or_default().to_string()
@@ -119,7 +140,7 @@ impl Report {
     pub fn next(&mut self, words: impl AsRef<str>) {
         self.line("next", words.as_ref());
     }
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub fn into_text(self) -> String {
         self.0
     }

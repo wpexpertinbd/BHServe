@@ -1,7 +1,7 @@
 # BHServe for Linux — Ubuntu / Debian
 
 A free local web server for Linux — the same app, features and sites as the macOS/Windows builds, as a
-**GTK4 / libadwaita** control panel + a `bhserve` CLI. Multiple PHP versions per site, nginx, Apache **&
+control panel + a `bhserve` command. Multiple PHP versions per site, nginx, Apache **&
 OpenLiteSpeed**, MariaDB / MySQL / PostgreSQL, Redis & Memcached, Node & Python apps, trusted HTTPS +
 `*.test` domains, one-click WordPress — all installed **on demand**, so the download stays small.
 
@@ -121,8 +121,7 @@ rm -rf ~/.bhserve                # optional: also wipe BHServe's data (config, c
 
 ## For developers / contributors
 
-The engine is the shared `../engine/bhserve` (bash, same as macOS) plus a Linux delta layer
-(`../engine/platform-linux.sh`, sourced only on Linux — macOS untouched). The GUI is `app/bhserve/`
-(Python + GTK4/libadwaita), driving the engine via its `api` JSON. Build the `.deb` with `build.sh` →
-`dist/bhserve_<ver>_all.deb` (the old GTK package; the current one is built by `app/scripts/build-linux.sh`). Architecture spec: [`../docs/LINUX-PORT.md`](../docs/LINUX-PORT.md);
-engine deltas: [`engine/DELTAS.md`](engine/DELTAS.md).
+Linux shares its source with macOS and Windows: the app in [`../app`](../app), the engine in
+[`../crates/bhserve-core`](../crates/bhserve-core), where the Linux files are called `linux*.rs` (`/usr/bin/bhserve` starts it),
+and the only part that runs as root in [`../crates/bhserve-admin`](../crates/bhserve-admin). `app/scripts/build-linux.sh`
+builds the `.deb` → `app/dist-linux/`. This folder has the package's scripts, the apt repository and the tests that need Linux.

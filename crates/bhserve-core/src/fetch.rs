@@ -82,51 +82,14 @@ pub fn text_soon(url: &str) -> Result<String, String> {
 pub fn file(url: &str, to: &Path, who: As) -> Result<(), String> {
     make_folder(to.parent())?;
     let mut c = curl(url, who)?;
-    c.args(["--speed-limit", "2048", "--speed-time", "30", "-o"]).arg(to);
-    #[cfg(windows)]
-    c.args(["--no-silent", "--progress-bar"]);
-    c.arg(url);
-    #[cfg(windows)]
-    let done = watched(c);
-    #[cfg(unix)]
-    let done = output(c, "curl");
-    let done = done.and_then(|_| match fs::metadata(to) {
+    c.args(["--speed-limit", "2048", "--speed-time", "30", "-o"]).arg(to).arg(url);
+    let done = output(c, "curl").and_then(|_| match fs::metadata(to) {
         Ok(m) if m.len() > 0 => Ok(()),
         _ => Err(format!("nothing came from {url}")),
     });
     done.inspect_err(|_| {
         let _ = fs::remove_file(to);
     })
-}
-
-/// bhserve.exe shows how far it is: `pct 45`.
-#[cfg(windows)]
-fn watched(mut c: Command) -> Result<Vec<u8>, String> {
-    let mut child = c.stdin(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("curl can't be started: {e}"))?;
-    let (mut said, mut part, mut shown) = (String::new(), [0; 256], String::new());
-    if let Some(mut bar) = child.stderr.take() {
-        while let Ok(n @ 1..) = bar.read(&mut part) {
-            said.push_str(&String::from_utf8_lossy(part.get(..n).unwrap_or_default()));
-            // It paints one line again and again; only the last one counts.
-            let last = said.rfind('\r').and_then(|i| said.get(..i)?.rfind('\r')).and_then(|i| said.get(i..)).map(str::to_string);
-            said = last.unwrap_or(said);
-            if let Some(now) = percent(&said).filter(|p| *p != shown) {
-                crate::win_get::say(&format!("pct {now}"));
-                shown = now;
-            }
-        }
-    }
-    match child.wait() {
-        Ok(s) if s.success() => Ok(Vec::new()),
-        _ => Err(said.split(['\r', '\n']).map(str::trim).rfind(|l| l.starts_with("curl: ")).unwrap_or("curl: the download was cut off").into()),
-    }
-}
-/// The whole number of the last "45.2%".
-#[cfg(any(windows, test))]
-fn percent(bar: &str) -> Option<String> {
-    let (before, _) = bar.rsplit_once('%')?;
-    let number = before.rsplit(|c: char| !c.is_ascii_digit() && c != '.').next()?;
-    number.split('.').next().filter(|n| !n.is_empty()).map(str::to_string)
 }
 
 /// Is it the file its makers meant? `sha`: 64 letters and numbers.
@@ -192,7 +155,7 @@ pub fn delete(dir: &Path) -> Result<(), String> {
     done.map_err(|e| format!("could not delete {}: {e}", dir.display()))
 }
 /// On Windows a virus scanner often still reads files that were just written or closed: a few tries.
-fn rename(from: &Path, to: &Path) -> Result<(), String> {
+pub fn rename(from: &Path, to: &Path) -> Result<(), String> {
     let mut tries = if cfg!(windows) { 10 } else { 0 };
     loop {
         match fs::rename(from, to) {
@@ -525,13 +488,6 @@ mod tests {
         copy_into(&d.join("a"), &d.join("t"), true).unwrap();
         assert_eq!([read("b/x"), read("y"), read("z")], ["new", "new", "mine"]);
         fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn how_far() {
-        assert_eq!(percent("\r####      45.2%\r#####     51.0%").as_deref(), Some("51"));
-        assert_eq!(percent("### 100%").as_deref(), Some("100"));
-        assert!(percent("curl: (22)").is_none() && percent("#%").is_none());
     }
 
     #[test]

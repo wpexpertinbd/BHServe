@@ -1,10 +1,10 @@
-//! Sites and settings on Windows. bhserve.exe calls it and says the messages to the user (see [`crate::report`]):
-//!   bhserve-engine _files -- site php shop 8.4
+//! Sites and settings on Windows: one change of their files, `site php shop 8.4`.
 //!
-//! A change of files is checked by nginx and Apache before it stays; then the running servers load it. `next` lines are
-//! what bhserve.exe still does: PHP's start, and the names in Windows' hosts file, which needs the administrator.
+//! It is checked by nginx and Apache before it stays; then the running servers load it. `next` lines are what has to follow
+//! (win_follow.rs): PHP's start, and the names in Windows' hosts file, which needs the administrator.
 
 use crate::change::Change;
+use crate::report::Report;
 use crate::site::{database_name, not_too_long, valid_host};
 use crate::win_plan::{Known, Plan, Record};
 use crate::win_processes::{ask, quiet};
@@ -12,7 +12,7 @@ use crate::win_rules::{api_paths, is_php_key, node_site, paths_in, php_key, php_
 use crate::win_run::{app_port, make_folder, windows_folder, Run};
 use crate::win_text::{crlf, App, Front};
 use crate::windows::{known_folders, read, settings};
-use crate::{files, Ctx, Output};
+use crate::{files, Ctx};
 use serde_json::{json, Map, Value};
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
@@ -75,27 +75,17 @@ fn say(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// None: not a command that has moved, bhserve.exe does all of it.
-pub fn run(ctx: &Ctx, args: &[String]) -> Option<Output> {
-    let words: Vec<&str> = args.strip_prefix(&["--".to_string()])?.iter().map(String::as_str).collect();
-    let known = matches!(words.as_slice(), ["config", "set", _, _] | ["site", "plan", _] | ["site", "enable" | "disable" | "secure" | "unsecure", _]
-        | ["site", "php" | "root" | "server" | "subdomain-add" | "subdomain-remove" | "proxy", _, _]
-        | ["site", "add", _, _, _, _, _, _] | ["site", "app", _, "node" | "python", _] | ["site", "remove", _, "" | "files", "" | "database", ..]);
-    if !known {
-        return None;
-    }
+/// One change, alone, and what it has to say.
+pub fn change(ctx: &Ctx, words: &[&str]) -> (Report, Done) {
     let mut r = Run::new(ctx);
     // One at a time: two of them would each write files made from what the other is just changing. Always in this order.
     let one = files::lock(&ctx.home, "files.lock").map_err(|e| format!("another change of BHServe can't be waited for: {e}"));
     let done = one.and_then(|one| r.lock().map(|()| one)).and_then(|_one| {
         // The settings can have changed while we waited.
         r.set = settings(&ctx.home);
-        r.change_sites(&words)
+        r.change_sites(words)
     });
-    if let Err(why) = &done {
-        why.lines().filter(|l| !l.trim().is_empty()).for_each(|l| r.report.no(l));
-    }
-    Some(Output { code: i32::from(done.is_err()), stdout: std::mem::take(&mut r.report).into_text().into_bytes(), stderr: Vec::new() })
+    (r.report, done)
 }
 
 impl Run {
@@ -177,7 +167,7 @@ impl Run {
         }
         site
     }
-    fn certificate(&self, domain: &str) -> [PathBuf; 2] {
+    pub fn certificate(&self, domain: &str) -> [PathBuf; 2] {
         [format!("{domain}.pem"), format!("{domain}-key.pem")].map(|f| self.home("certs").join(f))
     }
     fn has_certificate(&self, domain: &str) -> bool {
@@ -618,7 +608,7 @@ impl Run {
         if said.good && self.has_certificate(domain) { Ok(()) } else { Err(format!("mkcert failed:\n{}", said.text())) }
     }
     /// The site a domain belongs to, by its main name or a subdomain.
-    fn site_of(&self, domain: &str) -> Result<Option<Site>, String> {
+    pub fn site_of(&self, domain: &str) -> Result<Option<Site>, String> {
         let all = self.all_sites()?;
         Ok(all.iter().find(|s| s.v.domain == domain).or_else(|| all.iter().find(|s| s.v.aliases.iter().any(|a| a == domain))).cloned())
     }
@@ -677,7 +667,7 @@ impl Run {
 
     // ── removing ────────────────────────────────────────────────────────────
 
-    fn plan(&self, site: &Site) -> Result<Plan, String> {
+    pub fn plan(&self, site: &Site) -> Result<Plan, String> {
         let name = &site.name;
         let record = self.record(name);
         let (mut folders, mut names) = (Vec::new(), Vec::new());
@@ -711,7 +701,7 @@ impl Run {
         let app = self.is_app(name).unwrap_or_default();
         Ok(Known { name: name.clone(), root: site.v.root.clone(), record, app, other_folders: folders, other_sites: names, allowed_in: vec![user, sites_root], protected, databases }.plan())
     }
-    fn apps_in(&self, dir: &str) -> Result<Vec<(PathBuf, String)>, String> {
+    pub fn apps_in(&self, dir: &str) -> Result<Vec<(PathBuf, String)>, String> {
         let dir = self.home(dir);
         let files = match std::fs::read_dir(&dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
             Err(e) if e.kind() == NotFound => Vec::new(),
@@ -796,7 +786,7 @@ impl Run {
     // ── settings ────────────────────────────────────────────────────────────
 
     /// The settings file with one value changed; everything else in it stays.
-    pub fn settings_with(&self, key: &str, value: Value) -> Result<String, String> {
+    pub fn settings_with(&self, new: &[(&str, Value)]) -> Result<String, String> {
         let file = self.home("config/bhserve.json");
         let mut all = match files::bytes(&file) {
             Err(e) if e.kind() == NotFound => Map::new(),
@@ -811,13 +801,23 @@ impl Run {
                 }
             },
         };
-        all.insert(key.into(), value);
+        all.extend(new.iter().map(|(key, value)| (key.to_string(), value.clone())));
         serde_json::to_string_pretty(&Value::Object(all)).map_err(|e| e.to_string())
     }
 
     fn config_set(&mut self, key: &str, value: &str) -> Done {
         let file = self.home("config/bhserve.json");
         let port = || value.parse::<u16>().ok().filter(|p| *p > 0).map(Value::from).ok_or_else(|| format!("{key} must be a port number"));
+        // The app's switch, and no part of any site. Two names: the older apps read the first one.
+        if key == "autostart" {
+            let on = value.parse::<bool>().map_err(|_| "autostart must be true|false")?;
+            let text = self.settings_with(&[("start_services_on_launch", on.into()), (key, on.into())])?;
+            let mut change = Change::default();
+            change.write(&file, &text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+            change.keep();
+            self.report.ok(format!("start services when BHServe launches: {}", if on { "on" } else { "off" }));
+            return Ok(());
+        }
         let new = match key {
             "tld" if value.len() <= 63 && !value.ends_with('-') && value.starts_with(|c: char| c.is_ascii_lowercase()) && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => value.into(),
             "tld" => return Err("tld must be lowercase letters/digits/hyphen".into()),
@@ -829,7 +829,7 @@ impl Run {
             "sites_root" => value.into(),
             _ => return Err(format!("unknown/uneditable key: {key}")),
         };
-        let text = self.settings_with(key, new)?;
+        let text = self.settings_with(&[(key, new)])?;
         let user = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
         let old = std::mem::replace(&mut self.set, Settings::read(&text, &user, &|n| std::env::var(n).ok()));
 
@@ -909,7 +909,7 @@ fn folders_in(text: &str) -> Vec<String> {
 }
 
 /// A folder with everything in it. Links inside it are removed, not followed.
-fn delete_folder(dir: &Path) -> std::io::Result<()> {
+pub fn delete_folder(dir: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
         match std::fs::remove_dir_all(dir) {

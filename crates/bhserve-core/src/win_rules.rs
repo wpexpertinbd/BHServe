@@ -330,6 +330,13 @@ pub fn is_under(path: &str, dir: &str) -> bool {
     !dir.is_empty() && plain(path).strip_prefix(&dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Which database server gets port 3306, of those that may start: the one started last, else the only one with databases.
+pub fn database_to_start(may: &[&'static str], last: &str, has_data: &dyn Fn(&str) -> bool) -> Option<&'static str> {
+    let used: Vec<&'static str> = may.iter().copied().filter(|e| has_data(e)).collect();
+    let only = if let [one] = used.as_slice() { Some(*one) } else { None };
+    may.iter().copied().find(|e| *e == last.trim()).or(only).or(may.first().copied())
+}
+
 /// Was this the process a run file was written for? The file is written right after the start: a process that began at
 /// another time only got the same number. Both in seconds.
 pub fn started_with(process: f64, file: f64) -> bool {
@@ -411,6 +418,16 @@ mod tests {
         assert_eq!(with_port("x -p $PORT ${PORT} $PORTS $HOME $", 30), "x -p 30 30 $PORTS $HOME $");
         assert!(newest_version("nginx-1.31.11/nginx.exe") > newest_version("nginx-1.31.2/nginx.exe"));
         assert_eq!(newest_version("a/b.c/v2"), [0; 3]);
+    }
+
+    #[test]
+    fn one_of_two_database_servers() {
+        let (both, all, none) = (["mariadb", "mysql"], |_: &str| true, |_: &str| false);
+        assert_eq!(database_to_start(&[], "mysql", &all), None);
+        assert_eq!(database_to_start(&both, "mysql\n", &all), Some("mysql"));
+        assert_eq!(database_to_start(&["mysql"], "mariadb", &all), Some("mysql"));
+        assert_eq!(database_to_start(&both, "", &|e| e == "mysql"), Some("mysql"), "the one with data");
+        assert_eq!((database_to_start(&both, "", &all), database_to_start(&both, "", &none)), (Some("mariadb"), Some("mariadb")));
     }
 
     #[test]

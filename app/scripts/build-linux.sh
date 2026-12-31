@@ -34,7 +34,7 @@ install -m 0755 "$CARGO_TARGET_DIR/release/bhserve-engine" "$PKG/usr/lib/bhserve
 # The only program that is ever started as administrator. It is not in the engine's folder, and root owns it.
 install -m 0755 "$CARGO_TARGET_DIR/release/bhserve-admin" "$PKG/usr/lib/bhserve/bhserve-admin"
 strip "$PKG/usr/lib/bhserve/BHServe" "$PKG/usr/lib/bhserve/engine/bhserve-engine" "$PKG/usr/lib/bhserve/bhserve-admin" || true
-for f in bhserve platform-linux.sh adminer-login.php mongo-admin.php; do tr -d '\r' < "$ROOT/engine/$f" > "$PKG/usr/lib/bhserve/engine/$f"; done
+for f in bhserve adminer-login.php mongo-admin.php; do tr -d '\r' < "$ROOT/engine/$f" > "$PKG/usr/lib/bhserve/engine/$f"; done
 chmod 0755 "$PKG/usr/lib/bhserve/engine/bhserve"
 ln -s /usr/lib/bhserve/engine/bhserve "$PKG/usr/bin/bhserve"
 ln -s /usr/lib/bhserve/BHServe "$PKG/usr/bin/bhserve-gui"
@@ -100,12 +100,7 @@ Description: Free local web server (nginx/PHP/MariaDB) with a desktop control pa
  *.test HTTPS (mkcert) and one-click WordPress / PHP sites.
 CONTROL
 
-# postinst: the GTK package's clean-ups, kept verbatim (they still matter for users upgrading
-# straight from an old version), plus refreshing the desktop/icon caches.
-sed -n '/^cat > "\$PKG\/DEBIAN\/postinst" <<.POST.$/,/^POST$/p' "$ROOT/linux/build.sh" | sed '1d;$d' > "$PKG/DEBIAN/postinst"
-grep -q 'update-desktop-database' "$PKG/DEBIAN/postinst" || { echo "✗ could not copy postinst from linux/build.sh" >&2; exit 1; }
-chmod 0755 "$PKG/DEBIAN/postinst"
-tr -d '\r' < "$ROOT/linux/packaging/prerm" > "$PKG/DEBIAN/prerm"; chmod 0755 "$PKG/DEBIAN/prerm"
+for f in postinst prerm; do tr -d '\r' < "$ROOT/linux/packaging/$f" > "$PKG/DEBIAN/$f"; chmod 0755 "$PKG/DEBIAN/$f"; done
 
 # Release gate: no build-machine home or checkout path anywhere in the package.
 LEAKS=$(grep -rlaF -e "$HOME/" -e "$ROOT" "$PKG" || true)

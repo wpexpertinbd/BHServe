@@ -1,37 +1,100 @@
-# Where the new Windows engine is more careful than the old code was. A folder of its own, no servers, a few seconds.
-#   windows\tests\careful.ps1 -Engine <bhserve-engine.exe>
+# What bhserve.exe refuses, keeps and repairs. A folder of its own, no servers, half a minute.
+#   windows\tests\careful.ps1 -Engine <bhserve.exe>
 param([string]$Engine, [string]$Work = "$env:TEMP\bhserve careful $PID")
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if (Test-Path $Work) { throw "$Work is there already" }
-$h = "$Work\home"; $www = "$Work\www"; $sites = "$h\nginx\sites"; $env:BHSERVE_HOME = $h; $script:bad = 0
+$h = "$Work\home"; $www = "$Work\www"; $sites = "$h\nginx\sites"; $env:BHSERVE_HOME = $h; $env:BHSERVE_SKIP_HOSTS = "1"; $script:bad = 0
 New-Item -ItemType Directory -Force $sites, $www, "$h\config", "$h\certs", "$h\node-sites", "$h\sites-meta" | Out-Null
 # PowerShell 5 leaves an empty word out.
-function Run { $ErrorActionPreference = "Continue"; $words = @($args | ForEach-Object { if ($_ -eq "") { "`"`"" } else { $_ } }); $script:said = (& $Engine _files "--" @words 2>&1 | ForEach-Object { "$_" }) -join "`n"; $LASTEXITCODE }
+function Run { $ErrorActionPreference = "Continue"; $words = @($args | ForEach-Object { if ($_ -eq "") { "`"`"" } else { $_ } }); $script:said = (& $Engine @words 2>&1 | ForEach-Object { "$_" }) -join "`n"; $LASTEXITCODE }
 function Check($what, $good) { if ($good) { "ok    $what" } else { "FAIL  $what`n$script:said"; $script:bad++ } }
 function Site($name, $text) { [IO.File]::WriteAllText("$sites\$name.conf", $text) }
-function Plan($name) { Run site plan $name | Out-Null; $script:said -split "`n" }
+function Plan($name) { Run site plan $name --json | Out-Null; $script:said | ConvertFrom-Json }
+function Port($name) { [int][regex]::Match((Get-Content "$sites\$name.conf*" -Raw), "listen\s+(?:127\.0\.0\.1:)?(\d+)").Groups[1].Value }
+function Names($name) { ([regex]::Match((Get-Content "$sites\$name.conf*" -Raw), "server_name\s+([^;]+);").Groups[1].Value -split "\s+") -join " " }
 $slash = $www.Replace("\", "/")
 try {
+    Remove-Item "$h\config"
+    Check "nothing before the first setup" ((Run site add shop) -eq 1 -and $script:said -match "not initialized" -and -not (Test-Path "$h\config"))
+    Check "the first setup" ((Run init) -eq 0)
     Check "a setting" ((Run config set sites_root $www) -eq 0)
-    Check "a site" ((Run site add shop "" "" nginx others keep) -eq 0)
-    Check "(control) its own folder goes with it" ((Plan shop) -match "^plan_path .:.*\\www\\shop$")   # TEMP can be a short name (RUNNER~1)
+    Check "a site" ((Run site add shop --server nginx --type others) -eq 0)
+    Check "(control) its own folder goes with it" ((Plan shop).files.path -match "^.:.*\\www\\shop$")   # TEMP can be a short name (RUNNER~1)
 
     # Folders of others.
     Site "docs" "server { server_name docs.test; location /d/ { alias `"$slash/shop/docs/`"; } }"
-    Check "another site's alias in one line" (-not ((Plan shop) -match "^plan_path .") -and $script:said -match "also used by another site")
+    $p = Plan shop; Check "another site's alias in one line" (-not $p.files.path -and -not $p.files.delete -and $p.files.reason -match "also used by another site")
     Remove-Item "$sites\docs.conf"
     New-Item -ItemType Directory -Force "$www\half" | Out-Null
     Site "half" "server {`n    server_name half.test;`n    root `"$slash/half;old`";`n}"
-    Check "a ; in a folder's name is no other folder" (-not ((Plan half) -match "^plan_path .") -and $script:said -match "does not exist")
+    $p = Plan half; Check "a ; in a folder's name is no other folder" (-not $p.files.path -and $p.files.reason -match "does not exist")
     Site "half" "server {`n    server_name half.test;`n    root half;`n}"
-    Check "a folder that is not named in full" (-not ((Plan half) -match "^plan_path ."))
+    $p = Plan half; Check "a folder that is not named in full" ($p.name -eq "half" -and -not $p.files.path)
     Remove-Item "$sites\half.conf"
+
+    # Removed with its files: only what was shown, and only its own.
+    Run site add one --type others --https off | Out-Null; $p = (Plan one).files.path
+    foreach ($w in @("--expect-path", "", "--expect-db", ""), @("--expect-path", $p, "--expect-db", "one"), @("--expect-path"), @("--force")) { Check "not agreed: $w" ((Run site rm one --purge @w) -eq 1 -and (Test-Path $p) -and (Test-Path "$sites\one.conf")) }
+    Check "an agreement without --purge" ((Run site rm one --expect-path $p) -eq 1 -and (Test-Path "$sites\one.conf"))
+    Check "all of it goes" ((Run site rm one --purge --expect-path $p --expect-db "") -eq 0 -and -not (Test-Path $p) -and -not (Test-Path "$sites\one.conf") -and -not (Test-Path "$h\sites-meta\one.json"))
+    Run site add two --type others --https off | Out-Null
+    Check "without --purge the files stay" ((Run site rm two) -eq 0 -and (Test-Path "$www\two") -and -not (Test-Path "$sites\two.conf"))
+    New-Item -ItemType Directory -Force "$www\elsewhere", "$www\off" | Out-Null
+    Run site add off --type others --root "$www\elsewhere" --https off | Out-Null; Run site disable off | Out-Null; $p = (Plan off).files.path
+    Check "a disabled site goes with its own folder" ($p -match "elsewhere$" -and (Run site rm off --purge --expect-path $p --expect-db "") -eq 0 -and -not (Test-Path "$www\elsewhere") -and (Test-Path "$www\off"))
+    Run site add withdb --type others --https off | Out-Null; $p = (Plan withdb).files.path
+    $m = Get-Content "$h\sites-meta\withdb.json" -Raw | ConvertFrom-Json; $m.Database = "withdb"; $m.DbEngine = "mariadb"; [IO.File]::WriteAllText("$h\sites-meta\withdb.json", ($m | ConvertTo-Json))
+    Check "its database's server is off: nothing goes" ((Run site rm withdb --purge --expect-path $p --expect-db withdb) -eq 1 -and $script:said -match "start MariaDB" -and (Test-Path $p))
+    Run site rm withdb | Out-Null
+    Check "a site that is not there" ((Run site plan nope) -eq 1 -and (Run site rm nope --purge) -eq 1)
+    foreach ($f in "c.test.pem", "c.test-key.pem") { "x" | Set-Content "$h\certs\$f" }
+    Check "https off removes an old certificate" ((Run site add c --type others --https off) -eq 0 -and -not (Test-Path "$h\certs\c.test.pem") -and (Get-Content "$sites\c.conf" -Raw) -notmatch "ssl_certificate ")
+    Run site rm c | Out-Null
+
+    # Apps. There is no Node here, so none starts, but what was saved stays.
+    New-Item -ItemType Directory -Force "$www\app" | Out-Null; $fe = "--fe-dir", "$www\app", "--fe-cmd", "exit 1", "--fe-port"; $be = "--be-dir", "$www\app", "--be-cmd", "exit 2", "--be-port", "8100"
+    Check "an app that can't start says so" ((Run nodesite add app @fe 3100 @be --api-paths "api|storage") -eq 1 -and (Test-Path "$h\node-sites\app.json"))
+    Run site subdomain add app m | Out-Null; Run nodesite add app @fe 3200 | Out-Null; $a = Get-Content "$h\node-sites\app.json" -Raw | ConvertFrom-Json; $t = Get-Content "$sites\app.conf" -Raw
+    Check "adding it again is a change of it" ($a.Frontend.Port -eq 3200 -and -not $a.Backend -and $t -match ":3200" -and $t -notmatch "8100" -and (Names app) -eq "app.test m.app.test")
+    Check "its name is taken" ((Run site add app) -eq 1 -and (Run pysite add app --dir "$www\app" --port 5000 --venv no) -eq 1 -and (Get-Content "$sites\app.conf" -Raw) -ceq $t)
+    Check "half a backend, and no such path" ((Run nodesite add app @fe 3200 --be-dir "$www\app" --be-port 8100) -eq 1 -and (Run nodesite add app @fe 3200 @be --api-paths "a;b") -eq 1 -and (Get-Content "$sites\app.conf" -Raw) -ceq $t)
+    Run nodesite add app @fe 3200 @be --api-paths "api|storage" | Out-Null
+    Check "two paths go to the backend" ((Get-Content "$sites\app.conf" -Raw) -match "\(api\|storage\)")
+    Check "what an app needs" ((Run nodesite add) -eq 1 -and (Run pysite add px --port 5000) -eq 1 -and (Run pysite add px --dir "$www\nothing" --port 5000) -eq 1 -and (Run nodesite stop nope) -eq 1 -and (Run nodesite npm app xx) -eq 1 -and (Run pysite pip nope) -eq 1)
+
+    # A setting that every site has in it.
+    Run site subdomain add shop api | Out-Null; Run site add dis --type others --https off | Out-Null; Run site disable dis | Out-Null
+    Run config set http_port 18081 | Out-Null
+    Check "a port for all of them" ((Port shop) -eq 18081 -and (Port app) -eq 18081 -and (Port dis) -eq 18081)
+    Check "an ending for all of them" ((Run config set tld devbox) -eq 0 -and (Names shop) -eq "shop.devbox api.shop.devbox" -and (Names app) -eq "app.devbox m.app.devbox" -and (Names dis) -eq "dis.devbox" -and (Test-Path "$sites\dis.conf.disabled"))
+    Run config set tld test | Out-Null; Run nodesite rm app | Out-Null; Run site rm dis | Out-Null; Run site subdomain rm shop api | Out-Null
+    Check "start at launch" ((Run config set autostart true) -eq 0 -and (Get-Content "$h\config\bhserve.json" -Raw | ConvertFrom-Json).start_services_on_launch -eq $true -and (Run config set autostart maybe) -eq 1)
+
+    # A program with the number of one of ours from before.
+    $other = Start-Process ping "-n 90 127.0.0.1" -PassThru -WindowStyle Hidden
+    try {
+        New-Item -ItemType Directory -Force "$h\run", "$h\py-sites" | Out-Null
+        '{"Name":"x","ApiPath":"api","Frontend":{"Dir":"C:\\x","Cmd":"none","Port":18305}}' | Set-Content -Encoding ascii "$h\node-sites\x.json"; '{"Name":"y","Dir":"C:\\x","Port":18306}' | Set-Content -Encoding ascii "$h\py-sites\y.json"
+        foreach ($f in "php-8.4", "nginx", "redis", "mailpit", "nodesite-x-frontend", "pysite-y") { "{""pid"":$($other.Id),""port"":9084}" | Set-Content -Encoding ascii "$h\run\$f.json"; (Get-Item "$h\run\$f.json").LastWriteTime = (Get-Date).AddHours(-1) }
+        "$($other.Id)" | Set-Content -Encoding ascii "$h\run\nginx.pid"; (Get-Item "$h\run\nginx.pid").LastWriteTime = (Get-Date).AddHours(-1)
+        foreach ($w in "php@8.4", "nginx", "redis", "mailpit", "all") { Run stop $w | Out-Null }; Run nodesite stop x | Out-Null; Run pysite stop y | Out-Null
+        Check "somebody else's program is not stopped" (-not $other.WaitForExit(300))
+    } finally { $other.Kill() }
+    Remove-Item "$h\node-sites\x.json", "$h\py-sites\y.json"
+    Check "what is not installed does not start" ((Run start nginx) -eq 1 -and (Run start php@8.4) -eq 1 -and (Run enable nonsense) -eq 1 -and (Run nonsense) -eq 1)
+    Check "parts of the other systems" ((Run start dnsmasq) -eq 0 -and (Run helper status) -eq 0 -and (Run bootstrap --web nginx) -eq 0)
+
+    # Site settings that make every page wait for Windows' localhost.
+    New-Item -ItemType Directory -Force "$www\shop\vendor\x" | Out-Null; $wp = "<?php // $([char]0xe9)`r`ndefine( 'DB_HOST', 'localhost' );`r`n"
+    foreach ($f in "wp-config.php", "vendor\x\config.php") { [IO.File]::WriteAllText("$www\shop\$f", $wp, [Text.Encoding]::GetEncoding(28591)) }
+    Check "localhost in a site's settings" ((Run __dbhost-fix) -eq 0 -and [IO.File]::ReadAllText("$www\shop\wp-config.php", [Text.Encoding]::GetEncoding(28591)) -ceq $wp.Replace("'localhost'", "'127.0.0.1'") -and (Get-Content "$www\shop\vendor\x\config.php" -Raw) -match "localhost")
+    Remove-Item "$www\shop\vendor", "$www\shop\wp-config.php" -Recurse
 
     # Files written by hand.
     "x" | Set-Content "$h\certs\hand.test.pem"; "x" | Set-Content "$h\certs\hand.test-key.pem"
     Site "hand" "server { server_name hand.test; ssl_certificate x.pem; }"
-    Check "its certificate stays" ((Run site unsecure hand.test) -eq 1 -and (Test-Path "$h\certs\hand.test.pem"))
+    Check "its certificate stays" ((Run unsecure hand.test) -eq 1 -and (Test-Path "$h\certs\hand.test.pem"))
     $bytes = [byte[]](0x23, 0x20, 0xe9, 0xfc, 0x0a, 0x23, 0x0a); [IO.File]::WriteAllBytes("$sites\hand.conf", $bytes)
     $off = Run site disable hand; $was = Test-Path "$sites\hand.conf.disabled"; $on = Run site enable hand
     Check "off and on again it is the same file" ($off -eq 0 -and $was -and $on -eq 0 -and "$([IO.File]::ReadAllBytes("$sites\hand.conf"))" -eq "$bytes")
@@ -39,7 +102,7 @@ try {
 
     # Names of before.
     '{"Name":"old-","ApiPath":"api","Frontend":{"Dir":"C:\\x","Cmd":"none","Port":18305}}' | Set-Content -Encoding ascii "$h\node-sites\old-.json"
-    Check "an app with an old kind of name can be removed" ((Run site remove old- "" "") -eq 0 -and -not (Test-Path "$h\node-sites\old-.json"))
+    Check "an app with an old kind of name can be removed" ((Run nodesite rm old-) -eq 0 -and -not (Test-Path "$h\node-sites\old-.json"))
 
     # Settings.
     '{"tld":"box","other":"kept"}' | Set-Content -Encoding Unicode "$h\config\bhserve.json"
@@ -49,25 +112,37 @@ try {
     [IO.File]::WriteAllText("$h\config\bhserve.json", '{"tld":"test"}'); (Get-Item "$h\config\bhserve.json").IsReadOnly = $false
     $open = [IO.File]::Open("$h\config\bhserve.json", "Open", "Read", "Read")   # it can be read, but not replaced
     try { $code = Run config set tld box } finally { $open.Close() }
-    Check "no new names when the settings can't be saved" ($code -eq 1 -and $script:said -notmatch "next hosts" -and (Get-Content "$sites\shop.conf" -Raw) -match "shop\.test")
+    Check "no new names when the settings can't be saved" ($code -eq 1 -and $script:said -notmatch "hosts skipped" -and (Get-Content "$sites\shop.conf" -Raw) -match "shop\.test")
 
-    # Downloads (needs the internet). Without "go" an update changes nothing; no word on stdin is no "go".
-    function Get-It($stdin, $words) { $script:said = (cmd /d /c "${stdin}call `"$Engine`" _get -- $words 2>&1" | ForEach-Object { "$_" }) -join "`n"; $LASTEXITCODE }
-    $exe = "$h\mailpit\mailpit.exe"
-    $code = Get-It "" "install mailpit <nul"
-    if (-not (Test-Path $exe)) { $exe = Get-ChildItem $h -Recurse -Filter mailpit.exe | Select-Object -First 1 -ExpandProperty FullName }
-    Check "a first install" ($code -eq 0 -and $script:said -match "(?m)^pct " -and $exe -and (Test-Path $exe))
+    # The settings are the usual ones now, and the usual sites folder is the user's own.
+    Run config set sites_root $www | Out-Null
+    if ((Get-Content "$h\config\bhserve.json" -Raw | ConvertFrom-Json).sites_root -ne $www) { throw "the test would work in the user's own sites folder" }
+
+    # Downloads (needs the internet).
+    Check "a first install" ((Run install mailpit) -eq 0)
+    $exe = Get-ChildItem "$h\bin" -Recurse -Filter mailpit.exe | Select-Object -First 1 -ExpandProperty FullName
     [IO.File]::AppendAllText($exe, "old"); $was = (Get-FileHash $exe).Hash
-    $code = Get-It "" "install mailpit <nul"
-    Check "an update nobody agrees to changes nothing" ($code -eq 1 -and $script:said -match "(?m)^ready$" -and (Get-FileHash $exe).Hash -eq $was)
-    $code = Get-It "echo go|" "install mailpit"
-    Check "an update" ($code -eq 0 -and (Get-FileHash $exe).Hash -ne $was)
-    Check "nothing is left behind" (-not (Get-ChildItem $h -Recurse -Force | Where-Object { $_.Name -match "\.(new|old)$|^get-.*-\d+$" }))
+    Check "an update" ((Run update mailpit) -eq 0 -and (Get-FileHash $exe).Hash -ne $was)
+    Check "nothing is left behind" (-not (Get-ChildItem $h -Recurse -Force | Where-Object { $_.Name -match "\.(new|old|gone)$|^get-.*-\d+$" }))
+    Check "it goes" ((Run uninstall mailpit) -eq 0 -and -not (Test-Path $exe) -and -not (Get-ChildItem "$h\bin" -Filter "mailpit*"))
     New-Item -ItemType Directory -Force "$h\pgdata" | Out-Null; "x" | Set-Content "$h\pgdata\base"
-    Check "databases of an unknown PostgreSQL" ((Get-It "" "install postgresql <nul") -eq 1 -and $script:said -match "which PostgreSQL")
-    "<?php // mine" | Set-Content "$www\shop\index.php"
-    Check "WordPress is not put over another site" ((Get-It "" "wordpress `"$www\shop`" shop <nul") -eq 1 -and -not (Test-Path "$www\shop\wp-admin") -and (Get-Content "$www\shop\index.php") -match "mine")
-    Check "a version that does not exist" ((Get-It "" "install php 5.1 <nul") -eq 1)
+    Check "databases of an unknown PostgreSQL" ((Run install postgresql) -eq 1 -and $script:said -match "which PostgreSQL")
+    Check "a version that does not exist" ((Run install php@5.1) -eq 1)
+
+    # The web tools: only their own files.
+    New-Item -ItemType Directory -Force "$www\adminer" | Out-Null; "<?php // mine" | Set-Content "$www\adminer\index.php"
+    Check "Adminer is not put over other files" ((Run adminer install) -eq 1 -and (Get-Content "$www\adminer\index.php") -match "mine" -and -not (Test-Path "$www\adminer\adminer.php"))
+    Remove-Item "$www\adminer" -Recurse
+    Check "Adminer" ((Run adminer install) -eq 0 -and (Get-Content "$www\adminer\adminer.php" -TotalCount 9 | Out-String) -match "adminer\.org" -and (Test-Path "$www\adminer\bhserve-login.php"))
+    "x" | Set-Content "$www\adminer\mine.txt"; $page = Get-Content "$www\adminer\index.php" -Raw; "old" | Set-Content "$www\adminer\bhserve-login.php"
+    Check "an update of it" ((Run adminer update) -eq 0 -and (Get-Content "$www\adminer\index.php" -Raw) -ceq $page -and (Get-Content "$www\adminer\bhserve-login.php" -Raw) -match "<\?php")
+    Check "it goes, other files stay" ((Run adminer uninstall) -eq 0 -and (Get-ChildItem "$www\adminer" -Name) -eq "mine.txt" -and -not (Test-Path "$sites\adminer.conf"))
+    Check "phpMyAdmin" ((Run pma install) -eq 0 -and (Get-Content "$www\phpmyadmin\config.inc.php" -Raw) -match "blowfish_secret")
+    "mine" | Set-Content "$www\phpmyadmin\config.inc.php"; "x" | Set-Content "$www\phpmyadmin\old.php"
+    Check "an update keeps its settings" ((Run pma update) -eq 0 -and (Get-Content "$www\phpmyadmin\config.inc.php") -eq "mine" -and -not (Test-Path "$www\phpmyadmin\old.php") -and (Test-Path "$www\phpmyadmin\index.php"))
+    Check "it goes" ((Run pma uninstall) -eq 0 -and -not (Test-Path "$www\phpmyadmin") -and -not (Get-ChildItem $www -Filter "phpmyadmin*"))
+    Run site add adminer --root "$www\shop" --type others | Out-Null
+    Check "a site of the user with that name" ((Run adminer install) -eq 1 -and (Run adminer uninstall) -eq 1 -and $script:said -match "your own" -and (Test-Path "$www\shop"))
 } finally {
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 }

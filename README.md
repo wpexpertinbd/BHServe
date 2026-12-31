@@ -238,12 +238,15 @@ BHServe is a **local development** tool, hardened accordingly:
 
 Everything is in this repo:
 
-- **The app** (all three systems) — Rust + Tauri + React (`app/`).
-- **macOS** — Bash engine (`engine/bhserve`). `cd macos && ./make-dist.sh --tauri` → `.dmg` + `.pkg`.
-- **Windows** — C# / .NET engine (`windows/src/BHServe.Cli`, `BHServe.Core`). `app/scripts/build-windows.ps1`.
-- **Linux** — Bash engine (`engine/bhserve` + `engine/platform-linux.sh`). `app/scripts/build-linux.sh` → `.deb`.
+- **The app** — Rust + Tauri + React (`app/`).
+- **The engine**, which does the work and is also the `bhserve` command — Rust (`crates/bhserve-core`).
+- **The only part that runs as administrator** — Rust (`crates/bhserve-admin`).
 
-The older per-system apps (SwiftUI in `macos/`, WinUI in `windows/`, GTK in `linux/`) are still in the repo.
+All of it is one source for the three systems. Packages: `macos/make-dist.sh` → `.dmg` + `.pkg`,
+`app/scripts/build-windows.ps1` → `.exe`, `app/scripts/build-linux.sh` → `.deb`. Tests: `cargo test`, `engine/tests/all.sh`
+(macOS, Linux), `windows/tests/` and `npm test` in `app/`.
+
+Up to version 2.7 there were older engines (Bash, C#) and an app for each system. They are in the git history, tag `v2.7.0`.
 
 Data lives in `~/.bhserve/` (macOS) / `%LOCALAPPDATA%\BHServe` (Windows); sites default to
 `~/BHServe/www/`. The engine is usable directly too (`bhserve doctor`, `site add`, `secure`, `status`, …).

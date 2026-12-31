@@ -1,5 +1,5 @@
-//! Drives the BHServe engine. What has moved to Rust (crates/bhserve-core: the status and the logs) is answered right
-//! here; everything else goes to the old engine: macOS + Linux = bash `engine/bhserve`, Windows = `bhserve.exe` (C#).
+//! Drives the BHServe engine (crates/bhserve-core). The status and the logs are answered right here, inside the app. All
+//! other commands run as a program of their own: macOS + Linux = `engine/bhserve`, Windows = `bhserve.exe`.
 //! The GUI only ever asks for `api` (JSON snapshot) or runs one engine verb.
 //!
 //! Security model: the webview loads only bundled code under a strict CSP, but every Tauri command
@@ -117,7 +117,8 @@ impl Engine {
         let out = crate::admin::run(&self.path, &mut cmd);
         #[cfg(windows)]
         let out = cmd.output();
-        let out = out.map_err(|e| format!("could not start the engine ({}): {e}", self.path.display()))?;
+        let hint = if cfg!(windows) { " — if your antivirus has removed it, allow it there and install BHServe again" } else { "" };
+        let out = out.map_err(|e| format!("could not start the engine ({}): {e}{hint}", self.path.display()))?;
         let text = |b: &[u8]| strip_ansi(&String::from_utf8_lossy(b));
         Ok(RunResult { ok: out.status.success(), code: out.status.code().unwrap_or(-1), stdout: text(&out.stdout), stderr: text(&out.stderr) })
     }

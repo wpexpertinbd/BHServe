@@ -12,14 +12,13 @@ on:
       - "app/**"
       - "engine/**"
       - "crates/**"
-      - "linux/build.sh"        # the .deb takes its postinst from here
       - "linux/packaging/**"
+      - "linux/apt-repo/check-signed.sh"
       - "linux/tests/**"
       - "macos/tests/**"
       - "macos/packaging/**"
       - "macos/make-dist.sh"
-      - "windows/src/BHServe.Cli/**"
-      - "windows/src/BHServe.Core/**"
+      - "macos/icon/**"
       - "windows/tests/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -55,7 +54,13 @@ jobs:
       - run: cargo test -p bhserve -p bhserve-core -p bhserve-admin
       - run: cargo clippy -p bhserve-core -p bhserve-admin --all-targets -- -D warnings
       - name: engine parses
-        run: bash -n engine/bhserve && bash -n engine/platform-linux.sh && php -l engine/adminer-login.php && php -l engine/mongo-admin.php
+        run: |
+          for f in engine/bhserve $(git ls-files '*.sh') linux/packaging/p*; do case "$f" in *.md) ;; *) bash -n "$f" || exit 1 ;; esac; done
+          php -l engine/adminer-login.php && php -l engine/mongo-admin.php
+      - name: our signature on a release file
+        run: |
+          echo x > /tmp/BHServe-0.pkg; echo AAAA > /tmp/BHServe-0.pkg.sig
+          if linux/apt-repo/check-signed.sh /tmp/BHServe-0.pkg; then echo "a file that is not signed was accepted"; exit 1; fi
       - name: the engine of version 2.6.0, to compare with
         run: |
           git fetch -q --depth 1 origin 7265804dcc180c4a51ad116c974791e1a3194817 && mkdir "$RUNNER_TEMP/old"
@@ -91,7 +96,7 @@ jobs:
         run: |
           deb=$(ls app/dist-linux/*.deb)
           dpkg-deb -c "$deb" > /tmp/files; dpkg-deb -e "$deb" /tmp/control
-          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,bhserve-engine,platform-linux.sh,adminer-login.php,mongo-admin.php} lib/bhserve/bhserve-admin \
+          for f in lib/bhserve/BHServe lib/bhserve/engine/{bhserve,bhserve-engine,adminer-login.php,mongo-admin.php} lib/bhserve/bhserve-admin \
                    share/applications/com.biswashost.bhserve.desktop share/polkit-1/actions/com.biswashost.bhserve.policy; do
             grep -qE " \./usr/${f//./\\.}\$" /tmp/files || { echo "missing: /usr/$f"; exit 1; }
           done
@@ -134,13 +139,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
-      - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: 8.0.x }
       - run: cargo test -p bhserve -p bhserve-core -p bhserve-admin
       - run: cargo clippy -p bhserve-core -p bhserve-admin --all-targets -- -D warnings
-      - run: cargo build -p bhserve-core -p bhserve-admin
-      - name: engine logic (sites, settings, removal, updates)
-        run: dotnet run --project windows/tests/BHServe.Core.Tests -c Release
+      - run: cargo build -p bhserve-core --examples
+      - uses: actions/setup-dotnet@v4   # only for the old version
+        with: { dotnet-version: 8.0.x }
+      - name: version 2.7.0 (C#), to compare with
+        shell: pwsh
+        run: |
+          $old = "$env:RUNNER_TEMP\old source"; $out = "$env:RUNNER_TEMP\old"
+          git fetch -q --depth 1 origin 087f80d6b05cb5bcfd5c74203b98f178c346db76; if ($LASTEXITCODE -ne 0) { throw "fetch" }
+          git worktree add -q --detach $old FETCH_HEAD; if ($LASTEXITCODE -ne 0) { throw "worktree" }
+          dotnet publish "$old\windows\src\BHServe.Cli\BHServe.Cli.csproj" -c Release -r win-x64 --self-contained true -o $out; if ($LASTEXITCODE -ne 0) { throw "publish" }
+          cargo build -q --manifest-path "$old\Cargo.toml" --target-dir "$env:RUNNER_TEMP\old target" -p bhserve-core -p bhserve-admin; if ($LASTEXITCODE -ne 0) { throw "cargo" }
+          Copy-Item "$env:RUNNER_TEMP\old target\debug\bhserve-engine.exe", "$env:RUNNER_TEMP\old target\debug\bhserve-admin.exe" $out
+          & "$out\bhserve.exe" help | Select-Object -First 3
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -175,9 +188,9 @@ jobs:
         timeout-minutes: 12
         run: |
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # a real user folder: initdb needs the user's own rights
-          $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path; $new = (Resolve-Path "target.noindex\debug\bhserve-engine.exe").Path
+          $cli = (Resolve-Path "app\stage-windows\bhserve.exe").Path; $old = (Resolve-Path "$env:RUNNER_TEMP\old\bhserve.exe").Path
           & $cli init; if ($LASTEXITCODE -ne 0) { throw "init" }
-          function Same($what) { windows\tests\compare.ps1 -Old $cli -New $new -What $what }
+          function Same($what) { windows\tests\compare.ps1 -Old $old -New $cli -What $what }
           Same "fresh folder"
           Stop-Service W3SVC, MySQL* -Force -ErrorAction SilentlyContinue
           foreach ($k in "nginx", "mariadb", "mkcert", "php@8.5", "apache", "redis", "memcached", "mailpit", "postgresql", "mongodb") { & $cli install $k; if ($LASTEXITCODE -ne 0) { throw "install $k" } }
@@ -204,10 +217,10 @@ jobs:
           foreach ($f in "nodesite-nx-frontend", "nodesite-nx-backend", "pysite-px") { "{""pid"":$($app.Id),""port"":80}" | Set-Content "$r\$f.json" }
           "$($app.Id)" | Set-Content "$r\tunnel-e2e.pid"; "https://a.trycloudflare.com" | Set-Content "$r\tunnel-e2e.url"
           Same "sites of every kind"
-          $s = (& $new api | ConvertFrom-Json).sites; $by = @{}; $s | ForEach-Object { $by[$_.name] = $_ }
+          $s = (& $cli api | ConvertFrom-Json).sites; $by = @{}; $s | ForEach-Object { $by[$_.name] = $_ }
           if (-not $by.nx.feRunning -or $by.nx.beRunning -or -not $by.px.pyRunning -or -not $by.e2e.tunnel -or $by.ap.server -ne "apache" -or $by.mine.enabled -or -not $by.e2e.secure) { throw "(control) $($s | ConvertTo-Json)" }
           (Get-Item "$r\pysite-px.json").LastWriteTime = (Get-Date).AddMinutes(-5); Same "a number that belongs to another program"
-          if (((& $new api | ConvertFrom-Json).sites | Where-Object name -eq px).pyRunning) { throw "(control) an old number counts as running" }
+          if (((& $cli api | ConvertFrom-Json).sites | Where-Object name -eq px).pyRunning) { throw "(control) an old number counts as running" }
           Remove-Item "$d\nginx\sites\*.disabled" -Include nx.*, px.*, odd.*; Remove-Item "$d\node-sites\nx.json", "$d\py-sites\px.json", "$r\nodesite-nx-*", "$r\pysite-px*", "$r\tunnel-e2e*"
           & $cli site rm ap; & $cli site enable mine; if ($LASTEXITCODE -ne 0) { throw "site enable" }
           $plan = & $cli site plan e2e --json | ConvertFrom-Json
@@ -230,8 +243,13 @@ jobs:
           if (-not ((& $cli db list --json | ConvertFrom-Json) | Where-Object { $_.name -eq "pgone" -and $_.engine -eq "pg" })) { throw "postgresql list" }
           & $cli db drop template1 --engine pg; if ($LASTEXITCODE -eq 0) { throw "postgresql: its own database" }
           & $cli db drop pgone --engine pg; if ($LASTEXITCODE -ne 0) { throw "postgresql drop" }
-          # The new engine did all this: without its answer the old code would have, unseen.
-          & $new _db -- root-status; if ($LASTEXITCODE -ne 0) { throw "(control) the new engine does not know the databases" }
+          # WordPress, with its database; never over another site.
+          & $cli site add wp --type wordpress --server nginx --https off; $w = "$env:USERPROFILE\BHServe\www"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$w\wp\wp-load.php") -or (Get-Content "$w\wp\wp-config.php" -Raw) -notmatch "127\.0\.0\.1") { throw "WordPress" }
+          New-Item -ItemType Directory -Force "$w\mine" | Out-Null; "<?php // mine" | Set-Content "$w\mine\index.php"
+          & $cli site add mine --type wordpress --server nginx --https off
+          if ($LASTEXITCODE -eq 0 -or (Test-Path "$w\mine\wp-load.php") -or (Get-Content "$w\mine\index.php") -notmatch "mine") { throw "WordPress over another site" }
+          & $cli site rm wp --purge; & $cli site rm mine --purge; if (Test-Path "$w\wp") { throw "WordPress stays" }
           # Every server off and on again, one by one; a second start or stop is no error.
           foreach ($k in "nginx", "apache", "php@8.5", "redis", "memcached", "mailpit", "postgresql", "mongodb", "mariadb") {
             foreach ($what in "stop", "stop", "start", "start", "restart") { & $cli $what $k; if ($LASTEXITCODE -ne 0) { throw "$what $k" } }
@@ -243,7 +261,7 @@ jobs:
           $foreign = Start-Process "$other\nginx.exe" -WorkingDirectory $other -PassThru -WindowStyle Hidden; Start-Sleep 2
           if (-not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "the other nginx did not start (test)" }
           & $cli stop nginx; Same "only somebody else's nginx runs"
-          if (((& $new api | ConvertFrom-Json).services | Where-Object key -eq nginx).running) { throw "(control) somebody else's nginx counts as ours" }
+          if (((& $cli api | ConvertFrom-Json).services | Where-Object key -eq nginx).running) { throw "(control) somebody else's nginx counts as ours" }
           & $cli start nginx; if ($LASTEXITCODE -ne 0) { throw "start nginx" }
           foreach ($k in "nginx", "mailpit", "php@8.5") { & $cli update $k; if ($LASTEXITCODE -ne 0) { throw "update $k" } }
           Start-Sleep 2   # the update itself brings back what ran
@@ -302,14 +320,14 @@ jobs:
           if (Get-NetTCPConnection -State Listen -LocalPort 80 -ErrorAction SilentlyContinue) { throw "our nginx still runs after stop all" }
           if ($foreign.HasExited -or -not (Get-NetTCPConnection -State Listen -LocalPort 8099 -ErrorAction SilentlyContinue)) { throw "stop all ended somebody else's nginx" }
           Stop-Process -Id $foreign.Id -Force; Get-Process nginx -ErrorAction SilentlyContinue | Stop-Process -Force
-      - name: sites and settings, by the old code and by the new engine
+      - name: every command, also as version 2.7.0 does it
         shell: powershell
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # where mkcert's trusted CA is
-          windows\tests\careful.ps1 -Engine app\stage-windows\bhserve-engine.exe
-          windows\tests\commands.ps1 -Engine app\stage-windows\bhserve-engine.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5
-          windows\tests\same-work.ps1 -Cli app\stage-windows -Engine app\stage-windows\bhserve-engine.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5 -Work "$env:USERPROFILE\same work"
+          windows\tests\careful.ps1 -Engine app\stage-windows\bhserve.exe
+          windows\tests\commands.ps1 -Engine app\stage-windows\bhserve.exe -Ends target.noindex\debug\examples\session_ends.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5
+          windows\tests\same-work.ps1 -Before "$env:RUNNER_TEMP\old" -After app\stage-windows\bhserve.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5 -Work "$env:USERPROFILE\same work"
       - name: install and uninstall
         shell: pwsh
         timeout-minutes: 5
@@ -348,8 +366,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
-      - name: engine logic (sites, settings, removal) with the Mac's own bash
-        run: engine/tests/engine.sh
+      - name: the engine of version 2.7.0, to compare with
+        run: |
+          git fetch -q --depth 1 origin 087f80d6b05cb5bcfd5c74203b98f178c346db76 && mkdir "$RUNNER_TEMP/old"
+          git archive FETCH_HEAD engine | tar -x -C "$RUNNER_TEMP/old"
+          echo "OLD_ENGINE=$RUNNER_TEMP/old/engine" >> "$GITHUB_ENV"
       - name: the old and the new engine answer the same
         run: cargo build -p bhserve-core -p bhserve-admin && engine/tests/compare.sh
       - name: they change the same files
@@ -375,10 +396,14 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p bhserve-core -p bhserve-admin
       - name: MongoDB from its Homebrew tap, PHP's extension, automatic login
         env: { HOMEBREW_NO_AUTO_UPDATE: 1, HOMEBREW_NO_INSTALL_CLEANUP: 1, BHSERVE_NGINX_DEFERRED: 1 }
         run: |
-          set -x; e="/bin/bash engine/bhserve"
+          set -x; mkdir /tmp/bhserve; cp engine/{bhserve,adminer-login.php,mongo-admin.php} target.noindex/debug/bhserve-{engine,admin} /tmp/bhserve/
+          e="/bin/bash /tmp/bhserve/bhserve"
           $e init
           key=$($e api | python3 -c 'import json,sys; print(json.load(sys.stdin)["config"]["default_php"])')
           key="php@${key#php@}"
@@ -393,15 +418,15 @@ jobs:
           $e adminer install || true   # no nginx here: PHP's own server shows the same files
           (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -S 127.0.0.1:8799 >/dev/null 2>&1) &
           sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""
-          # A package that loses its library during an install is repaired by it (this copy of the engine breaks jq there).
+          # A package that loses its library during an install is repaired by it (this stand-in for brew breaks jq there).
           brew install jq </dev/null
           jq="$(brew --prefix)/opt/jq/bin/jq"
           printf '%s\n' 'f=$(realpath "$1"); l=$(otool -L "$f" | grep -o "/.*libonig[^ ]*"); chmod u+w "$f"' \
             'install_name_tool -change "$l" "${l%/*}/libonig.0.dylib" "$f"; codesign -f -s - "$f"; ! "$f" --version' > /tmp/break.sh
-          sed "s#local installed=\"\"; brew_change_begin#&; bash /tmp/break.sh $jq#" engine/bhserve > engine/bhserve-test
-          grep -c break.sh engine/bhserve-test
-          /bin/bash engine/bhserve-test install memcached | tee /dev/stderr | grep 'jq repaired'
-          rm engine/bhserve-test; "$jq" --version
+          brew="$(brew --prefix)/bin/brew"; mv "$brew" "$brew-real"
+          printf '%s\n' '#!/bin/bash' '"$0-real" "$@"; rc=$?' "[ \"\$1\" != install ] || bash /tmp/break.sh $jq" 'exit $rc' > "$brew"; chmod +x "$brew"
+          $e install memcached | tee /dev/stderr | grep 'jq repaired'
+          mv "$brew-real" "$brew"; "$jq" --version
           $e start memcached; $e update memcached; $e stop memcached
           lsof -nP -iTCP:27017 -sTCP:LISTEN >/dev/null   # MongoDB kept running
           $e db drop shopm --engine mongodb; $e stop mongodb

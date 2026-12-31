@@ -1,6 +1,6 @@
-# The old engine (bhserve.exe, C#) and the new one (bhserve-engine.exe, crates/bhserve-core) must answer the same: the
-# same command on the same data folder, now, with whatever runs. Reads only.
-#   windows\tests\compare.ps1 -Old <bhserve.exe> -New <bhserve-engine.exe> -What "after start"
+# An older BHServe (up to 2.7.0: C#) and this one must answer the same: the same command on the same data folder, now, with
+# whatever runs. Reads only.
+#   windows\tests\compare.ps1 -Old <bhserve.exe> -New <bhserve.exe> -What "after start"
 param([string]$Old, [string]$New, [string]$What = "")
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)

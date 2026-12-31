@@ -33,8 +33,7 @@
     "resources": {
       "../../engine/bhserve": "engine/bhserve",
       "../../engine/adminer-login.php": "engine/adminer-login.php",
-      "../../engine/mongo-admin.php": "engine/mongo-admin.php",
-      "../../engine/platform-linux.sh": "engine/platform-linux.sh"
+      "../../engine/mongo-admin.php": "engine/mongo-admin.php"
     },
     "icon": [
       "icons/32x32.png",
