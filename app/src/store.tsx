@@ -176,6 +176,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => { un.then((f) => f()); };
   }, []);
 
+  // Windows: a shutdown was cancelled, and these did not start again.
+  useEffect(() => {
+    const un = listen<string>("not-back", (e) => setError(`Windows was not shut down after all, but these did not start again: ${e.payload}. Please start them yourself.`, "not-back"));
+    return () => { un.then((f) => f()); };
+  }, [setError]);
+
   // bootAutostart: once the first snapshot is in, start everything if "start services on launch" is on.
   const booted = useRef(false);
   useEffect(() => {

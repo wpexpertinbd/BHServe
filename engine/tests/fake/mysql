@@ -2,6 +2,7 @@
 # Stand-in for the databases' own programs (mysql, psql, createdb, dropdb, and PHP with MongoDB), for the engine's tests.
 # Everything is files in $BHSERVE_HOME: db/NAME a database, dbusers/NAME a user with its password, dbroot root's
 # password, dbdown = the server is off, dbown = the user has no login of their own,
+# dbfile = the password in a settings file of the computer, which wins over the one in the environment,
 # dbblind = root's login can't be looked at, dbanyone = anybody is let in but may do nothing. What was called goes to calls.log.
 import os, re, sys
 me, args, home = os.path.basename(sys.argv[0]), sys.argv[1:], os.environ['BHSERVE_HOME']
@@ -38,7 +39,10 @@ if me == 'php':
 sql = args[args.index('-e') + 1] if '-e' in args else args[-1] if {'-tAc', '-c'} & set(args) else '' if sys.stdin.isatty() else sys.stdin.read()
 root = '--user=root' in args or '-u' in args and 'root' in args
 if me == 'mysql':
-    if root and (get('dbroot') or '') != os.environ.get('MYSQL_PWD', ''): stop("ERROR 1045 (28000): Access denied for user 'root'@'localhost'")
+    given = os.environ.get('MYSQL_PWD', '')
+    if '--no-defaults' not in args: given = get('dbfile') or given
+    elif args[0] != '--no-defaults': stop('unknown option --no-defaults')
+    if root and (get('dbroot') or '') != given: stop("ERROR 1045 (28000): Access denied for user 'root'@'localhost'")
     if not root and get('dbown') is not None: stop('ERROR 1698 (28000): Access denied')
 guest = me == 'mysql' and not root and get('dbanyone') is not None
 sql = re.sub(r"SET (SESSION sql_mode=''|standard_conforming_strings=on);\n?", '', sql)

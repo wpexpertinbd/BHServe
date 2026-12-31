@@ -2,7 +2,6 @@
 
 use crate::change::Change;
 use crate::fetch::rename;
-use crate::files;
 use crate::report::print;
 use crate::site::database_name;
 use crate::win_commands::{info, ok, title, unknown, warn, Done, Work};
@@ -11,7 +10,8 @@ use crate::win_plan::same_folder;
 use crate::win_processes::remove;
 use crate::win_rules::Vhost;
 use crate::win_run::{make_folder, one, Run};
-use crate::win_sites::{change, delete_folder, Site};
+use crate::web_files::{has_phpmyadmin, index_is_ours, is_adminer, is_phpmyadmins, only_users_files, remove_adminer, remove_phpmyadmin};
+use crate::win_sites::{change, Site};
 use crate::win_words::{adminer_logins, values, Removal};
 use crate::win_db;
 use serde_json::json;
@@ -110,7 +110,9 @@ impl Work<'_> {
                 return without();
             }
         }
-        r.mysql_ready(Duration::from_secs(20));
+        if let Err(why) = win_db::ready(self.ctx, Duration::from_secs(20)) {
+            warn(format!("root's password: {why}"));
+        }
         let database = database_name(name);
         if let Err(why) = self.follow(win_db::change(self.ctx, "", &["site-new", name, &database])) {
             warn(format!("could not create database '{database}': {why}"));
@@ -182,7 +184,7 @@ impl Work<'_> {
 
     /// `renew`: always a new copy. The one in use is replaced only when the download is good.
     fn phpmyadmin(&mut self, folder: &Path, renew: bool) -> Done {
-        if renew || !folder.join("index.php").is_file() {
+        if renew || !has_phpmyadmin(folder) {
             title(if renew { "Downloading phpmyadmin (latest)" } else { "Downloading phpMyAdmin (latest, all-languages)" });
             win_get::phpmyadmin(self.ctx, folder)?;
             ok(if renew { "phpmyadmin is up to date".into() } else { format!("phpMyAdmin: {}", folder.display()) });
@@ -193,9 +195,13 @@ impl Work<'_> {
         self.new_site("phpmyadmin", "", &folder.to_string_lossy(), "", "others", "keep")
     }
     fn adminer(&mut self, folder: &Path, renew: bool) -> Done {
-        let there = is_adminer(&folder.join("adminer.php")) || is_adminer(&folder.join("index.php"));
-        if !there && folder.join("index.php").exists() {
+        let index = folder.join("index.php");
+        let there = is_adminer(&folder.join("adminer.php")) || is_adminer(&index);
+        if !there && index.exists() && !only_users_files(folder) {
             return Err(format!("{} holds your own files — nothing was changed", folder.display()));
+        }
+        if !index_is_ours(&index) {
+            warn(format!("{} is your own page, so it stays — Adminer is adminer.php beside it, without the automatic login", index.display()));
         }
         if renew || !there {
             title(if renew { "Downloading adminer (latest)" } else { "Downloading Adminer" });
@@ -231,7 +237,10 @@ impl Work<'_> {
         let logins = adminer_logins(&r.home("config/bhserve.json").to_string_lossy(), mongo);
         let mut both = Change::default();
         for (file, text) in [(folder.join("bhserve-login.php"), logins.as_str()), (index, ADMINER_LOGIN)] {
-            both.write(&file, text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+            // A page of the user stays.
+            if text != ADMINER_LOGIN || index_is_ours(&file) {
+                both.write(&file, text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+            }
         }
         both.keep();
         Ok(())
@@ -263,20 +272,16 @@ impl Work<'_> {
         if r.site(tool).is_some() {
             self.change(&["site", "remove", tool, "", ""])?;
         }
+        // Not while an update brings the user's files into it.
+        let _one = win_get::one(&self.ctx.home, tool)?;
+        let left = |why| format!("the site is gone, but not all of its files, delete them later: {why}");
         if tool == "phpmyadmin" {
             let site = Site { name: tool.into(), v: Vhost { root: folder.to_string_lossy().into_owned(), ..Vhost::default() }, on: true };
-            if folder.join("config.sample.inc.php").is_file() && !r.plan(&site)?.path.is_empty() {
-                delete_folder(folder).map_err(|e| format!("could not delete all of {}: {e}", folder.display()))?;
+            if is_phpmyadmins(folder) && !r.plan(&site)?.path.is_empty() {
+                remove_phpmyadmin(folder).map_err(left)?;
             }
         } else if self.has_adminer() {
-            let all = ["index.php", "adminer.php", "bhserve-login.php", "mongo.php"].map(|f| folder.join(f));
-            all.iter().for_each(|f| remove(f));
-            let left: Vec<String> = all.iter().filter(|f| f.exists()).map(|f| f.display().to_string()).collect();
-            if !left.is_empty() {
-                return Err(format!("the site is gone, but a program still uses these files, delete them later: {}", left.join(", ")));
-            }
-            // Only when nothing else is in it.
-            let _ = std::fs::remove_dir(folder);
+            remove_adminer(folder).map_err(left)?;
         }
         if folder.is_dir() {
             warn(format!("left your other files in {}", folder.display()));
@@ -305,7 +310,3 @@ impl Work<'_> {
     }
 }
 
-/// The downloaded page says so in its first lines.
-fn is_adminer(file: &Path) -> bool {
-    files::bytes(file).is_ok_and(|b| String::from_utf8_lossy(b.get(..2000).unwrap_or(&b)).contains("adminer.org"))
-}

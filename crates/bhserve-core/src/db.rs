@@ -3,12 +3,13 @@
 //! It works through the databases' own clients. Neither a password nor SQL (it can hold one) is ever put on a command
 //! line, which other programs can read: SQL goes through the client's input, passwords through its environment.
 
-use crate::change::Change;
+use crate::change::{on_disk, Change};
 use crate::db_rules::{engine, text, valid, Engine};
 use crate::{half, tools, Ctx};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const NEEDS_SERVER: &str = "(is the server running?)";
 
@@ -100,6 +101,8 @@ enum Login {
     /// The user's own (Homebrew's MariaDB has one, and ~/.my.cnf can name one).
     Own,
     Root,
+    /// root with exactly this password, "" = none: not one of a settings file or of the environment. And the server's socket.
+    Only(String, Option<String>),
     /// root with the password `db root-passwd` saved.
     Saved(String),
     Administrator,
@@ -115,9 +118,10 @@ impl<'a> Mysql<'a> {
     /// user), so being let in is not enough; if there is no better one, that login is taken.
     fn open(ctx: &Ctx, computer: &'a Computer) -> Result<Mysql<'a>, Refused> {
         let saved = saved_password(&ctx.home).map(Login::Saved);
+        let other = text_of(other_password_file(&ctx.home)).map(Login::Saved);
         let administrator = (!computer.sudo.is_empty()).then_some(Login::Administrator);
         let (mut said, mut let_in) = (String::new(), None);
-        for login in [Some(Login::Own), saved, Some(Login::Root), administrator].into_iter().flatten() {
+        for login in [Some(Login::Own), saved, other, Some(Login::Root), administrator].into_iter().flatten() {
             let m = Mysql { computer, login };
             let s = m.run("SELECT 1 FROM mysql.user LIMIT 1;");
             if s.good {
@@ -142,11 +146,19 @@ impl<'a> Mysql<'a> {
             }
             _ => Command::new(&self.computer.mysql),
         };
+        // It has to be the first word. MySQL reads one more file in the user's folder.
+        if matches!(self.login, Login::Only(..)) {
+            c.arg("--no-defaults").env_remove("HOME");
+        }
         c.args(["--batch", "--skip-column-names", "--binary-mode", "--connect-timeout=5", "--default-character-set=utf8mb4"]);
         match &self.login {
             Login::Own | Login::Administrator => {}
             Login::Root => {
                 c.arg("--user=root");
+            }
+            Login::Only(password, socket) => {
+                c.arg("--user=root").args(socket.iter().map(|s| format!("--socket={s}")));
+                if password.is_empty() { c.arg("--skip-password").env_remove("MYSQL_PWD") } else { c.env("MYSQL_PWD", password) };
             }
             Login::Saved(password) => {
                 c.arg("--user=root").env("MYSQL_PWD", password);
@@ -180,10 +192,13 @@ impl<'a> Mysql<'a> {
         ))
     }
 
+    fn socket(&self) -> Option<String> {
+        let said = self.run("SHOW VARIABLES LIKE 'socket';");
+        said.out.split_whitespace().nth(1).filter(|s| s.starts_with('/')).map(str::to_string)
+    }
     /// Can root log in with this password?
     fn root_opens(&self, password: &str) -> bool {
-        let login = if password.is_empty() { Login::Root } else { Login::Saved(password.into()) };
-        Mysql { computer: self.computer, login }.run("SELECT 1;").good
+        Mysql { computer: self.computer, login: Login::Only(password.into(), self.socket()) }.run("SELECT 1;").good
     }
     /// One statement and no FLUSH: it either happened or it did not.
     fn set_root(&self, password: &str) -> Said {
@@ -194,16 +209,25 @@ impl<'a> Mysql<'a> {
 /// The socket the server itself says it listens on. None: it does not run, or lets us not in.
 pub fn socket(ctx: &Ctx, client: &str, user: &str) -> Option<String> {
     let computer = Computer { user: user.into(), mysql: client.into(), ..Computer::default() };
-    let said = Mysql::open(ctx, &computer).ok()?.run("SHOW VARIABLES LIKE 'socket';");
-    said.out.split_whitespace().nth(1).filter(|s| s.starts_with('/')).map(str::to_string)
+    Mysql::open(ctx, &computer).ok()?.socket()
 }
 
+fn text_of(file: PathBuf) -> Option<String> {
+    crate::files::text(file).filter(|p| !p.is_empty())
+}
 fn saved_password(home: &Path) -> Option<String> {
-    crate::files::text(password_file(home)).filter(|p| !p.is_empty())
+    text_of(password_file(home))
 }
 pub fn password_file(home: &Path) -> PathBuf {
     home.join("config/db-root.pw")
 }
+/// While root's password is changed the new one, and for some time after that the one before. So when the computer goes
+/// off, one of the two is right. Empty: none.
+pub fn other_password_file(home: &Path) -> PathBuf {
+    home.join("config/db-root.other")
+}
+/// The server has written the change to its own disk by then.
+const SURE: Duration = Duration::from_secs(120);
 
 // ── PostgreSQL ─────────────────────────────────────────────────────────────
 
@@ -488,7 +512,34 @@ impl Db<'_> {
         })
     }
 
-    /// root's password, and the copy phpMyAdmin and Adminer log in with: both or none.
+    /// Two passwords are saved: which one is it? Without an answer both stay.
+    fn right_password(&self) -> Result<(), String> {
+        let file = other_password_file(&self.ctx.home);
+        let Some(other) = crate::files::text(&file) else { return Ok(()) };
+        let Ok(root) = Mysql::open(self.ctx, &self.computer) else { return Ok(()) };
+        let mut change = Change::default();
+        if root.root_opens(&saved_password(&self.ctx.home).unwrap_or_default()) {
+            let age = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_none_or(|a| a < SURE) {
+                return Ok(());
+            }
+        } else if root.root_opens(&other) {
+            self.save_password(&other, &mut change)?;
+        } else {
+            return Ok(());
+        }
+        change.remove(&file).map_err(|e| format!("{} can't be deleted ({e})", file.display()))?;
+        change.keep();
+        Ok(())
+    }
+    fn save_password(&self, password: &str, change: &mut Change) -> Result<(), String> {
+        let file = password_file(&self.ctx.home);
+        if password.is_empty() { change.remove(&file) } else { change.write_private(&file, password) }.map_err(|e| format!("{} can't be written ({e})", file.display()))?;
+        on_disk(&file);
+        Ok(())
+    }
+
+    /// root's password, and the copy phpMyAdmin and Adminer log in with.
     fn root_password(&self, socket: &str, template: &str) -> Done {
         // The copy is one line of text.
         if self.password.contains(['\n', '\r', '\0']) {
@@ -497,16 +548,25 @@ impl Db<'_> {
         let failed = "failed (server running? do you have privilege?)";
         // Logged in before the saved password changes: it may be the one that opens the door.
         let m = Mysql::open(self.ctx, &self.computer).map_err(|r| Refused { why: failed.into(), said: r.said })?;
-        let file = password_file(&self.ctx.home);
+        // First beside the old one: when the computer goes off now, `right_password` finds out which of the two it is.
+        let other = other_password_file(&self.ctx.home);
+        let before = saved_password(&self.ctx.home).unwrap_or_default();
         let mut change = Change::default();
-        let saved = if self.password.is_empty() { change.remove(&file) } else { change.write_private(&file, &self.password) };
-        saved.map_err(|e| format!("the password was not changed: {} can't be written ({e})", file.display()))?;
+        change.write_private(&other, &self.password).map_err(|e| format!("the password was not changed: {} can't be written ({e})", other.display()))?;
+        on_disk(&other);
         let said = m.set_root(&self.password);
-        // Without an answer it can still have happened: then the saved one has to stay too.
+        // Without an answer it can still have happened.
         if !said.good && !m.root_opens(&self.password) {
-            check(said, failed)?;
+            // Nobody knows which one it is, until the server is there again.
+            if !m.run("SELECT 1;").good {
+                change.keep();
+            }
+            return check(said, failed).map(|_| Answer::default());
         }
+        let saved = self.save_password(&self.password, &mut change)
+            .and_then(|()| change.write_private(&other, &before).map_err(|e| format!("{} can't be written ({e})", other.display())));
         change.keep();
+        saved.map_err(|why| format!("root has the new password, but {why} — restart the database server when it can"))?;
         let a = Answer::default().ok(if self.password.is_empty() { "root password cleared (blank)" } else { "root password set" });
         let mut change = Change::default();
         Ok(match tools::phpmyadmin(&self.ctx.home, socket, template, &mut change) {
@@ -523,14 +583,20 @@ impl Db<'_> {
 pub fn run(ctx: &Ctx, computer: Computer, password: String, words: &[&str]) -> Result<String, Refused> {
     let db = Db { ctx, computer, password };
     // As for the files: one change at a time, and none while another command deletes a site with its database.
-    let _one = if matches!(words, ["list" | "root-status", ..]) { None } else {
+    let one = if matches!(words, ["list" | "root-status", ..]) { None } else {
         let one = half::lock(ctx).map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
         if let Some(site) = half::removing(ctx) {
             return Err(half::being_removed(&site).into());
         }
         Some(one)
     };
+    if one.is_some() {
+        // A new password would take the place of the one that could not be saved.
+        db.right_password().or_else(|why| if matches!(words, ["right-password" | "root-passwd", ..]) { Err(why) } else { Ok(()) })?;
+    }
     match words {
+        // Only the line above.
+        ["right-password"] => Ok(Answer::default()),
         ["list"] => db.list(false),
         ["list", "--json"] => db.list(true),
         ["create", name, e] => db.create(engine(e)?, name),

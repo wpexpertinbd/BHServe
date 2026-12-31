@@ -4,6 +4,7 @@
 //! (win_follow.rs): PHP's start, and the names in Windows' hosts file, which needs the administrator.
 
 use crate::change::Change;
+use crate::fetch::Work;
 use crate::report::Report;
 use crate::site::{database_name, not_too_long, valid_host};
 use crate::win_plan::{Known, Plan, Record};
@@ -564,7 +565,7 @@ impl Run {
         let secure = self.has_certificate(&site.v.domain);
         let mut certified = Ok(());
         if secure {
-            certified = self.make_certificate(&site.v.domain, &site.v.aliases).map_err(|why| format!("the change is saved, but the certificate does not cover it: {why}"));
+            certified = self.make_certificate(&site.v.domain, &site.v.aliases).map(Change::keep).map_err(|why| format!("the change is saved, but the certificate does not cover it: {why}"));
             if certified.is_ok() {
                 self.report.ok(format!("certificate reissued for {}", site.hosts().join(" ")));
             }
@@ -596,17 +597,27 @@ impl Run {
     // ── https ───────────────────────────────────────────────────────────────
 
     /// mkcert's own authority was made and is trusted already (bhserve.exe does that first: it needs the administrator).
-    fn make_certificate(&self, domain: &str, aliases: &[String]) -> Done {
+    /// Until the new one is complete the site has its old one, and without `keep` it gets that back.
+    fn make_certificate(&self, domain: &str, aliases: &[String]) -> Result<Change, String> {
         let mkcert = self.m.find("mkcert", "mkcert.exe").ok_or("mkcert not installed — run: bhserve install mkcert")?;
         if let Some(bad) = std::iter::once(domain).chain(aliases.iter().map(String::as_str)).find(|n| !valid_host(n)) {
             return Err(format!("invalid domain '{bad}'"));
         }
-        let folder = self.home("certs");
-        make_folder(Some(&folder))?;
+        let work = Work::new(&self.m.home, "certificate")?;
         let mut c = quiet(&mkcert);
-        c.current_dir(&folder).args(["-cert-file", &format!("{domain}.pem"), "-key-file", &format!("{domain}-key.pem"), domain]).args(aliases);
+        c.current_dir(&work.0).args(["-cert-file", "cert.pem", "-key-file", "key.pem", domain]).args(aliases);
         let said = ask(c, "", Duration::from_secs(120));
-        if said.good && self.has_certificate(domain) { Ok(()) } else { Err(format!("mkcert failed:\n{}", said.text())) }
+        let new = ["cert.pem", "key.pem"].map(|f| read(work.0.join(f)).filter(|t| t.contains("-----BEGIN ")));
+        let [Some(cert), Some(key)] = new else { return Err(format!("mkcert failed:\n{}", said.text())) };
+        if !said.good {
+            return Err(format!("mkcert failed:\n{}", said.text()));
+        }
+        make_folder(Some(&self.home("certs")))?;
+        let mut change = Change::default();
+        for (file, text) in self.certificate(domain).iter().zip([cert, key]) {
+            change.write(file, &text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+        }
+        Ok(change)
     }
     /// The site a domain belongs to, by its main name or a subdomain.
     pub fn site_of(&self, domain: &str) -> Result<Option<Site>, String> {
@@ -619,12 +630,17 @@ impl Run {
         let by_hand = site.as_ref().is_some_and(|s| s.v.kind.is_empty());
         // It belongs to the site and covers all its names.
         let domain = site.as_ref().map_or(domain, |s| &s.v.domain).to_string();
-        self.make_certificate(&domain, site.as_ref().map(|s| s.v.aliases.as_slice()).unwrap_or_default())?;
-        self.report.ok(format!("cert: {}", self.home("certs").join(format!("{domain}.pem")).display()));
+        let certificate = self.make_certificate(&domain, site.as_ref().map(|s| s.v.aliases.as_slice()).unwrap_or_default())?;
+        let shown = format!("cert: {}", self.home("certs").join(format!("{domain}.pem")).display());
         if let Some(site) = site {
             let site = self.with_root(site);
             self.write_site(&site)?.keep();
+            certificate.keep();
+            self.report.ok(shown);
             self.load(true)?;
+        } else {
+            certificate.keep();
+            self.report.ok(shown);
         }
         if by_hand {
             self.report.warn(format!("the nginx file of {domain} was not written by BHServe — add the certificate to it by hand"));
@@ -885,11 +901,13 @@ impl Run {
             self.set = old;
             return Err(format!("nothing was changed: two sites would get the address {}", twice.1));
         }
-        // A certificate is for one name, so sites with HTTPS need a new one to keep it.
+        // A certificate is for one name, so sites with HTTPS need a new one to keep it. They go again when the change does.
+        let mut certificates = Change::default();
         for (was, now) in before.iter().zip(&after) {
             if was.v.domain != now.v.domain && self.has_certificate(&was.v.domain) {
-                if let Err(why) = self.make_certificate(&now.v.domain, &now.v.aliases) {
-                    self.warn_lines(&format!("{} works over http only ({why}) — bhserve secure {}", now.v.domain, now.v.domain));
+                match self.make_certificate(&now.v.domain, &now.v.aliases) {
+                    Ok(new) => certificates.with(new),
+                    Err(why) => self.warn_lines(&format!("{} works over http only ({why}) — bhserve secure {}", now.v.domain, now.v.domain)),
                 }
             }
         }
@@ -897,7 +915,8 @@ impl Run {
         for site in &after {
             files.extend(self.render(site, self.has_certificate(&site.v.domain))?);
         }
-        let change = self.checked(&files, Some(old))?;
+        let mut change = self.checked(&files, Some(old))?;
+        change.with(certificates);
         let without = |all: &[String], other: &[String]| all.iter().filter(|n| !other.contains(n)).cloned().collect::<Vec<_>>();
         let (add, remove) = (without(&new_names, &old_names), without(&old_names, &new_names));
         Ok((change, add, remove))

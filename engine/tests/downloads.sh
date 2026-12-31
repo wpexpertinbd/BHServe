@@ -36,7 +36,26 @@ t "phpMyAdmin with its login, ready to use" 'b pma install; grep -q "auth_type" 
 t "phpMyAdmin's update keeps its settings" "$pma"'; b _test get phpmyadmin update; [ "$(cat "$H/apps/phpmyadmin/config.inc.php")" = mine ] && ! grep -qx old "$H/apps/phpmyadmin/index.php" && nothing_left'
 t "Adminer with MongoDB" ': > "$H/has-mongodb"; b _test adminer update; grep -q adminer.org "$H/apps/adminer/adminer.php"; grep -qi mongo "$H/apps/adminer/mongo.php"; grep -q BHServe "$H/apps/adminer/index.php"; nothing_left'
 t "Adminer that is there is not downloaded again" 'mkdir -p "$H/apps/adminer"; echo mine > "$H/apps/adminer/adminer.php"; b _test adminer install; [ "$(cat "$H/apps/adminer/adminer.php")" = mine ]'
-t "Adminer of before 2.0.1 gets its new name" 'mkdir -p "$H/apps/adminer"; echo mine > "$H/apps/adminer/index.php"; b _test adminer install; [ "$(cat "$H/apps/adminer/adminer.php")" = mine ] && grep -q BHServe "$H/apps/adminer/index.php"'
+t "Adminer of before 2.0.1 gets its new name" 'mkdir -p "$H/apps/adminer"; echo "old @link https://www.adminer.org/" > "$H/apps/adminer/index.php"; b _test adminer install; [ "$(cat "$H/apps/adminer/adminer.php")" = "old @link https://www.adminer.org/" ] && grep -q BHServe "$H/apps/adminer/index.php"'
+# The user's own files in the web tools' folders.
+each_mine() { local f; for f; do [ "$(cat "$f")" = mine ] || { echo "not as it was: $f"; exit 1; }; done; }
+own_pma() {
+  local A="$H/apps/phpmyadmin" f; b pma install; mkdir -p "$A/tmp"
+  for f in mine.php themes/mine/style.css js/mine/x.js libraries/mine.php; do mkdir -p "$(dirname "$A/$f")"; echo mine > "$A/$f"; done
+  # The second one as after an update that was cut off before the login files were written, the third without the list.
+  for f in 1 2 3; do
+    b _test get phpmyadmin update; each_mine "$A/mine.php" "$A/themes/mine/style.css" "$A/js/mine/x.js" "$A/libraries/mine.php"
+    grep -q auth_type "$A/config.inc.php"; [ -f "$A/bhserve-signon.php" ]; [ -f "$A/bhserve-logout.php" ]; nothing_left; [ $f != 2 ] || rm "$A/.bhserve-files"
+  done
+  b pma uninstall > "$H/said"; grep -q "left your other files" "$H/said"; [ ! -e "$S/phpmyadmin.conf" ]
+  [ "$(cd "$A" && find . -type f | sort | tr '\n' ' ')" = "./.bhserve-files ./js/mine/x.js ./libraries/mine.php ./mine.php ./themes/mine/style.css " ]
+  b db root-passwd; [ ! -e "$A/config.inc.php" ]
+  b pma install; each_mine "$A/mine.php" "$A/themes/mine/style.css" "$A/js/mine/x.js" "$A/libraries/mine.php"; [ -f "$A/index.php" ]
+}
+t "phpMyAdmin with files of the user in it" own_pma
+t "phpMyAdmin without any goes completely" 'b pma install; b pma uninstall; [ ! -e "$H/apps/phpmyadmin" ]'
+t "Adminer beside a page of the user" 'A="$H/apps/adminer"; mkdir -p "$A"; echo mine > "$A/index.php"; echo mine > "$A/note.txt"; b _test adminer install > "$H/said"; b _test adminer update; b _test adminer-login; each_mine "$A/index.php" "$A/note.txt"; grep -q adminer.org "$A/adminer.php"; grep -q "your own page" "$H/said"; b adminer uninstall; [ "$(ls "$A" | tr "\n" " ")" = "index.php note.txt " ]; b adminer install; each_mine "$A/index.php" "$A/note.txt"; [ -f "$A/adminer.php" ]'
+t "Adminer without any goes completely" 'b adminer install; [ -f "$H/apps/adminer/adminer.php" ]; b adminer uninstall; [ ! -e "$H/apps/adminer" ]'
 wp() {
   printf '%s\n' "a'b\\c&/\$1 x" > "$H/config/db-root.pw"
   mkdir "$H/w"; b _test get wordpress "$H/w" shop_1; C="$H/w/wp-config.php"; cat "$C"

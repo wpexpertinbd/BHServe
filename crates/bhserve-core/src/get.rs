@@ -5,6 +5,7 @@
 //! is not here (`packages.rs`, `linux.rs`).
 
 use crate::fetch::{self, As, Place, Work, PHPMYADMIN};
+use crate::web_files::{has_phpmyadmin, is_adminer};
 use crate::report::print;
 use crate::{db, files};
 use std::fs;
@@ -64,7 +65,7 @@ fn phpmyadmin(home: &Path, update: bool) -> Done {
     let dir = home.join("apps/phpmyadmin");
     let place = Place::new(&dir);
     place.mend()?;
-    if !update && dir.join("index.php").is_file() {
+    if !update && has_phpmyadmin(&dir) {
         ok(&format!("phpMyAdmin already present ({})", dir.display()));
         return Ok(());
     }
@@ -83,7 +84,7 @@ fn adminer(home: &Path, update: bool, mongo: bool) -> Done {
             warn(&format!("couldn't download Adminer's MongoDB part ({why}) — the other databases work"));
         }
     };
-    if !update && (dir.join("adminer.php").is_file() || dir.join("index.php").is_file()) {
+    if !update && (dir.join("adminer.php").is_file() || is_adminer(&dir.join("index.php"))) {
         ok(&format!("Adminer already present ({})", dir.display()));
         if mongo && !dir.join("mongo.php").is_file() {
             without(fetch::adminer_mongo(home, &dir).err());

@@ -3,19 +3,24 @@
 //! It works through the databases' own clients. Neither a password nor SQL (it can hold one) is ever put on a command
 //! line, which other programs can read: SQL goes through the client's input, passwords through its environment.
 
-use crate::change::Change;
+use crate::change::{on_disk, Change};
 use crate::db_rules::{engine, text, valid, Engine};
 use crate::report::Report;
-use crate::win_processes::{ask, quiet, Said};
+use crate::win_processes::{ask, quiet, wait_for, Said};
+use crate::win_rules::{refused, right_password_of, with_new_password};
 use crate::win_run::Run;
 use crate::win_servers::{MYSQL, POSTGRES};
 use crate::win_sites::valid_name;
 use crate::windows::settings;
 use crate::{files, Ctx};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 type Done = Result<(), String>;
+
+/// The server has written a change to its own disk by then.
+const SURE: Duration = Duration::from_secs(120);
 
 /// One change, alone, and what it has to say.
 pub fn change(ctx: &Ctx, password: &str, words: &[&str]) -> (Report, Done) {
@@ -24,6 +29,13 @@ pub fn change(ctx: &Ctx, password: &str, words: &[&str]) -> (Report, Done) {
     let locks = files::lock(&ctx.home, "files.lock").map_err(|e| e.to_string()).and_then(|one| r.lock().map(|()| one));
     let done = locks.map_err(|e| format!("another change of BHServe can't be waited for: {e}")).and_then(|_one| {
         r.set = settings(&ctx.home);
+        if let Err(why) = r.right_password() {
+            // A new password would take the place of the one that could not be saved.
+            if words == ["root-passwd"] {
+                return Err(why);
+            }
+            r.report.warn(why);
+        }
         match words {
             // "mysql" is either of them, the one that runs. This one is meant: a database of MySQL can have the same name.
             ["create" | "drop" | "passwd", _, "mariadb"] if r.mysql_engine() == Some("mysql") => Err("MySQL is running, not MariaDB — nothing was changed".into()),
@@ -36,6 +48,31 @@ pub fn change(ctx: &Ctx, password: &str, words: &[&str]) -> (Report, Done) {
         }
     });
     (r.report, done)
+}
+/// After a start: the port is open before the server answers. Then the password that counts is known, too.
+pub fn ready(ctx: &Ctx, limit: Duration) -> Done {
+    let r = Run::new(ctx);
+    if r.has_passwords() {
+        return right_password(ctx, limit);
+    }
+    wait_for(limit, || r.root_opens("").is_some());
+    Ok(())
+}
+/// After a start: the other server can run now, or the computer went off while a password was changed.
+pub fn right_password(ctx: &Ctx, limit: Duration) -> Done {
+    let mut r = Run::new(ctx);
+    if !r.has_passwords() {
+        return Ok(());
+    }
+    let _one = files::lock(&ctx.home, "files.lock").map_err(|e| format!("another change of BHServe can't be waited for: {e}"))?;
+    r.lock()?;
+    r.set = settings(&ctx.home);
+    let mut done = Ok(false);
+    wait_for(limit, || {
+        done = r.right_password();
+        done != Ok(false)
+    });
+    done.map(|_| ())
 }
 /// For the app: is there a password for root?
 pub fn root_status(ctx: &Ctx) -> &'static str {
@@ -51,6 +88,7 @@ fn login(name: &str) -> Done {
     Ok(())
 }
 
+
 const NO_MYSQL: &str = "database server not running — bhserve start mariadb";
 const NO_POSTGRES: &str = "PostgreSQL not running — bhserve start postgresql";
 
@@ -62,11 +100,25 @@ impl Run {
     // ── MariaDB and MySQL ───────────────────────────────────────────────────
 
     fn mysql_as(&self, password: &str, sql: &str) -> Result<Said, String> {
+        self.mysql_with(password, false, sql)
+    }
+    /// Can root log in with exactly this password? None: no answer.
+    fn root_opens(&self, password: &str) -> Option<bool> {
+        let said = self.mysql_with(password, true, "SELECT 1;").ok()?;
+        if said.good { Some(true) } else { refused(&said.err).then_some(false) }
+    }
+    /// `alone`: a password in a settings file of this computer does not count, which would win over ours.
+    fn mysql_with(&self, password: &str, alone: bool, sql: &str) -> Result<Said, String> {
         // Its own client: MariaDB's can't load the plugin MySQL checks passwords with, and the other way round. Neither
         // finds its plugins by itself.
         let engine = self.mysql_engine().ok_or(NO_MYSQL)?;
         let client = self.mysql_client(engine).ok_or("mysql client not found")?;
         let mut c = quiet(&client);
+        if alone {
+            // The one beside the server is ours: it says whether TLS works here. This has to be the first word.
+            let ini = client.parent().and_then(|b| b.parent()).map(|d| d.join("my.ini")).filter(|f| f.is_file());
+            c.arg(ini.map_or("--no-defaults".into(), |f| format!("--defaults-file={}", f.display()))).env_remove("APPDATA");
+        }
         c.args(["-u", "root", "-h", "127.0.0.1", "-P", &MYSQL.to_string(), "--connect-timeout=5", "-N", "--batch", "--binary-mode", "--default-character-set=utf8mb4"]);
         if let Some(plugins) = client.parent().and_then(|b| b.parent()).map(|d| d.join("lib").join("plugin")).filter(|d| d.is_dir()) {
             c.arg(format!("--plugin-dir={}", plugins.display()));
@@ -85,6 +137,7 @@ impl Run {
     fn mysql(&self, sql: &str) -> Result<Said, String> {
         self.mysql_as(&self.set.root_password, sql)
     }
+
     pub fn mysql_names(&self) -> Result<Vec<String>, String> {
         let all = check(self.mysql("SHOW DATABASES;")?, "the databases could not be listed")?;
         Ok(all.lines().map(str::trim).filter(|d| !d.is_empty() && !["information_schema", "performance_schema", "mysql", "sys"].contains(d)).map(str::to_string).collect())
@@ -121,26 +174,65 @@ impl Run {
         check(self.mysql(&sql)?, "set password failed").map(|_| ())
     }
 
-    /// root's password, and the copy the sites' tools log in with: both or none.
+    fn has_passwords(&self) -> bool {
+        !self.set.root_password.is_empty() || self.set.root_passwords.values().any(|p| !p.is_empty())
+    }
+    /// `now`: of the server that runs. Adminer's page and WordPress read that one.
+    fn save_passwords(&mut self, now: &str, mut each: BTreeMap<String, String>) -> Done {
+        // Of a server that was never here there is nothing to know.
+        each.retain(|k, _| self.mysql_folder(k.trim_end_matches("-before")).is_dir());
+        let file = self.home("config/bhserve.json");
+        let settings = self.settings_with(&[("root_password", now.into()), ("root_passwords", json!(each))])?;
+        let mut change = Change::default();
+        change.write(&file, &settings).map_err(|e| format!("{} can't be written ({e})", file.display()))?;
+        change.keep();
+        on_disk(&file);
+        self.set.root_password = now.into();
+        self.set.root_passwords = each;
+        Ok(())
+    }
+    /// Which of the saved passwords opens the server that runs? That one counts from now on. Each is tried once: a login can
+    /// be locked after some wrong ones. False: it does not answer yet.
+    fn right_password(&mut self) -> Result<bool, String> {
+        let Some(engine) = self.mysql_engine().filter(|_| self.has_passwords()) else { return Ok(true) };
+        let answered = std::cell::Cell::new(false);
+        let opens = |password: &str| {
+            let answer = self.root_opens(password);
+            answered.set(answered.get() || answer.is_some());
+            answer
+        };
+        // The password was last changed when these settings were, or before that.
+        let age = std::fs::metadata(self.home("config/bhserve.json")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        match right_password_of(engine, &self.set.root_password, &self.set.root_passwords, age.is_some_and(|a| a > SURE), opens) {
+            Some((now, each)) => self.save_passwords(&now, each).map(|()| true),
+            None => Ok(answered.get()),
+        }
+    }
+
+    /// root's password, and the copy the sites' tools log in with.
     fn root_password(&mut self, password: &str) -> Done {
         if password.contains(['\n', '\r', '\0']) {
             return Err("the root password must not contain a line break".into());
         }
-        if self.mysql_engine().is_none() {
-            return Err(NO_MYSQL.into());
-        }
-        let file = self.home("config/bhserve.json");
-        let settings = self.settings_with(&[("root_password", password.into())])?;
-        let mut change = Change::default();
-        change.write(&file, &settings).map_err(|e| format!("the password was not changed: {} can't be written ({e})", file.display()))?;
+        let engine = self.mysql_engine().ok_or(NO_MYSQL)?;
+        // Or a password nobody could try yet would lose its place to the new one.
+        check(self.mysql("SELECT 1;")?, "set root password failed")?;
+        let (old, before) = (self.set.root_password.clone(), self.set.root_passwords.clone());
+        let each = with_new_password(engine, password, &old, &before);
+        // First beside the old one: when the computer goes off now, `right_password` finds out which of the two it is.
+        self.save_passwords(&old, each.clone()).map_err(|why| format!("the password was not changed: {why}"))?;
         let new = text(password);
         // MySQL has no root for 127.0.0.1.
         let said = self.mysql(&format!("ALTER USER IF EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '{new}';\nALTER USER 'root'@'localhost' IDENTIFIED BY '{new}';"))?;
-        // Without an answer it can still have happened: then the saved one has to stay too.
-        if !said.good && !self.mysql_as(password, "SELECT 1;").is_ok_and(|s| s.good) {
-            check(said, "set root password failed")?;
+        // Without an answer it can still have happened.
+        if !said.good && self.root_opens(password) != Some(true) {
+            // Nobody knows which one it is, until the server is there again.
+            if self.mysql("SELECT 1;").is_ok_and(|s| s.good) {
+                let _ = self.save_passwords(&old, before);
+            }
+            return check(said, "set root password failed").map(|_| ());
         }
-        change.keep();
+        self.save_passwords(password, each).map_err(|why| format!("root has the new password, but {why} — restart the database server when it can"))?;
         self.report.ok(if password.is_empty() { "root password cleared" } else { "root password set" });
         Ok(())
     }

@@ -73,8 +73,12 @@ impl Work<'_> {
         if add.is_empty() && take.is_empty() {
             return Vec::new();
         }
-        // For tests, where nobody can answer the question.
-        if std::env::var_os("BHSERVE_SKIP_HOSTS").is_some_and(|v| !v.is_empty()) {
+        // For tests, where nobody can answer the question. "refused": as if somebody said no.
+        let test = std::env::var("BHSERVE_SKIP_HOSTS").unwrap_or_default();
+        if test == "refused" {
+            return add.into_iter().cloned().collect();
+        }
+        if !test.is_empty() {
             add.iter().for_each(|n| warn(format!("hosts skipped (BHSERVE_SKIP_HOSTS) — add manually: 127.0.0.1 {n}")));
             return Vec::new();
         }

@@ -91,6 +91,21 @@ t "a user for a_b gets no other database" "b db create a_b --password x; grep -q
 t "the database's own words are told" ": > \"\$H/dbdown\"; b db create x > \"\$H/said\"; grep -q \"ERROR 2002\" \"\$H/said\" && grep -q 'is the server running' \"\$H/said\""
 t "root's password that could not be changed is not saved" ": > \"\$H/dbdown\"; echo -n old > \"\$H/config/db-root.pw\"; ! b db root-passwd --password new && [ \"\$(cat \"\$H/config/db-root.pw\")\" = old ]"
 t "root's password that can not be saved is not changed" "chmod 500 \"\$H/config\"; ! b db root-passwd --password new; R=\$?; chmod 700 \"\$H/config\"; [ \$R = 0 ] && [ ! -e \"\$H/dbroot\" ]"
+# The computer went off while root's password was changed: SAVED OTHER, and the one the server has, some minutes ago; what is
+# saved afterwards.
+cut_off() { echo -n "$1" > "$H/config/db-root.pw"; [ -n "$1" ] || rm "$H/config/db-root.pw"; echo -n "$2" > "$H/config/db-root.other"; echo -n "$3" > "$H/dbroot"; touch -t 202001010000 "$H/config/db-root.other"; }
+now() { [ "$(cat "$H/config/db-root.pw" 2>/dev/null)" = "$1" ] && [ ! -e "$H/config/db-root.other" ]; }
+t "a password that was cut off: the server has the new one" "cut_off one two two; b db create x && [ -e \"\$H/db/x\" ] && now two && [ \"\$(ls -l \"\$H/config/db-root.pw\" | cut -c1-10)\" = -rw------- ]"
+t "a password that was cut off: the server has the old one" "cut_off one two one; b db create x && [ -e \"\$H/db/x\" ] && now one"
+t "a password that was cut off: it was to be none" "cut_off one '' ''; b db create x && now '' && [ ! -e \"\$H/config/db-root.pw\" ]"
+t "a password that was cut off: it was the first one" "cut_off '' two two; : > \"\$H/dbown\"; b db create x && now two"
+t "a password that was cut off: the server is off" "cut_off one two two; : > \"\$H/dbdown\"; ! b db create x; [ \"\$(cat \"\$H/config/db-root.pw\")\" = one ] && [ -e \"\$H/config/db-root.other\" ]"
+t "a password that was cut off: the server starts" "cut_off one two two; b start mariadb; now two"
+t "a changed password: the one before stays for a while" "b db root-passwd --password one && b db root-passwd --password two && b db create x && [ \"\$(cat \"\$H/config/db-root.other\")\" = one ] && [ \"\$(ls -l \"\$H/config/db-root.other\" | cut -c1-10)\" = -rw------- ] && touch -t 202001010000 \"\$H/config/db-root.other\" && b db create y && now two"
+t "a changed password the server lost with its last seconds" "b db root-passwd --password one && b db root-passwd --password two && echo -n one > \"\$H/dbroot\" && b db create x && [ -e \"\$H/db/x\" ] && now one"
+t "a password in the environment is not the saved one" "cut_off '' two two; MYSQL_PWD=two b db create x && now two"
+t "nor is one in a settings file of this computer" "cut_off one two two; echo -n two > \"\$H/dbfile\"; b db create x && now two"
+if [ "$(id -u)" != 0 ]; then t "a password that can't be saved is not lost by the next change" "cut_off one two two; rm \"\$H/config/db-root.pw\"; mkdir -p \"\$H/config/db-root.pw/x\"; ! b db root-passwd --password three && [ \"\$(cat \"\$H/config/db-root.other\")\" = two ] && [ \"\$(cat \"\$H/dbroot\")\" = two ]"; fi
 t "root's saved password opens the door" ": > \"\$H/dbown\"; b db root-passwd --password one && b db root-passwd --password two && b db create x && [ \"\$(b db root-status)\" = set ] && [ -e \"\$H/db/x\" ] && [ \"\$(ls -l \"\$H/config/db-root.pw\" | cut -c1-10)\" = -rw------- ]"
 t "a login that may do nothing is not taken" ": > \"\$H/dbanyone\"; b db create x && [ -e \"\$H/db/x\" ]"
 t "a site does not take root's password away" "b db root-passwd --password mine; b site add n --type php && [ -e \"\$H/db/n\" ] && [ \"\$(cat \"\$H/dbroot\")\" = mine ]"

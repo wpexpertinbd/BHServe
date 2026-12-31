@@ -67,6 +67,7 @@ mod usage;
 mod versions;
 #[cfg(unix)]
 mod vhost;
+mod web_files;
 #[cfg(windows)]
 mod win_all;
 #[cfg(windows)]

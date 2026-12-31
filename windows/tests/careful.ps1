@@ -114,6 +114,29 @@ try {
     Check "off and on again it is the same file" ($off -eq 0 -and $was -and $on -eq 0 -and "$([IO.File]::ReadAllBytes("$sites\hand.conf"))" -eq "$bytes")
     Remove-Item "$sites\hand.conf"
 
+    # HTTPS, with a mkcert that only writes files and names no authority: this computer's trust is not touched.
+    New-Item -ItemType Directory -Force "$h\bin\mkcert" | Out-Null; $pem = "$h\certs\shop.test.pem"; $key = "$h\certs\shop.test-key.pem"
+    Add-Type -OutputType ConsoleApplication -OutputAssembly "$h\bin\mkcert\mkcert.exe" -TypeDefinition 'using System; using System.IO; class M { static int Main(string[] a) { int made = 0; bool bad = Environment.GetEnvironmentVariable("FAKE_MKCERT") == "bad"; for (int i = 0; i + 1 < a.Length; i++) if (a[i] == "-cert-file" || a[i] == "-key-file") { File.WriteAllText(a[i + 1], bad ? "half" : "-----BEGIN " + Guid.NewGuid() + " " + String.Join(" ", a)); made++; } return bad && made > 0 ? 1 : 0; } }'
+    function Both { "$([IO.File]::ReadAllText($pem)) $([IO.File]::ReadAllText($key))" }
+    # The site's file can be read, but not replaced.
+    function Locked($file, [scriptblock]$what) { $open = [IO.File]::Open($file, "Open", "Read", "Read"); try { & $what } finally { $open.Close() } }
+    $code = Locked "$sites\shop.conf" { Run secure shop.test }
+    Check "a site that can't be written gets no certificate" ($code -eq 1 -and -not (Test-Path $pem) -and -not (Test-Path $key))
+    Check "HTTPS" ((Run secure shop.test) -eq 0 -and (Both) -match "BEGIN .* shop\.test" -and (Get-Content "$sites\shop.conf" -Raw) -match "ssl_certificate ")
+    $was = Both; $env:FAKE_MKCERT = "bad"; $code = Run secure shop.test; Remove-Item Env:FAKE_MKCERT
+    Check "half a certificate does not take the place of a good one" ($code -eq 1 -and (Both) -ceq $was)
+    [IO.File]::AppendAllText("$sites\shop.conf", "# changed`n")   # or there is nothing to write
+    $code = Locked "$sites\shop.conf" { Run secure shop.test }
+    Check "the change failed: the certificate is the old one" ($code -eq 1 -and (Both) -ceq $was)
+    $code = Locked "$h\config\bhserve.json" { Run config set tld box }
+    Check "the ending could not be saved: no certificates for it" ($code -eq 1 -and -not (Get-ChildItem "$h\certs" -Filter "*.box*") -and (Both) -ceq $was)
+    $env:BHSERVE_SKIP_HOSTS = "refused"; $code = Run config set tld box; $env:BHSERVE_SKIP_HOSTS = "1"
+    Check "the names of a new ending were refused: no certificates for it" ($code -eq 1 -and $script:said -match "nothing was changed" -and -not (Get-ChildItem "$h\certs" -Filter "*.box*") -and (Test-Path $pem) -and (Test-Path $key) -and (Names shop) -eq "shop.test" -and (Get-Content "$sites\shop.conf" -Raw) -match "ssl_certificate ")
+    Check "a new subdomain is in it" ((Run site subdomain add shop api) -eq 0 -and (Both) -match "api\.shop\.test" -and (Run site subdomain rm shop api) -eq 0)
+    Check "no work is left" (-not (Get-ChildItem "$h\tmp" -Filter "get-*" -ErrorAction SilentlyContinue))
+    Check "http again" ((Run unsecure shop.test) -eq 0 -and -not (Test-Path $pem) -and -not (Test-Path $key))
+    Remove-Item "$h\bin\mkcert" -Recurse
+
     # Names of before.
     '{"Name":"old-","ApiPath":"api","Frontend":{"Dir":"C:\\x","Cmd":"none","Port":18305}}' | Set-Content -Encoding ascii "$h\node-sites\old-.json"
     Check "an app with an old kind of name can be removed" ((Run nodesite rm old-) -eq 0 -and -not (Test-Path "$h\node-sites\old-.json"))
@@ -123,6 +146,8 @@ try {
     Check "settings saved as UTF-16 are kept" ((Run config set default_web nginx) -eq 0 -and (Get-Content "$h\config\bhserve.json" -Raw | ConvertFrom-Json).other -eq "kept")
     '{"tld":"box",' | Set-Content -Encoding ascii "$h\config\bhserve.json"
     Check "what was in a damaged file stays beside it" ((Run config set default_web nginx) -eq 0 -and (Get-Content "$h\config\bhserve.json.damaged" -Raw) -match "box")
+    [IO.File]::WriteAllText("$h\config\bhserve.json", '{"tld":"test","root_password":"sEcret","root_passwords":{"mysql":"sEcret"}}')
+    Check "no password is shown with the settings" ((Run config show) -eq 0 -and $script:said -notmatch "sEcret" -and $script:said -match '"tld": "test"' -and $script:said -match "\(saved\)")
     [IO.File]::WriteAllText("$h\config\bhserve.json", '{"tld":"test"}'); (Get-Item "$h\config\bhserve.json").IsReadOnly = $false
     $open = [IO.File]::Open("$h\config\bhserve.json", "Open", "Read", "Read")   # it can be read, but not replaced
     try { $code = Run config set tld box } finally { $open.Close() }
@@ -153,11 +178,19 @@ try {
     Check "Adminer" ((Run adminer install) -eq 0 -and (Get-Content "$www\adminer\adminer.php" -TotalCount 9 | Out-String) -match "adminer\.org" -and (Test-Path "$www\adminer\bhserve-login.php"))
     "x" | Set-Content "$www\adminer\mine.txt"; $page = Get-Content "$www\adminer\index.php" -Raw; "old" | Set-Content "$www\adminer\bhserve-login.php"
     Check "an update of it" ((Run adminer update) -eq 0 -and (Get-Content "$www\adminer\index.php" -Raw) -ceq $page -and (Get-Content "$www\adminer\bhserve-login.php" -Raw) -match "<\?php")
-    Check "it goes, other files stay" ((Run adminer uninstall) -eq 0 -and (Get-ChildItem "$www\adminer" -Name) -eq "mine.txt" -and -not (Test-Path "$sites\adminer.conf"))
+    "<?php // mine" | Set-Content "$www\adminer\index.php"
+    Check "a page of the user in it stays" ((Run adminer update) -eq 0 -and $script:said -match "your own page" -and (Get-Content "$www\adminer\index.php") -eq "<?php // mine" -and (Test-Path "$www\adminer\adminer.php"))
+    Check "it goes, other files stay" ((Run adminer uninstall) -eq 0 -and ((Get-ChildItem "$www\adminer" -Name) -join " ") -eq ".bhserve-files index.php mine.txt" -and -not (Test-Path "$sites\adminer.conf"))
+    Check "and it can come back to them, too" ((Run adminer install) -eq 0 -and (Get-Content "$www\adminer\index.php") -eq "<?php // mine" -and (Test-Path "$www\adminer\adminer.php") -and (Run adminer uninstall) -eq 0 -and (Test-Path "$www\adminer\mine.txt"))
     Check "phpMyAdmin" ((Run pma install) -eq 0 -and (Get-Content "$www\phpmyadmin\config.inc.php" -Raw) -match "blowfish_secret")
-    "mine" | Set-Content "$www\phpmyadmin\config.inc.php"; "x" | Set-Content "$www\phpmyadmin\old.php"
-    Check "an update keeps its settings" ((Run pma update) -eq 0 -and (Get-Content "$www\phpmyadmin\config.inc.php") -eq "mine" -and -not (Test-Path "$www\phpmyadmin\old.php") -and (Test-Path "$www\phpmyadmin\index.php"))
-    Check "it goes" ((Run pma uninstall) -eq 0 -and -not (Test-Path "$www\phpmyadmin") -and -not (Get-ChildItem $www -Filter "phpmyadmin*"))
+    "mine" | Set-Content "$www\phpmyadmin\config.inc.php"; "x" | Set-Content "$www\phpmyadmin\mine.php"; New-Item -ItemType Directory "$www\phpmyadmin\themes\mine" | Out-Null; "x" | Set-Content "$www\phpmyadmin\themes\mine\a.css"; "x" | Set-Content "$www\phpmyadmin\js\mine.js"
+    # Other sites, whose names an update used for itself up to 3.0.
+    foreach ($n in "new", "old") { New-Item -ItemType Directory "$www\phpmyadmin.bhserve-$n" | Out-Null; "x" | Set-Content "$www\phpmyadmin.bhserve-$n\index.php" }
+    Check "an update keeps its settings, and files of the user" ((Run pma update) -eq 0 -and (Get-Content "$www\phpmyadmin\config.inc.php") -eq "mine" -and (Test-Path "$www\phpmyadmin\mine.php") -and (Test-Path "$www\phpmyadmin\themes\mine\a.css") -and (Test-Path "$www\phpmyadmin\js\mine.js") -and (Test-Path "$www\phpmyadmin\index.php"))
+    Check "a site with a name like that stays" ((Test-Path "$www\phpmyadmin.bhserve-new\index.php") -and (Test-Path "$www\phpmyadmin.bhserve-old\index.php"))
+    Check "it goes, files of the user stay" ((Run pma uninstall) -eq 0 -and $script:said -match "left your other files" -and ((Get-ChildItem "$www\phpmyadmin" -Recurse -File -Force -Name | Sort-Object) -join " ") -eq ".bhserve-files js\mine.js mine.php themes\mine\a.css")
+    Check "and it can come back to them" ((Run pma install) -eq 0 -and (Test-Path "$www\phpmyadmin\index.php") -and (Get-Content "$www\phpmyadmin\js\mine.js") -eq "x" -and (Run pma uninstall) -eq 0 -and (Get-Content "$www\phpmyadmin\mine.php") -eq "x")
+    Check "no work of it is left" (-not (Get-ChildItem $www -Force | Where-Object Name -like ".bhserve*"))
     Run site add adminer --root "$www\shop" --type others | Out-Null
     Check "a site of the user with that name" ((Run adminer install) -eq 1 -and (Run adminer uninstall) -eq 1 -and $script:said -match "your own" -and (Test-Path "$www\shop"))
 } finally {

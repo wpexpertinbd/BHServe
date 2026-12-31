@@ -7,6 +7,7 @@
 //! What is in use is only replaced by something that is complete: the new files are made beside it, looked at, and then
 //! the folders change their names.
 
+use crate::web_files;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, ErrorKind, Read};
@@ -184,10 +185,11 @@ impl Place {
     pub fn new(dir: &Path) -> Place {
         Place { dir: dir.into(), fresh: beside(dir, ".new"), old: beside(dir, ".old") }
     }
-    /// Among the user's sites (Windows): a `phpmyadmin.old` there can be his.
+    /// Among the user's sites (Windows): these begin with a point, which no site's name does.
     #[cfg(any(windows, test))]
     pub fn among_sites(dir: &Path) -> Place {
-        Place { dir: dir.into(), fresh: beside(dir, ".bhserve-new"), old: beside(dir, ".bhserve-old") }
+        let name = |ending: &str| dir.with_file_name(format!(".bhserve-{}-{ending}", dir.file_name().unwrap_or_default().to_string_lossy()));
+        Place { dir: dir.into(), fresh: name("new"), old: name("old") }
     }
     /// An earlier swap was cut off between its two renames: the old folder comes back.
     pub fn mend(&self) -> Result<(), String> {
@@ -200,8 +202,14 @@ impl Place {
     }
     /// `from` (`fresh`, or a folder in it) takes the place of `dir`, which comes back when that does not work.
     pub fn swap(&self, from: &Path) -> Result<(), String> {
+        self.swap_and(from, |_, _| Ok(()))
+    }
+    /// `bring(old, new)`: what the user has in there comes along. Until that is done the old folder stays.
+    pub fn swap_and(&self, from: &Path, bring: impl Fn(&Path, &Path) -> Result<(), String>) -> Result<(), String> {
         let (dir, old) = (&self.dir, &self.old);
         self.mend()?;
+        // One that was cut off before it had brought everything.
+        bring(old, dir)?;
         delete(old)?;
         let had = fs::symlink_metadata(dir).is_ok();
         if had {
@@ -213,6 +221,7 @@ impl Place {
                 Err(also) => Err(format!("{why}; and {also} (the old files are in {})", old.display())),
             };
         }
+        bring(old, dir).map_err(|why| format!("the new files are in {}, but not all of your own: {why} (they are in {})", dir.display(), old.display()))?;
         let _ = delete(old); // a file still in use: the next time
         Ok(())
     }
@@ -280,7 +289,8 @@ pub fn newest_phpmyadmin() -> Result<String, String> {
     v.map(str::to_string).ok_or_else(|| "phpMyAdmin's newest version is unknown".into())
 }
 
-/// Its config.inc.php comes along: the user may have changed it. `config`: writes one where there was none.
+/// Its config.inc.php comes along: the user may have changed it. So do files of the user. `config`: writes one where
+/// there was none.
 pub fn phpmyadmin(home: &Path, version: &str, place: &Place, config: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     let work = Work::new(home, "phpmyadmin")?;
     let zip = work.0.join("pma.zip");
@@ -301,7 +311,14 @@ pub fn phpmyadmin(home: &Path, version: &str, place: &Place, config: impl FnOnce
     } else {
         config(&own)?;
     }
-    place.swap(&new)
+    // Its settings name these two: without them nobody gets in when the next step, which writes them again, does not come.
+    for file in ["bhserve-signon.php", "bhserve-logout.php"] {
+        if place.dir.join(file).is_file() {
+            fs::copy(place.dir.join(file), new.join(file)).map_err(|e| format!("could not keep phpMyAdmin's login: {e}"))?;
+        }
+    }
+    web_files::note(&new)?;
+    place.swap_and(&new, web_files::bring_along)
 }
 
 fn has(file: &Path, text: &str) -> bool {

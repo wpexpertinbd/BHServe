@@ -7,6 +7,7 @@ use crate::win_app_commands::App;
 use crate::win_follow::names_of;
 use crate::win_install::{guidance, runtime_missing};
 use crate::win_processes::port_open;
+use crate::win_rules::without_passwords;
 use crate::win_run::Run;
 use crate::win_words::local_database;
 use crate::windows::{read, settings, start_at_login, starts_at_login};
@@ -156,6 +157,7 @@ impl Work<'_> {
                 "" | "show" => {
                     let file = self.ctx.home.join("config").join("bhserve.json");
                     let text = read(&file).ok_or_else(|| format!("{} can't be read", file.display()))?;
+                    let text = without_passwords(&text).ok_or_else(|| format!("{} is damaged", file.display()))?;
                     print(format!("{text}\n").as_bytes());
                     Ok(())
                 }
@@ -198,6 +200,9 @@ impl Work<'_> {
 
     fn set(&mut self, key: &str, value: &str) -> Done {
         let old = settings(&self.ctx.home).tld;
+        let folder = self.ctx.home.join("certs");
+        let certificates = || std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|f| f.path()).collect::<Vec<_>>();
+        let before = certificates();
         let (mut said, done) = win_sites::change(self.ctx, &["config", "set", key, value]);
         if key != "tld" || done.is_err() {
             return self.follow((said, done));
@@ -217,7 +222,16 @@ impl Work<'_> {
             return Err(left);
         }
         match win_sites::change(self.ctx, &["config", "set", "tld", &old]).1 {
-            Ok(()) => Err(format!("nothing was changed: {left}")),
+            Ok(()) => {
+                // Those of the new names are of no use then.
+                for file in certificates().into_iter().filter(|f| !before.contains(f)) {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    if add.iter().any(|n| name == format!("{n}.pem") || name == format!("{n}-key.pem")) {
+                        let _ = std::fs::remove_file(&file);
+                    }
+                }
+                Err(format!("nothing was changed: {left}"))
+            }
             Err(_) => Err(format!("{left}, and the old domain ending could not be set again — try: bhserve config set tld {old}")),
         }
     }

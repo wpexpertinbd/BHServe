@@ -2,6 +2,7 @@
 mod admin;
 mod engine;
 mod host;
+mod listen;
 #[cfg(target_os = "macos")]
 mod login_items;
 mod metrics;
@@ -144,7 +145,7 @@ pub fn run() {
             let hidden = std::env::args().any(|a| a == "--background" || a == "--tray");
             #[cfg(windows)]
             if let Some(e) = ENGINE.get() {
-                win::init(e.path.clone(), hidden);
+                win::init(app.handle().clone(), e.path.clone(), hidden);
             }
             if hidden {
                 set_dock(app.handle(), false);

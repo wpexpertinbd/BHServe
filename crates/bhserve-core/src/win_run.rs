@@ -345,12 +345,13 @@ impl Run {
     }
     pub fn php_start(&mut self, version: &str) -> Done {
         only_version(version)?;
+        let port = php_port(version);
         if self.php_running(version) {
-            return Ok(format!("php {version} already running"));
+            let up = wait_for(Duration::from_secs(20), || port_open(port.into()));
+            return if up { Ok(format!("php {version} already running")) } else { Err(format!("php {version} runs, but does not answer on port {port} — stop it first")) };
         }
         let exe = self.php_exe(version).ok_or_else(|| format!("php {version} not installed — bhserve install php@{version}"))?;
         self.php_prepare(version)?;
-        let port = php_port(version);
         // A php-cgi of ours that we lost track of still has the port: the new one could not start.
         if port_open(port.into()) {
             self.php_stop(version)?;
@@ -417,8 +418,10 @@ impl Run {
         let done = || Ok(match tool { "mailpit" => "mailpit on UI :8025 / SMTP :1025".into(), t => format!("{t} on :{main}") });
         let exe = if tool == "memcached" { self.memcached() } else { self.m.find(tool, program) };
         let exe = exe.ok_or_else(|| format!("{tool} not installed — bhserve {}{tool}", if tool == "mailpit" { "" } else { "install " }))?;
-        if !self.m.running(tool, &[program]).is_empty() && port_open(main) {
-            return done();
+        // Never a second one beside it.
+        if !self.m.running(tool, &[program]).is_empty() {
+            let up = wait_for(Duration::from_secs(8), || port_open(main));
+            return if up { done() } else { Err(format!("{tool} runs, but does not answer on port {main} — stop it first")) };
         }
         if let Some(port) = ports.iter().find(|p| port_open(**p)) {
             return Err(format!("{tool} can't start: another program already uses port {port}"));

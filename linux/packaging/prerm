@@ -20,8 +20,12 @@ if [ -n "$uid" ] && getent passwd "$uid" >/dev/null; then
   # Removes the sudo rule and puts the port setting back. Without the file BHServe never changed that setting.
   if [ -f "$PORTS" ]; then bh helper uninstall || true; fi
 fi
-# The web servers and PHP BHServe started itself, whoever owns them: they run on its config files.
-RUNS='^nginx: master process .*/\.bhserve/nginx/nginx\.conf|^php-fpm: master process \(.*/\.bhserve/php/|/apache2 -f [^ ]*/\.bhserve/apache/httpd\.conf'
+# The web servers and PHP BHServe started itself, whoever owns them: they run on its config files. Its folder is .bhserve
+# in a home, or the one the unit names. The whole path counts, not a part of it.
+AT='/(.*/)?\.bhserve'
+home="${home%/}"
+[ -z "$home" ] || AT="$AT|$(printf '%s' "$home" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+RUNS="^nginx: master process [^ ]*nginx (.* )?-c ($AT)/nginx/nginx\.conf( |$)|^php-fpm: master process \(($AT)/php/php-([0-9.]+|default)\.conf\)|^[^ ]*/apache2 (.* )?-f ($AT)/apache/httpd\.conf( |$)"
 pkill -TERM -f "$RUNS" >/dev/null 2>&1 || true
 for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$RUNS" >/dev/null 2>&1 || break; sleep 0.5; done
 # Whatever the engine could not do: nothing may point to a program that is gone.

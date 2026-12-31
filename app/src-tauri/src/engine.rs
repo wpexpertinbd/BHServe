@@ -13,6 +13,8 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
 
 /// Engine verbs the GUI may run.
 const VERBS: &[&str] = &[
@@ -117,7 +119,7 @@ impl Engine {
         #[cfg(unix)]
         let out = crate::admin::run(&self.path, &mut cmd);
         #[cfg(windows)]
-        let out = cmd.output();
+        let out = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().and_then(crate::listen::to_its_end);
         let hint = if cfg!(windows) { " — if your antivirus has removed it, allow it there and install BHServe again" } else { "" };
         let out = out.map_err(|e| format!("could not start the engine ({}): {e}{hint}", self.path.display()))?;
         let text = |b: &[u8]| strip_ansi(&String::from_utf8_lossy(b));

@@ -3,7 +3,6 @@
 //! through it. The page has no way to ask.
 
 use bhserve_admin::{ask, tasks};
-use std::io::Read;
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -11,23 +10,13 @@ use std::process::{Command, Output, Stdio};
 /// Run the engine. While it runs, its questions are answered.
 pub fn run(engine: &Path, c: &mut Command) -> std::io::Result<Output> {
     let ours = ask::give(c)?;
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (to, engine) = (ours.try_clone()?, engine.to_path_buf());
     std::thread::spawn(move || ask::serve(&to, &mut |words| command(&engine, words)));
-    let mut out = Output { status: Default::default(), stdout: Vec::new(), stderr: Vec::new() };
-    std::thread::scope(|t| {
-        if let Some(mut from) = child.stderr.take() {
-            let to = &mut out.stderr;
-            t.spawn(move || from.read_to_end(to));
-        }
-        if let Some(mut from) = child.stdout.take() {
-            let _ = from.read_to_end(&mut out.stdout);
-        }
-    });
-    out.status = child.wait()?;
+    let out = crate::listen::to_its_end(child);
     // Nobody is left who could ask.
     let _ = ours.shutdown(Shutdown::Both);
-    Ok(out)
+    out
 }
 
 /// On Linux it lies one folder up (/usr/lib/bhserve), on macOS beside the engine in the app.

@@ -583,6 +583,10 @@ impl Work<'_> {
         }
         self.run.report.ok(format!("{key} start"));
         self.show();
+        // The computer can have gone off while root's password was changed. The server takes a moment to answer.
+        if matches!(key, "mariadb" | "mysql") && db::other_password_file(&self.ctx.home).is_file() && until(Duration::from_secs(15), || self.database_answers()) {
+            let _ = self.database(&["right-password"]);
+        }
         if key == "mongodb" { self.mongo_answers() } else { Ok(()) }
     }
 

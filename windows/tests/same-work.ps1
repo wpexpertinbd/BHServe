@@ -114,7 +114,7 @@ function Get-Files {
             }
         }
     }
-    foreach ($d in "$h\certs", $www) { if (Test-Path $d) { Get-ChildItem $d -Recurse | ForEach-Object { $all[$_.FullName.Substring("$Work\$Side".Length)] = "there" } } }
+    foreach ($d in "$h\certs", $www) { if (Test-Path $d) { Get-ChildItem $d -Recurse | Where-Object Name -ne ".bhserve-files" <# since 3.0.1 #> | ForEach-Object { $all[$_.FullName.Substring("$Work\$Side".Length)] = "there" } } }
     $all
 }
 function Get-Page($scheme, $name) {

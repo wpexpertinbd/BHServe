@@ -6,8 +6,8 @@ use crate::report::tell;
 use crate::win_all;
 use crate::win_commands::{info, ok, title, warn, Done, Work};
 use crate::win_follow::as_administrator;
-use crate::win_get;
-use crate::win_processes::{ask, quiet, remove, wait_for};
+use crate::{win_db, win_get};
+use crate::win_processes::{ask, quiet, remove};
 use crate::win_run::{one, Run};
 use crate::win_sites::delete_folder;
 use crate::win_sources::program;
@@ -207,7 +207,8 @@ impl Work<'_> {
         let exe = ["mariadb-upgrade.exe", "mysql_upgrade.exe"].iter().find_map(|p| r.m.find("mariadb", p)).filter(|_| engine == "mariadb");
         let Some(exe) = exe else { return Ok(()) };
         // One that never answers: the program's own text says what is wrong (another password, say).
-        r.mysql_ready(Duration::from_secs(60));
+        win_db::ready(self.ctx, Duration::from_secs(60))?;
+        let r = Run::new(self.ctx);
         let mut c = quiet(&exe);
         c.args(["-u", "root", "-h", "127.0.0.1", "-P", "3306"]).env_remove("MYSQL_PWD");
         if !r.set.root_password.is_empty() {
@@ -263,12 +264,6 @@ impl Work<'_> {
     }
 }
 
-impl Run {
-    /// The port is open before the server answers.
-    pub fn mysql_ready(&self, limit: Duration) -> bool {
-        wait_for(limit, || self.mysql_names().is_ok())
-    }
-}
 
 // ── Microsoft's Visual C++ runtime ──────────────────────────────────────────
 

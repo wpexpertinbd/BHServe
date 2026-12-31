@@ -4,6 +4,7 @@
 //! And the end of the session: [`session_ends`], called by the app itself.
 
 use crate::change::Change;
+use crate::win_db;
 use crate::win_processes::{end_group, process_list, wait_for};
 use crate::win_rules::{self, is_php_key, php_key, sites};
 use crate::win_servers::ENGINES;
@@ -47,6 +48,12 @@ pub fn run(ctx: &Ctx, words: &[&str]) -> Result<(), String> {
         _ => Err("unknown command".into()),
     };
     r.report.show();
+    if matches!(words, ["start" | "restart", "all" | "mariadb" | "mysql"]) {
+        if let Err(why) = win_db::right_password(ctx, Duration::from_secs(10)) {
+            r.report.warn(format!("root's password: {why}"));
+            r.report.show();
+        }
+    }
     let text = done?;
     if !text.is_empty() {
         r.report.ok(text);

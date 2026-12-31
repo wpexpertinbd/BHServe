@@ -292,6 +292,25 @@ jobs:
           Remove-Item Env:MYSQL_PWD; $LASTEXITCODE = 0
           & $cli stop mariadb; Start-Sleep 2; if (Get-Process mariadbd, mysqld -ErrorAction SilentlyContinue) { throw "mariadb still runs" }
           & $cli start mariadb; if ($LASTEXITCODE -ne 0) { throw "mariadb with a root password" }
+          # The computer goes off while the password is changed: it is written down beside the old one, and the server has it already.
+          $f = "$env:LOCALAPPDATA\BHServe\config\bhserve.json"; function Saved { Get-Content $f -Raw | ConvertFrom-Json }
+          $real = "a b'c`"d\e"; $c = Saved; if ($c.root_passwords.mariadb -cne $real) { throw "the password of mariadb is not saved: $($c | ConvertTo-Json)" }
+          & $cli stop mariadb; $c.root_password = "before"; [IO.File]::WriteAllText($f, ($c | ConvertTo-Json))
+          & $cli start mariadb; if ($LASTEXITCODE -ne 0 -or (Saved).root_password -cne $real) { throw "the password that was cut off: $((Saved) | ConvertTo-Json)" }
+          # MySQL has a root of its own, and each keeps its password.
+          & $cli install mysql; if ($LASTEXITCODE -ne 0) { throw "install mysql" }
+          & $cli stop mariadb; & $cli start mysql; if ($LASTEXITCODE -ne 0) { throw "start mysql" }
+          if ((& $cli db root-status) -notmatch "blank") { throw "a new MySQL's root has no password" }
+          & $cli db create onmysql; if ($LASTEXITCODE -ne 0) { throw "a database in MySQL while MariaDB has a password" }
+          $env:BHSERVE_DB_PASSWORD = "of mysql"; & $cli db root-passwd; if ($LASTEXITCODE -ne 0) { throw "the password of mysql" }; $env:BHSERVE_DB_PASSWORD = ""
+          # The computer went off before MySQL was told its next password, and MariaDB is the first one that starts after that.
+          $c = Saved; $c.root_passwords.mysql = "never arrived"; $c.root_passwords.'mysql-before' = "of mysql"; [IO.File]::WriteAllText($f, ($c | ConvertTo-Json))
+          foreach ($e in @("mariadb", $real, "shopq"), @("mysql", "of mysql", "onmysql")) {
+            & $cli stop mysql; & $cli stop mariadb; & $cli start $e[0]; if ($LASTEXITCODE -ne 0) { throw "start $($e[0])" }
+            if ((Saved).root_password -cne $e[1] -or (& $cli db list --json | ConvertFrom-Json).name -notcontains $e[2]) { throw "back to $($e[0]): $((Saved) | ConvertTo-Json)" }
+          }
+          & $cli db drop onmysql; & $cli stop mysql; & $cli uninstall mysql; if ($LASTEXITCODE -ne 0) { throw "uninstall mysql" }
+          & $cli start mariadb; if ($LASTEXITCODE -ne 0) { throw "mariadb again" }
           & $cli db drop shopq; if ($LASTEXITCODE -ne 0) { throw "drop" }
           & $cli db root-passwd; if ($LASTEXITCODE -ne 0) { throw "root password removal" }
           if ((& $cli db root-status) -notmatch "blank") { throw "the root password is still there" }
@@ -339,11 +358,31 @@ jobs:
           if (-not (Test-Path "$app\bhserve.exe") -or (& $path) -notlike "*$app*") { throw "not installed or not on PATH" }
           & "$app\bhserve.exe" loginitem enable; if ($LASTEXITCODE -ne 0) { throw "loginitem" }
           if ((Get-ItemProperty $run).BHServe -notlike "*$app*") { throw "(control) no start-at-login entry: $((Get-ItemProperty $run).BHServe)" }
+          # Over it once more, while programs with our names run: the one in our folder ends, the one of another folder does not, and nobody waits for it.
+          $other = "$env:RUNNER_TEMP\another BHServe"; New-Item -ItemType Directory $other | Out-Null; Copy-Item C:\Windows\System32\PING.EXE "$other\bhserve.exe"; Copy-Item C:\Windows\System32\PING.EXE "$other\BHServe.App.exe"; Copy-Item C:\Windows\System32\PING.EXE "$app\BHServe.App.exe" -Force
+          $theirs = @("bhserve.exe", "BHServe.App.exe") | ForEach-Object { Start-Process "$other\$_" "-n 600 127.0.0.1" -PassThru -WindowStyle Hidden }
+          $ours = Start-Process "$app\BHServe.App.exe" "-n 600 127.0.0.1" -PassThru -WindowStyle Hidden; Start-Sleep 1; if ($ours.HasExited) { throw "(control) nothing runs in our folder" }
+          $w = [Diagnostics.Stopwatch]::StartNew(); $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru; if ($p.ExitCode -ne 0) { throw "setup over it: $($p.ExitCode)" }
+          "the setup over it took $([int]$w.Elapsed.TotalSeconds) s"; if ($w.Elapsed.TotalSeconds -gt 90) { throw "it waited for a program of another folder" }
+          if (-not $ours.HasExited) { throw "the program in our folder still runs" }; if ($theirs | Where-Object HasExited) { throw "a program of another folder was ended" }
+          if ((Get-Item "$app\BHServe.App.exe").Length -eq (Get-Item "$other\BHServe.App.exe").Length) { throw "the app was not replaced" }
+          # The app of somebody else on this PC, who is signed in: one starts ours at login, one another BHServe.
+          foreach ($u in @("bhs-a", "`"$app\BHServe.App.exe`" --tray"), @("bhs-b", "`"$app\another\BHServe.App.exe`" --tray")) {
+            Copy-Item C:\Users\Default\NTUSER.DAT "$env:RUNNER_TEMP\$($u[0]).dat" -Force; reg load "HKU\$($u[0])" "$env:RUNNER_TEMP\$($u[0]).dat"; if ($LASTEXITCODE -ne 0) { throw "reg load" }
+            New-Item -Force "Registry::HKEY_USERS\$($u[0])\Software\Microsoft\Windows\CurrentVersion\Run" | Out-Null; Set-ItemProperty "Registry::HKEY_USERS\$($u[0])\Software\Microsoft\Windows\CurrentVersion\Run" BHServe $u[1]
+          }
+          # And the app runs meanwhile.
+          Copy-Item C:\Windows\System32\PING.EXE "$app\BHServe.App.exe" -Force
+          $ours = Start-Process "$app\BHServe.App.exe" "-n 600 127.0.0.1" -PassThru -WindowStyle Hidden; Start-Sleep 1; if ($ours.HasExited) { throw "(control) the app does not run" }
           Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
           for ($i = 0; $i -lt 30 -and (Test-Path "$app\bhserve.exe"); $i++) { Start-Sleep 1 }
           if (Test-Path "$app\bhserve.exe") { throw "still installed" }
+          if (-not $ours.HasExited -or (Test-Path "$app\BHServe.App.exe")) { throw "the app that ran is still there" }
           Start-Sleep 2
           if ((Get-ItemProperty $run).BHServe) { throw "start-at-login entry left" }
+          $entry = { (Get-ItemProperty "Registry::HKEY_USERS\$args\Software\Microsoft\Windows\CurrentVersion\Run").BHServe }
+          if (& $entry "bhs-a") { throw "the other user's start-at-login entry left" }; if (-not (& $entry "bhs-b")) { throw "the entry of another BHServe went" }
+          if ($theirs | Where-Object HasExited) { throw "the uninstall ended a program of another folder" }; $theirs | Stop-Process -Force
           if ((& $path) -ne $before) { throw "PATH is not as before: $(& $path)" }
       - name: checksums
         shell: pwsh

@@ -117,29 +117,82 @@ Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN BHServeIonRestart"; 
 // can't reliably close it), so we kill it outright here, just before files are copied. The servers
 // (nginx/php/mariadb/...) run as separate processes and keep your sites up; the GUI relaunches via [Run].
 // A command that is still working (a download, a database backup) gets two minutes to end by itself.
-var DotNet: Boolean;
+var
+  DotNet: Boolean;
+  NoList: Boolean;   // Windows' list of programs with their folders does not work on this PC
+// Milliseconds; Inno Setup has no clock of its own.
+function Ticks: DWORD;
+external 'GetTickCount@kernel32.dll stdcall setuponly';
+
 function HasDotNet: Boolean;
 begin
   Result := DotNet;
 end;
 
+// Does one of these programs run from the folder we install into? Stop: it is ended. A BHServe in another folder (a
+// developer's, a second one) has nothing to do with this setup.
+function RunsHere(const Names: String; const Stop: Boolean): Boolean;
+var
+  Locator, Services, All, One: Variant;
+  Attempt, i, rc: Integer;
+  Name, Path, Words: String;
+  Known: Boolean;
+begin
+  Result := False;
+  Known := False;
+  for Attempt := 1 to 3 do begin
+    if NoList then Break;
+    try
+      Result := False;
+      Locator := CreateOleObject('WbemScripting.SWbemLocator');
+      Services := Locator.ConnectServer('.', 'root\CIMV2');
+      All := Services.ExecQuery('SELECT Name, ProcessId, ExecutablePath FROM Win32_Process WHERE Name LIKE "bhserve%"');
+      for i := 0 to All.Count - 1 do begin
+        One := All.ItemIndex(i);
+        if not VarIsNull(One.ExecutablePath) then begin
+          Name := One.Name;
+          Path := One.ExecutablePath;
+          if (Pos(' ' + Lowercase(Name) + ' ', ' ' + Lowercase(Names) + ' ') > 0) and
+             (CompareText(ExtractFileDir(Path), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0) then begin
+            Result := True;
+            if Stop then
+              Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /PID ' + IntToStr(One.ProcessId), '', SW_HIDE, ewWaitUntilTerminated, rc);
+          end;
+        end;
+      end;
+      Known := True;
+    except
+      Sleep(300);   // one that ended while the list was read
+    end;
+    if Known then Break;
+  end;
+  if Known then exit;
+  NoList := True;
+  // By their names, as every setup up to 3.0 did it.
+  Result := Exec(ExpandConstant('{sys}\cmd.exe'), ExpandConstant('/c {sys}\tasklist.exe /NH /FI "IMAGENAME eq bhserve*" | {sys}\findstr.exe /I /B "') + Names + '"', ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0);
+  if Result and Stop then begin
+    Words := Names;
+    StringChangeEx(Words, ' ', ' /IM ', True);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ' + Words, '', SW_HIDE, ewWaitUntilTerminated, rc);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var rc, i: Integer;
+var Start: DWORD;
 begin
   Result := '';
   DotNet := FileExists(ExpandConstant('{app}\BHServe.Core.dll'));
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM BHServe.App.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
-  for i := 1 to 240 do begin
-    // findstr ends with 0 when one is in the list. bhserve-engine.exe is from up to 2.7; bhserve-admin.exe may be
-    // installing a part of Windows.
-    if not Exec(ExpandConstant('{sys}\cmd.exe'), ExpandConstant('/c {sys}\tasklist.exe /NH /FI "IMAGENAME eq bhserve*" | {sys}\findstr.exe /I /B "bhserve.exe bhserve-engine.exe bhserve-admin.exe"'), ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then Break;
+  RunsHere('BHServe.App.exe', True);
+  Start := Ticks;
+  while Ticks - Start < 120000 do begin
+    // bhserve-engine.exe is from up to 2.7; bhserve-admin.exe may be installing a part of Windows.
+    if not RunsHere('bhserve.exe bhserve-engine.exe bhserve-admin.exe', False) then Break;
     Sleep(500);
   end;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve.exe',     '', SW_HIDE, ewWaitUntilTerminated, rc);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM bhserve-engine.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  RunsHere('bhserve.exe bhserve-engine.exe', True);
   Sleep(700);   // let the file handles release before the copy
   // Not stopped by force: it could be in the middle of a part of Windows. Its file can't be replaced while it runs.
-  if Exec(ExpandConstant('{sys}\cmd.exe'), ExpandConstant('/c {sys}\tasklist.exe /NH /FI "IMAGENAME eq bhserve-admin.exe" | {sys}\findstr.exe /I /B "bhserve-admin.exe"'), ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
+  if RunsHere('bhserve-admin.exe', False) then
     Result := 'BHServe is still installing something that needs the administrator. Wait until it is done, then run this setup again.';
 end;
 
@@ -211,16 +264,34 @@ begin
   if Found then RegWriteExpandStringValue(HKLM, EnvKey, 'Path', Copy(Kept, 1, Length(Kept) - 1));
 end;
 
+// One Windows user's "start at login", when it is this BHServe: "C:\...\BHServe.App.exe" --tray
+procedure ForgetLogin(Root: Integer; Key: string);
+var V: string;
+begin
+  if RegQueryStringValue(Root, Key, 'BHServe', V) and
+     (Pos('"' + Lowercase(AddBackslash(ExpandConstant('{app}')) + '{#MyAppExe}') + '"', Lowercase(V)) = 1) then
+    RegDeleteValue(Root, Key, 'BHServe');
+end;
+
 // Uninstall: the start-at-login entry and our PATH entry pointed at files that are gone now.
 // The user's sites and data (%LOCALAPPDATA%\BHServe) stay.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   App, V: string;
+  Users: TArrayOfString;
+  i: Integer;
 begin
+  // The app of any user: Windows does not delete the file of a program that runs.
+  if CurUninstallStep = usUninstall then
+    if RunsHere('{#MyAppExe}', True) then Sleep(700);
   if CurUninstallStep <> usPostUninstall then exit;
   App := ExpandConstant('{app}');
-  if RegQueryStringValue(HKCU, RunKey, 'BHServe', V) and (Pos(Uppercase(AddBackslash(App)), Uppercase(V)) > 0) then
-    RegDeleteValue(HKCU, RunKey, 'BHServe');
+  ForgetLogin(HKCU, RunKey);
+  // The administrator who uninstalls can be another user than the one who works here. Windows has the settings of those
+  // who are signed in; the entry of others does nothing, the program is gone.
+  if RegGetSubkeyNames(HKU, '', Users) then
+    for i := 0 to GetArrayLength(Users) - 1 do
+      ForgetLogin(HKU, Users[i] + '\' + RunKey);
   if RegQueryStringValue(HKLM, OurKey, 'PathAdded', V) and (CompareText(V, App) = 0) then
   begin
     RemoveFromPath(App);

@@ -100,6 +100,15 @@ impl Change {
         self.before.clear();
     }
 
+    /// Two changes that stay or go together. `earlier` was made first.
+    #[cfg(any(windows, test))]
+    pub fn with(&mut self, mut earlier: Change) {
+        let later = std::mem::take(&mut self.before);
+        for (path, before) in std::mem::take(&mut earlier.before).into_iter().chain(later) {
+            self.remember(&path, before);
+        }
+    }
+
     /// Everything as it was. What could not be put back is named, with the reason; the rest is still put back.
     pub fn undo(&mut self) -> Vec<String> {
         let put_back = |(path, before): (PathBuf, Before)| {
@@ -156,6 +165,13 @@ fn put(path: &Path, text: &[u8], rights: Option<Permissions>) -> Result<()> {
         f.write_all(text)?;
         rights.map_or(Ok(()), |r| f.set_permissions(r))
     })
+}
+
+/// For what has to be there when the computer goes off a moment later. Not every disk can say when that is so.
+pub fn on_disk(path: &Path) {
+    let _ = OpenOptions::new().write(true).open(path).and_then(|f| f.sync_all());
+    #[cfg(unix)]
+    let _ = path.parent().map(|dir| fs::File::open(dir).and_then(|d| d.sync_all()));
 }
 
 /// Made beside its place, then moved there.
@@ -228,6 +244,19 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("gone")).unwrap(), "old gone");
         assert_eq!(names(&d), ["a", "folder", "gone", "sub"]);
         assert!(names(&d.join("sub")).is_empty());
+
+        // Two that belong together: as it was before the first one.
+        let write = |text: &str| {
+            let mut c = Change::default();
+            c.write(&d.join("a"), text).unwrap();
+            c
+        };
+        let first = write("first");
+        let mut second = write("second");
+        second.with(first);
+        assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "second");
+        drop(second);
+        assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "old a");
 
         attempt(false).unwrap();
         assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "newer a");

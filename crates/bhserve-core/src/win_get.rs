@@ -3,6 +3,7 @@
 use crate::fetch::{self, As, Place, Work, PHPMYADMIN};
 use crate::win_processes::{ask, quiet, Machine};
 use crate::win_rules::{find_program, is_php_key};
+use crate::web_files::is_phpmyadmins;
 use crate::win_sources::{program, python_newest, sources, Source};
 use crate::windows::settings;
 use crate::{files, win_ini, Ctx};
@@ -310,15 +311,14 @@ pub fn phpmyadmin(ctx: &Ctx, dir: &Path) -> Done {
     let place = Place::among_sites(dir);
     place.mend()?;
     let empty = !dir.exists() || fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
-    if !empty && !dir.join("config.sample.inc.php").is_file() {
-        return Err(format!("{} is not BHServe's phpMyAdmin, nothing was changed", dir.display()));
+    if !empty && !is_phpmyadmins(dir) {
+        return Err(format!("{} holds other files — move them somewhere else first, nothing was changed", dir.display()));
     }
     let version = fetch::newest_phpmyadmin().unwrap_or_else(|_| PHPMYADMIN.into());
-    let no_password = settings(&ctx.home).root_password.is_empty();
     fetch::phpmyadmin(&ctx.home, &version, &place, |to| {
         let text = format!(
             "<?php\n$cfg['blowfish_secret'] = '{}';\n$i = 0; $i++;\n$cfg['Servers'][$i]['host'] = '127.0.0.1';\n$cfg['Servers'][$i]['port'] = '3306';\n\
-             $cfg['Servers'][$i]['auth_type'] = 'cookie';\n$cfg['Servers'][$i]['AllowNoPassword'] = {no_password};\n",
+             $cfg['Servers'][$i]['auth_type'] = 'cookie';\n$cfg['Servers'][$i]['AllowNoPassword'] = true;\n",
             random()?
         );
         fs::write(to, text).map_err(|e| format!("could not write phpMyAdmin's settings: {e}"))

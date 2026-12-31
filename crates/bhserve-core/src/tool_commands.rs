@@ -1,13 +1,14 @@
 //! phpMyAdmin, Adminer, Mailpit and the tunnels to the internet; and the settings and the first files of BHServe itself.
 
 use crate::commands::Work;
-use crate::fetch;
+use crate::files;
 use crate::processes::all_output;
 use crate::programs::Done;
 use crate::report::print;
 use crate::settings;
 use crate::site_change::valid_name;
 use crate::unix::{php_label, system_file};
+use crate::web_files::{index_is_ours, is_adminer, remove_adminer, remove_phpmyadmin};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -83,10 +84,13 @@ impl Work<'_> {
     pub fn adminer_files(&mut self, how: &str) -> Done {
         let folder = self.ctx.home.join("apps/adminer");
         // Before 2.0.1 index.php was Adminer itself: first it gets its new name.
-        if folder.join("index.php").is_file() && !folder.join("adminer.php").is_file() {
+        if is_adminer(&folder.join("index.php")) && !folder.join("adminer.php").is_file() {
             let _ = self.adminer_login();
         }
         self.get(&["adminer", how, self.with_mongo()])?;
+        if !index_is_ours(&folder.join("index.php")) {
+            self.run.report.warn(format!("{} is your own page, so it stays — Adminer is adminer.php beside it, without the automatic login", folder.join("index.php").display()));
+        }
         self.adminer_login().or_else(|_| self.run.refuse(format!("couldn't write Adminer's login files in {}", folder.display())))
     }
     fn with_mongo(&self) -> &'static str {
@@ -131,8 +135,13 @@ impl Work<'_> {
         if self.site_file(name).is_some() && self.quiet(|w| w.site(&["rm", name])).is_err() {
             return self.run.refuse(format!("couldn't remove {title}'s site"));
         }
-        if let Err(why) = fetch::delete(&self.ctx.home.join("apps").join(name)) {
-            return self.run.refuse(why);
+        let folder = self.ctx.home.join("apps").join(name);
+        // Not while an update brings the user's files into it.
+        let _one = files::lock(&self.ctx.home, &format!("get-{name}.lock"));
+        match if name == "adminer" { remove_adminer(&folder) } else { remove_phpmyadmin(&folder) } {
+            Ok(false) => {}
+            Ok(true) => self.run.report.warn(format!("left your other files in {}", folder.display())),
+            Err(why) => return self.run.refuse(why),
         }
         self.run.report.ok(format!("{title} uninstalled (your databases are untouched)"));
         Ok(())

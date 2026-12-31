@@ -13,33 +13,34 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static ENGINE_EXE: OnceLock<PathBuf> = OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn spawn_hidden(words: &str) -> Option<std::process::Child> {
     let exe = ENGINE_EXE.get()?;
     Command::new(exe).args(words.split(' ')).env("BHSERVE_GUI", "1").creation_flags(CREATE_NO_WINDOW).spawn().ok()
 }
 
-/// Wait for a child at most `limit`, then end it.
-fn wait_for(child: &mut std::process::Child, limit: Duration) {
+/// Wait for a child at most `limit`, then end it. True: it ended by itself, content.
+fn wait_for(child: &mut std::process::Child, limit: Duration) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < limit {
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.success();
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();
+    false
 }
 
-/// Run one hidden engine verb, no console window; waits at most `limit`.
-fn run_hidden(verb: &str, limit: Duration) {
-    if let Some(mut c) = spawn_hidden(verb) {
-        wait_for(&mut c, limit);
-    }
+/// Run one hidden engine verb, no console window; waits at most `limit`. True: it worked.
+fn run_hidden(verb: &str, limit: Duration) -> bool {
+    spawn_hidden(verb).is_some_and(|mut c| wait_for(&mut c, limit))
 }
 
 /// The shutdown stop, started once when Windows first asks (WM_QUERYENDSESSION). It answers with what brings back all that ran.
@@ -52,7 +53,8 @@ static ASKED: AtomicU32 = AtomicU32::new(0);
 static BACK: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
 
 /// The end was cancelled: start what ran, and what an earlier cancelled end had not got to yet. Several can wait here, and
-/// an earlier stop can be the last to finish: each does all there is, one after the other.
+/// an earlier stop can be the last to finish: each does all there is, one after the other. What does not start gets two
+/// more tries after all the others, the computer is busy at that moment, and then the user is told.
 fn bring_back(ran: Vec<Vec<String>>) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if let Ok(mut back) = BACK.lock() {
@@ -60,18 +62,40 @@ fn bring_back(ran: Vec<Vec<String>>) {
         *back = ran.into_iter().chain(earlier).collect();
     }
     let _one = ONE.lock();
+    let (mut tried, mut failed): (Vec<Vec<String>>, Vec<Vec<String>>) = Default::default();
     while let Some(words) = BACK.lock().ok().and_then(|b| b.first().cloned()) {
         let asked = ASKED.load(SeqCst);
         if ENDING.load(SeqCst) {
-            return; // when this end is cancelled too, the next one goes on here
-        }
-        run_hidden(&words.join(" "), Duration::from_secs(60));
-        // Asked in the meantime: Windows may have ended it again. It is started once more.
-        if ASKED.load(SeqCst) == asked {
+            // When this end is cancelled too, the next one goes on here.
             if let Ok(mut back) = BACK.lock() {
-                back.retain(|w| *w != words);
+                back.extend(failed);
+            }
+            return;
+        }
+        let tries = tried.iter().filter(|w| **w == words).count();
+        std::thread::sleep(Duration::from_secs(5 * tries as u64));
+        let good = ASKED.load(SeqCst) == asked && run_hidden(&words.join(" "), Duration::from_secs(60));
+        // Asked in the meantime: Windows may have ended it again. It is started once more.
+        if ASKED.load(SeqCst) != asked {
+            continue;
+        }
+        let again = !good && tries < 2;
+        if let Ok(mut back) = BACK.lock() {
+            back.retain(|w| *w != words);
+            if again {
+                back.push(words.clone());
             }
         }
+        if again {
+            tried.push(words);
+        } else if !good {
+            failed.push(words);
+        }
+    }
+    // The page says it, also later: it is there while the window is hidden.
+    let names: Vec<&str> = failed.iter().filter_map(|w| w.last()).map(String::as_str).collect();
+    if let Some(app) = APP.get().filter(|_| !names.is_empty()) {
+        let _ = app.emit_to("main", "not-back", names.join(", "));
     }
 }
 
@@ -86,7 +110,8 @@ fn starts_services_on_launch() -> bool {
         .unwrap_or(false)
 }
 
-pub fn init(engine: PathBuf, tray_launch: bool) {
+pub fn init(app: AppHandle, engine: PathBuf, tray_launch: bool) {
+    let _ = APP.set(app);
     let _ = ENGINE_EXE.set(engine);
     // Windows ends programs level by level, all of them begin at 0x280, and it ends a server without asking it. This app is
     // told before them all, and they go on until it has answered.

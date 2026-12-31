@@ -303,7 +303,19 @@ t "setup without the box" adm bootstrap --web nginx --php auto --db mariadb --to
 t "switches it off" bash -c "[ ! -e /etc/systemd/system/bhserve.service ] && [ ! -e '$H/.config/autostart/com.biswashost.bhserve-tray.desktop' ]"
 adm loginitem enable >/dev/null 2>&1; loginctl enable-linger "$U"
 t "(control) it is there again" test -e /etc/systemd/system/bhserve.service
+# As with a BHServe folder that is not ~/.bhserve: the unit names it. The other two are somebody else's.
+port=8191
+for d in bh.x bhzx bhzx/srv/bh.x; do
+  mkdir -p "/srv/$d/nginx"; echo "pid /srv/$d/pid; error_log /srv/$d/log; events {} http { access_log off; server { listen 127.0.0.1:$port; } }" > "/srv/$d/nginx/nginx.conf"
+  chown -R "$U:" "/srv/$d"; runuser -u "$U" -- nginx -c "/srv/$d/nginx/nginx.conf"; port=$((port + 1))
+done
+at(){ pgrep -f "nginx: master process .* -c /srv/$1/nginx/" >/dev/null; }
+sed -i '/^Environment=BHSERVE_OWNER_UID=/a Environment=BHSERVE_HOME=/srv/bh.x' /etc/systemd/system/bhserve.service
+t "(control) three more web servers" bash -c "$(declare -f at); at bh.x && at bhzx && at bhzx/srv/bh.x"
 t "the package goes" dpkg -r bhserve
+t "the web server of another BHServe folder stopped" not at bh.x
+t "and somebody else's did not" bash -c "$(declare -f at); at bhzx && at bhzx/srv/bh.x"
+pkill -f "nginx: master process .*/srv/bhzx/"
 t "nothing of it is left in the system" bash -c "[ ! -e /etc/systemd/system/bhserve.service ] && [ ! -e /etc/sudoers.d/bhserve ] && [ ! -e /etc/sysctl.d/60-bhserve.conf ] && [ ! -e '$H/.config/autostart/com.biswashost.bhserve-tray.desktop' ]"
 t "its web server stopped" not web
 t "sites, settings and databases stay" bash -c "[ -f '$H/BHServe/www/demo/ini.php' ] && [ -f '$B/nginx/sites/demo.conf' ] && systemctl is-active --quiet mariadb"

@@ -1,6 +1,7 @@
 //! How the Windows engine reads its files. No Windows calls here, so these rules are tested on every system.
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 // ── settings ────────────────────────────────────────────────────────────────
@@ -14,9 +15,13 @@ pub struct Settings {
     pub default_web: String,
     pub sites_root: String,
     pub start_on_launch: bool,
-    /// Of the database server's root, "" = none.
+    /// Of root in the database server that runs, "" = none.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub root_password: String,
+    /// The same for "mariadb" and "mysql", as far as BHServe knows them: each has a root of its own. "mysql-before": the
+    /// one before the last change, for some time (see [`right_password_of`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub root_passwords: BTreeMap<String, String>,
 }
 
 impl Settings {
@@ -36,6 +41,7 @@ impl Settings {
             },
             start_on_launch: v.get("start_services_on_launch").and_then(Value::as_bool).unwrap_or(false),
             root_password: text("root_password", ""),
+            root_passwords: v.get("root_passwords").and_then(Value::as_object).into_iter().flatten().filter_map(|(k, p)| Some((k.clone(), p.as_str()?.to_string()))).collect(),
         }
     }
     /// "8.4": the version a key means. "php" is the default one.
@@ -53,6 +59,77 @@ pub fn right_types(v: &Value) -> bool {
         && all(&["tld", "default_php", "default_web", "sites_root", "root_password"], Value::is_string)
         && all(&["autostart", "minimize_to_tray", "auto_update", "start_services_on_launch"], Value::is_boolean)
         && all(&["http_port", "https_port", "dashboard_page_size", "sites_page_size", "databases_page_size", "apps_page_size"], int)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn before(engine: &str) -> String {
+    format!("{engine}-before")
+}
+/// root's password of each server once `engine` has this one. Up to 3.0 one was saved for both: where nothing is known of
+/// the other, `now` was its own.
+fn with_password(engine: &str, password: &str, now: &str, each: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut each = each.clone();
+    each.entry(if engine == "mysql" { "mariadb" } else { "mysql" }.into()).or_insert(now.into());
+    each.insert(engine.into(), password.into());
+    each
+}
+/// The same while it is changed, and for some time after that: the one it has now (`now`) stays beside it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn with_new_password(engine: &str, password: &str, now: &str, each: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut each = with_password(engine, password, now, each);
+    each.insert(before(engine), now.into());
+    each
+}
+/// `engine` runs: which password counts, and the one of each. `sure`: the last change is so long ago that the server has
+/// it on its disk. `opens`: None without an answer, and that is no reason to change anything. None: all is right as it is,
+/// or nobody knows the password here.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn right_password_of(
+    engine: &str,
+    now: &str,
+    each: &BTreeMap<String, String>,
+    sure: bool,
+    opens: impl Fn(&str) -> Option<bool>,
+) -> Option<(String, BTreeMap<String, String>)> {
+    let before = before(engine);
+    let of = |key: &str| each.get(key).map(String::as_str);
+    // The one in use, its own, the one before, and none: it can be a new server.
+    let mut tried: Vec<&str> = Vec::new();
+    for password in [Some(now), of(engine), of(&before), Some("")].into_iter().flatten() {
+        if tried.contains(&password) {
+            continue;
+        }
+        tried.push(password);
+        if opens(password)? {
+            // Where it is the one in use, nothing new is known of the other server.
+            let mut new = if password == now { each.clone() } else { with_password(engine, password, now, each) };
+            new.insert(engine.into(), password.into());
+            if sure || of(engine) != Some(password) {
+                new.remove(&before);
+            }
+            return (password != now || new != *each).then(|| (password.into(), new));
+        }
+    }
+    None
+}
+/// The client's words for a login the server does not want. The number is there in every language.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn refused(err: &str) -> bool {
+    ["Access denied", "ERROR 1045", "ERROR 1698"].iter().any(|t| err.contains(t))
+}
+/// `bhserve config show`: that there is a password, not which one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn without_passwords(settings: &str) -> Option<String> {
+    fn hide(v: &mut Value) {
+        match v {
+            Value::String(s) if !s.is_empty() => *s = "(saved)".into(),
+            Value::Object(all) => all.values_mut().for_each(hide),
+            _ => {}
+        }
+    }
+    let mut v: Value = serde_json::from_str(settings.trim_start_matches('\u{feff}')).ok()?;
+    ["root_password", "root_passwords"].iter().filter_map(|k| v.get_mut(*k).map(hide)).for_each(drop);
+    serde_json::to_string_pretty(&v).ok()
 }
 
 /// "8.5", "php@8.5" and " 8.5 " are the same version.
@@ -359,6 +436,53 @@ mod tests {
         assert_eq!(root("root \"C:/www/x\n"), "");
         let text = "location /docs/ { alias \"C:/www/shop/docs/\"; }\nroot D:\\x y;\nproxy_pass http://127.0.0.1:80/;\n<Directory \"E:/a;b\">\nAlias /q F:/q\n'G:/r'";
         assert_eq!(paths_in(text), ["C:/www/shop/docs/", "D:\\x y", "E:/a;b", "F:/q", "G:/r"]);
+    }
+
+    #[test]
+    fn each_database_server_has_its_own_password() {
+        let each = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let find = |engine: &str, now: &str, saved: &[(&str, &str)], real: &str| right_password_of(engine, now, &each(saved), true, |p| Some(p == real));
+        let is = |now: &str, saved: &[(&str, &str)]| Some((now.to_string(), each(saved)));
+
+        // The first start with this version, and nothing to do from then on.
+        assert_eq!(find("mariadb", "a", &[], "a"), is("a", &[("mariadb", "a")]));
+        assert_eq!(find("mariadb", "a", &[("mariadb", "a")], "a"), None);
+        // The other server, that never had one, and back again.
+        assert_eq!(find("mysql", "a", &[], ""), is("", &[("mariadb", "a"), ("mysql", "")]));
+        assert_eq!(find("mariadb", "", &[("mariadb", "a"), ("mysql", "")], "a"), is("a", &[("mariadb", "a"), ("mysql", "")]));
+        // Cut off while it was changed from a to b: before the server was told, and after.
+        let half = with_new_password("mysql", "b", "a", &each(&[("mariadb", "m"), ("mysql", "a")]));
+        let half: Vec<_> = half.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(half, [("mariadb", "m"), ("mysql", "b"), ("mysql-before", "a")]);
+        let (old, new) = ([("mariadb", "m"), ("mysql", "a")], [("mariadb", "m"), ("mysql", "b")]);
+        assert_eq!((find("mysql", "a", &half, "a"), find("mysql", "a", &half, "b")), (is("a", &old), is("b", &new)));
+        // The other server was started first.
+        let (now, saved) = find("mariadb", "a", &half, "m").unwrap();
+        assert_eq!((now.as_str(), &saved), ("m", &each(&half)));
+        assert_eq!((find("mysql", "m", &half, "a"), find("mysql", "m", &half, "b")), (is("a", &old), is("b", &new)));
+        // Changed, but the server can still lose it: the one before stays for a while.
+        let soon = |real: &str| right_password_of("mysql", "b", &each(&half), false, |p| Some(p == real));
+        assert_eq!((soon("b"), soon("a"), find("mysql", "b", &half, "b")), (None, is("a", &old), is("b", &new)));
+        // The same, with the settings of 3.0.
+        assert_eq!(with_new_password("mysql", "b", "a", &each(&[])), each(&[("mariadb", "a"), ("mysql", "b"), ("mysql-before", "a")]));
+        // Set by somebody else, or no answer: all stays, and no password is tried twice.
+        assert_eq!(find("mysql", "a", &[("mysql", "b")], "theirs"), None);
+        let tried = std::cell::RefCell::new(Vec::new());
+        let tries = |p: &str| { tried.borrow_mut().push(p.to_string()); Some(false) };
+        assert_eq!(right_password_of("mysql", "", &each(&[("mysql", "b"), ("mysql-before", "b")]), true, tries), None);
+        assert_eq!(*tried.borrow(), ["", "b"]);
+        assert_eq!(right_password_of("mysql", "a", &each(&[("mysql", "b")]), true, |p| (p == "a").then_some(false)), None);
+        // They are read as they were written; one that is no text takes the others not away.
+        assert_eq!(settings("{\"root_password\":\"a\",\"root_passwords\":{\"mysql\":\"b\",\"x\":null}}").root_passwords, each(&[("mysql", "b")]));
+        assert_eq!(settings("{\"tld\":\"dev\",\"root_passwords\":[1]}").tld, "dev");
+    }
+
+    #[test]
+    fn no_password_is_shown() {
+        let shown = without_passwords("\u{feff}{\"tld\":\"dev\",\"root_password\":\"sEcret\",\"root_passwords\":{\"mysql\":\"\",\"mariadb\":\"sEcret\"},\"n\":1}").unwrap();
+        assert!(!shown.contains("sEcret") && shown.contains("\"mysql\": \"\"") && shown.contains("\"root_password\": \"(saved)\"") && shown.contains("\"dev\""));
+        assert_eq!(without_passwords("{\"root_password\":\"sEcret\""), None);
+        assert!(refused("ERROR 1045 (28000): Zugriff verweigert") && !refused("ERROR 2002 (HY000): Can't connect"));
     }
 
     #[test]

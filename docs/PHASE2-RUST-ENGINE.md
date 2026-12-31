@@ -399,13 +399,48 @@ database folder, two programs installed into one folder, a program holding a fil
 - I24 a start command that goes to the background by itself: the app has to stay in the foreground, as with every such tool.
 - I32 a `PATH` without `/usr/bin`.
 
-**For a later version (12), none of them new:** I06 a user's site named `phpmyadmin.bhserve-new` or `.bhserve-old` on Windows; I07,
+**For a later version (12), none of them new. All fixed in 3.0.1, see below:** I06 a user's site named `phpmyadmin.bhserve-new` or `.bhserve-old` on Windows; I07,
 I08, I12 files the user put into the folder of phpMyAdmin or Adminer go or are replaced at an update; I16 the computer goes
 off in the moment root's password is changed; I17 one saved password for MySQL and MariaDB on Windows; I21 a new certificate
 stays when the change after it is undone; I26 an npm script that leaves a program behind keeps the page waiting; I28 a
 service that does not come back after a cancelled shutdown is not told; I29 the installer ends a BHServe in another folder,
 too; I30 autostart of other Windows users stays after an uninstall; I31 a home folder that is not named `.bhserve` when the
 Linux package is removed.
+
+### 3.0.1: the 12 points
+
+- **Files of the user in phpMyAdmin's and Adminer's folder** (I07, I08, I12) stay, also deep inside. A new copy of phpMyAdmin
+  has a list of its files (`.bhserve-files`); what is not in it is the user's. An older copy has no list: the one of the new
+  copy counts where both are the same release, or else only what lies at the top and in `themes`. Two files of one name both
+  stay, the user's as `old-<name>`. A folder that is a link: only the link goes.
+- **The new copy lies beside it as `.bhserve-phpmyadmin-new`** (I06), which is no name of a site.
+- **root's password** (I16, I17): while it is changed, and for some time after that, the one before is kept
+  (`config/db-root.other`; on Windows `root_passwords` in the settings, one for MariaDB and one for MySQL). After a start
+  the one that opens the server counts. `bhserve config show` on Windows does not show passwords any more.
+- **Certificates** (I21) go back with the change they belong to, also when the hosts file was refused.
+- **Programs left behind** (I26): two seconds after a command ended, the app does not wait for its output any more.
+- **After a cancelled shutdown** (I28) what does not start gets two more tries, after all the others, and is told then. No
+  second copy of a service that runs and does not answer.
+- **The installer** (I29, I30) ends only programs of its own folder, and removes "start at login" of all users who are signed
+  in. The entry of others stays and does nothing. The uninstall closes the app first.
+- **The Linux package** (I31) also stops the servers of the folder the boot unit names: the whole path counts.
+
+Codex' review of this (47 points) found real holes in the first version, above all: files deep in phpMyAdmin's folders were
+still lost, a password was lost when the other server started first, and a pattern in the package's removal could hit
+somebody else's nginx. 27 are fixed. A last look at only these fixes found 9 more points; all are fixed.
+
+**Later (8), as in 3.0.0:** F10 on macOS and Linux an update writes phpMyAdmin's settings new, BHServe's own file says so; F22
+the web tools' login after a cut-off password change is right only after the next start or change; F23, F24 a WordPress or
+an update of MariaDB in the same moment as a password change; F26 `wp-config.php` can be read by other users of this
+computer, as WordPress writes it; F29 the computer goes off between the two files of a new certificate; F31 two changes of
+the domain ending at once; F37 a service that is started while Windows asks.
+
+**Stays as it is (12):** F01 a site of the user named `.bhserve-phpmyadmin-new`. F08, F09 a file of the user named
+`adminer.php` that is not Adminer, and links put into our folders by the user himself. F18 back to 3.0.0 with two passwords.
+F28 the server's own error text. F32 a domain ending like `test-key`. F33, F34 two seconds are enough for the end of the
+output, the words of a program that is left over do not count. F39 a newer message takes the place of an older one. F40, F41
+where Windows does not tell the folders of programs the installer goes by names, as up to 3.0. F45 a setup that is told
+to show no windows does not open the app afterwards; the app's own update shows them.
 
 ## The last part (versions 2.6, 2.7 and 3.0): plan
 
