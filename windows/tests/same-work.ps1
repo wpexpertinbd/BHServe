@@ -45,6 +45,7 @@ $h = "$Work\$Side\home"; $www = "$Work\$Side\www"; $env:BHSERVE_HOME = $h; $b = 
 # Ports and a PHP version of each side's own; in the results the ones of "new" are written as those of "old".
 $n = if ($Side -eq "old") { 18 } else { 19 }; $http = "${n}080"; $https = "${n}443"; $fake = if ($Side -eq "old") { "8.2" } else { "8.3" }
 function Get-Same([string]$t) {
+    $t = $t -replace "\S+-debug-\d+\.log", "<npm's own log>"   # its name is the time
     $t = $t.Replace("$Work\$Side", "<work>").Replace("$Work\$Side".Replace("\", "/"), "<work>").Replace("$Work\$Side".Replace("\", "\\"), "<work>")
     [regex]::Replace([regex]::Replace([regex]::Replace($t, "\b19([034]\d\d)\b", '18$1'), "8\.3\b", "8.2").Replace("9183", "9182"), "[ `r]+`n", "`n").TrimEnd()
 }
