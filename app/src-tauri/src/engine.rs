@@ -163,6 +163,7 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn quoting_defuses_shell_and_applescript() {
         assert_eq!(sh_quote("a'b"), "'a'\\''b'");
