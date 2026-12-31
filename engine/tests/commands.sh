@@ -194,6 +194,7 @@ if [ $MAC = yes ]; then
   yes "and comes back" 'again; n helper install; [ "$(tasks)" = "ports on 90 91" ] && n helper | grep ": installed" && n start nginx && serves 20090'
   yes "ports that need no help: the old ones are free again" 'low 18090 18091; again; n restart nginx; [ "$(tasks)" = "ports off" ] && serves 18090'
   yes "after that nothing is asked" 'again; n restart nginx; [ ! -e "$T/tasks" ] && serves 18090'
+  yes "a no before a restart: nothing was stopped" 'low 90 91; for w in nginx all; do again; touch "$T/says-no"; ! n restart $w > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no" | tr -d " ")" = 1 ] && grep "nothing was stopped" "$T/said" && serves 18090 || exit 1; done'
   n stop all >/dev/null; n stop dnsmasq >/dev/null
 fi
 
@@ -223,6 +224,7 @@ if [ $MAC = no ]; then
   before
   yes "the first start asks once and sets it up" 'n start all > "$T/said"; R=$?; cat "$T/said"; tasks; [ $R = 0 ] && [ "$(tasks)" = "ports on" ] && runs mariadb && [ "$(get)" = "php says 42" ]'
   yes "nginx runs as the user, and nothing is asked any more" 'again; n restart all; [ "$(stat -c %u "/proc/$(cat "$H/run/nginx.pid")")" = "$(id -u)" ] && [ ! -e "$T/tasks" ]'
+  yes "a no before a restart: nothing was stopped" 'n start all; A="$(cat "$H/run/nginx.pid")"; rm -f "$P/system/etc/sysctl.d/60-bhserve.conf"; touch "$T/no-rule"; low 20000; for w in nginx all; do again; touch "$T/says-no"; ! n restart $w > "$T/said"; R=$?; rm "$T/says-no"; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no")" = 1 ] && grep "nothing was stopped" "$T/said" && [ "$(cat "$H/run/nginx.pid")" = "$A" ] && [ "$(get)" = "php says 42" ] || exit 1; done'
   before
   yes "somebody who says no is asked once" 'touch "$T/says-no"; ! n start all > "$T/said"; R=$?; cat "$T/said"; [ $R = 0 ] && [ "$(wc -l < "$T/no")" = 1 ] && grep "not started" "$T/said"'
   yes "the next command asks again" 'rm "$T/no"; ! n start mariadb && [ "$(wc -l < "$T/no")" = 1 ]'

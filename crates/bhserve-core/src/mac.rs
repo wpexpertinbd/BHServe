@@ -94,6 +94,11 @@ impl Work<'_> {
         }
     }
 
+    /// One of root is ended by the same task that passes the ports on (`mac_stop_root`).
+    pub fn mac_may_start_again(&mut self) -> bool {
+        self.nginx_of_root() || self.mac_ports().is_ok()
+    }
+
     /// The sites moved to ports the user may open anyway. Another program that opens 80 now would get no visitors, as long
     /// as macOS passes that port on to us. (Only at a restart, which comes after every change of the ports.)
     pub fn mac_ports_unused(&mut self) {

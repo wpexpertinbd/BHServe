@@ -163,6 +163,10 @@ impl Work<'_> {
         self.permit.ports = Some(done);
         done
     }
+    /// Where the system refuses the setting, the administrator starts nginx, and is asked then.
+    pub fn linux_may_start_again(&mut self) -> bool {
+        unix::linux_ports_refused() || matches!(self.ports_on(), Ok(()) | Err(Not::PortsRefused))
+    }
     /// Would `ports on` change anything here?
     fn can_be_set_up(&self) -> bool {
         !(is_root() || unix::linux_without_password() || unix::linux_of_another() || unix::linux_ports_refused())

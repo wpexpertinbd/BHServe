@@ -124,7 +124,12 @@ fn by_ourselves(words: &[String], input: Option<File>, hear: &RefCell<Hear>) -> 
             hear.borrow_mut().text(part.get(..n).unwrap_or_default());
         }
     }
-    Ok(child.wait().ok().and_then(|s| s.code()).unwrap_or(1))
+    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+    let mut hear = hear.borrow_mut();
+    if code != 0 && !hear.said && !can_type() {
+        hear.errors("  \x1b[31m✗\x1b[0m This needs your password: run it in a terminal, or use the BHServe app.\n".as_bytes());
+    }
+    Ok(code)
 }
 
 /// Can the user be asked for the password here?
