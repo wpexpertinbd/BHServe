@@ -1820,7 +1820,8 @@ site_add() {
   local vhost_root="$root"
   if [ "$type" = "laravel" ]; then vhost_root="$root/public"; fi
 
-  mkdir -p "$vhost_root" 2>/dev/null || die "the folder $vhost_root can't be made here by you — make it first: sudo install -d -o $USER_NAME '$root'"
+  local quote="'\\''"
+  mkdir -p "$vhost_root" 2>/dev/null || die "the folder $vhost_root can't be made here by you — make it first: sudo install -d -o \"\$USER\" '${root//\'/$quote}'"
   # Branded default landing page (identical to the Windows build). Quoted heredoc
   # so the PHP `$…` is written literally, not shell-expanded. Written to the DOCUMENT
   # ROOT ($vhost_root) — for Laravel that's $root/public, not $root.

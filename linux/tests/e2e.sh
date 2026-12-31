@@ -139,6 +139,8 @@ t "a site named ols doesn't make root write through a link" test ! -e /etc/bhser
 adm site rm ols >/dev/null 2>&1; rm -f "$H/BHServe/www/ols"; rmdir /etc/bhserve-canary-dir
 rmdir /usr/local/lsws
 t "a sites folder outside the home" adm config set sites_root /srv/bhsites
+t "root doesn't make it" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; ! adm site add srv --type php --server nginx > /tmp/said 2>&1; r=\$?; cat /tmp/said; [ \$r = 0 ] && grep -qF \"sudo install -d -o \\\"\\\$USER\\\" '/srv/bhsites/srv'\" /tmp/said && [ ! -e /srv/bhsites ]"
+install -d -o "$U" /srv/bhsites
 t "a site in it" adm site add srv --type php --server nginx
 t "it is served" https srv.test "website is live"
 t "and goes" adm site rm srv

@@ -25,6 +25,11 @@ pub fn valid_root(root: &str) -> Result<(), String> {
     if root.contains(char::is_control) { Err("invalid document root (contains a newline)".into()) } else { Ok(()) }
 }
 
+/// Nothing of ours makes a folder as administrator: the user does it, with a command that can be copied.
+fn not_yours(folder: &str) -> String {
+    format!("the folder {folder} can't be made here by you — make it first: sudo install -d -o \"$USER\" '{}'", folder.replace('\'', "'\\''"))
+}
+
 pub struct Changing<'a> {
     pub sites: &'a Sites<'a>,
     pub tld: String,
@@ -201,7 +206,10 @@ impl Changing<'_> {
         }
         self.store(name, site, &format!("{name} root → {folder}"))?;
         // Last: it can't be undone. Without it the files go back to the old folder.
-        std::fs::create_dir_all(folder).map_err(|e| format!("could not make the folder {folder}: {e}"))
+        std::fs::create_dir_all(folder).map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => not_yours(folder),
+            _ => format!("could not make the folder {folder}: {e}"),
+        })
     }
 
     fn server(&mut self, name: &str, server: &str) -> Result<(), String> {
