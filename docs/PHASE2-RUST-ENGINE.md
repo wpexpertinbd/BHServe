@@ -426,6 +426,12 @@ Measured on a Mac with 8 PHP versions, after two days of work: 5.5 GB for the se
 A test that starts a MariaDB needs a temp folder of its own (`--tmpdir`): a server deletes all `#sql…` files in it when it
 starts, also those another server works with. The first version of `db-rest.sh` did not have one, and the user's server crashed.
 
+Codex' review (16 points) was mostly about the database part, which was then written anew: one question for the check and the
+change together, no settings file of the user's, only Homebrew's data folder, a note of our own small size. A last look at only
+that found 8 more points (among them: 256 MB the user sets while the app watches, and a login that may look but not change).
+7 are fixed, and nobody but us has read those last fixes. Stays as it is: when the app ends in the very seconds the cache is made
+small, it does not wait for that. The database keeps the small cache until the app or MariaDB starts the next time.
+
 ### 3.0.1: the 12 points
 
 Released 2027-01-01 for macOS, Windows and Linux (commit `c90102d`). After the release: `bhserve self-update` on Ubuntu from
