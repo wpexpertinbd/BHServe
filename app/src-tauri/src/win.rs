@@ -2,7 +2,8 @@
 //! - stop every BHServe process when Windows ends the session (shutdown / restart / sign-out),
 //!   otherwise php-cgi.exe workers hold up shutdown with "this app is preventing shutdown";
 //! - after a launch that starts services, one ionCube verify-and-heal pass;
-//! - the idempotent "localhost → 127.0.0.1" DB-host repair for imported sites.
+//! - the idempotent "localhost → 127.0.0.1" DB-host repair for imported sites;
+//! - let the page rest while its window is closed or minimised.
 //!
 //! The first is done right here: Windows lets no new program start while it shuts down. The others are hidden verbs of the
 //! engine (`__heal-php`, `__dbhost-fix`).
@@ -13,7 +14,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -128,6 +129,18 @@ pub fn init(app: AppHandle, engine: PathBuf, tray_launch: bool) {
             }
         }
     });
+}
+
+/// WebView2 does not notice by itself that its window is closed or minimised: the page would go on drawing and asking,
+/// 5 % of a processor core all day. Told so, it also gets `document.hidden` right, as on macOS and Linux.
+pub fn page_follows_window(app: &AppHandle) {
+    static SHOWN: AtomicBool = AtomicBool::new(true);
+    let Some(w) = app.get_webview_window("main") else { return };
+    let seen = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+    if SHOWN.swap(seen, SeqCst) != seen {
+        let page: &tauri::Webview = w.as_ref();
+        let _ = if seen { page.show() } else { page.hide() };
+    }
 }
 
 // ── session end ───────────────────────────────────────────────────────────────────────

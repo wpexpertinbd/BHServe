@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RunResult, Snapshot } from "./types";
+import { askNow } from "./poll";
 import { actionKey, dropNotice, failText, putNotice, resultSteps, type Notice, type Step } from "./notices";
 
 if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
@@ -194,12 +195,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     invoke<Info>("engine_info").then(setInfo).catch((e) => setError(String(e), "engine_info"));
     reload();
     let asking = false; // a slow answer is waited for, not asked for again
-    const t = window.setInterval(() => {
-      if (document.hidden || busyRef.current || asking) return;
+    const ask = () => {
+      if (!askNow({ hidden: document.hidden, busy: busyRef.current, asking, answered: snapRef.current !== null })) return;
       asking = true;
       void reload().finally(() => { asking = false; });
-    }, 5000);
-    return () => window.clearInterval(t);
+    };
+    const t = window.setInterval(ask, 5000);
+    document.addEventListener("visibilitychange", ask); // the window was opened: not up to 5 s with the old status
+    return () => { window.clearInterval(t); document.removeEventListener("visibilitychange", ask); };
   }, [reload, setError]);
 
   const value = useMemo<Store>(

@@ -419,6 +419,11 @@ Measured on a Mac with 8 PHP versions, after two days of work: 5.5 GB for the se
 - **The app** reads the computer's usage every 2 s only while the Dashboard is open or the mouse is at the tray icon, else
   every 15 s. Disk and battery: every 30 s, else every 5 minutes. On a Mac the disks are nearly all of this work (26 to 41 ms,
   the rest 2 ms).
+- **The app on Windows**: WebView2 does not notice that its window is closed or minimised, so the page drew and asked on all
+  day: 4 % of a core, now 0.5 %. We hide the page together with its window (`win.rs`, `page_follows_window`). Test, on a desktop:
+  `windows/tests/page-rests.ps1`.
+- **The page while hidden** (all systems): it goes on asking for the status until the first answer is there (`poll.ts`), or one
+  failed question at login would leave the servers stopped; and it asks at once when the window is opened. Found by Codex.
 - **MariaDB with the fast dev database** (macOS): it never gives back memory by itself. After 10 minutes without work the app
   makes its cache 256 MB, and its full size again within seconds of work (`db_rest.rs`). Work is the server's processor time,
   so nobody has to ask it. Only Homebrew's own server, and only a size we have set: `run/db-rest` says which small size is

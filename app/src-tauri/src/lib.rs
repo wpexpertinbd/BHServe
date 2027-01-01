@@ -156,6 +156,8 @@ pub fn run() {
             } else {
                 show_main(app.handle());
             }
+            #[cfg(windows)]
+            win::page_follows_window(app.handle());
             Ok(())
         })
         .on_window_event(|w, ev| {
@@ -165,6 +167,10 @@ pub fn run() {
                 let _ = w.hide();
                 set_dock(w.app_handle(), false);
                 replaced::restart_if_replaced(w.app_handle(), true);
+            }
+            #[cfg(windows)]
+            if matches!(ev, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+                win::page_follows_window(w.app_handle());
             }
             if let tauri::WindowEvent::Focused(true) = ev {
                 replaced::restart_if_replaced(w.app_handle(), false);
@@ -331,6 +337,8 @@ fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        #[cfg(windows)]
+        win::page_follows_window(app);
         let _ = w.set_focus();
     }
 }
