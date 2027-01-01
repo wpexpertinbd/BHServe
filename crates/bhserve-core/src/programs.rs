@@ -282,8 +282,10 @@ impl Run<'_> {
         // php.ini was edited since: which of our defaults still apply?
         let fresh = files::text(&conf).is_some_and(|t| {
             let mail = t.lines().find_map(|l| l.strip_prefix("php_admin_value[sendmail_path] = ")?.split(' ').next()).unwrap_or_default();
-            ["mysqli.default_socket", "session.save_path", "pm.process_idle_timeout", DEFAULTS_NOTE].iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
+            ["mysqli.default_socket", "session.save_path", DEFAULTS_NOTE].iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
         });
+        // From before 3.0.2, whose workers never end. Nothing is wrong with one that runs so, and it may be at work.
+        let saves = files::text(&conf).is_some_and(|t| t.contains("pm.process_idle_timeout"));
         if let Some(pid) = self.php_pid(key) {
             if fresh || !may_signal(pid) {
                 self.report.ok(format!("php-fpm {key} already running (pid {pid})"));
@@ -295,7 +297,7 @@ impl Run<'_> {
         let ini = self.php_ini(&own_ini);
         let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let edited = ini.as_deref().is_some_and(|ini| changed(ini) > changed(&conf));
-        if !fresh || edited {
+        if !fresh || edited || !saves {
             if let Err(why) = self.write_pool(key, &conf, ini.as_deref()) {
                 // An older file still works.
                 if !conf.is_file() {

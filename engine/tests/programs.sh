@@ -46,8 +46,9 @@ yes "PHP starts" 'b start $KEY | grep started && [ -S "$H/run/php-$L.sock" ] && 
 yes "started twice it runs once" 'b start $KEY | grep "already running (pid $(cat "$H/run/php-$L.pid"))"'
 yes "new settings start it again" 'P="$(cat "$H/run/php-$L.pid")"; b _test php $KEY | grep reloaded && [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && php_runs'
 yes "one that runs with an old file starts again with a new one" 'P="$(cat "$H/run/php-$L.pid")"; grep -v session.save_path "$H/php/php-$L.conf" > "$T/c" && cat "$T/c" > "$H/php/php-$L.conf"; b start $KEY && grep session.save_path "$H/php/php-$L.conf" && [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && php_runs'
-yes "one from before 3.0.2, whose workers never end, too" 'P="$(cat "$H/run/php-$L.pid")"; sed -e "s/^pm = .*/pm = dynamic/" -e "s/^pm.process_idle_timeout.*/pm.start_servers = 2/" "$H/php/php-$L.conf" > "$T/c" && echo "pm.min_spare_servers = 1
-pm.max_spare_servers = 4" >> "$T/c"; cat "$T/c" > "$H/php/php-$L.conf"; b start $KEY && grep "^pm = ondemand" "$H/php/php-$L.conf" && ! grep spare "$H/php/php-$L.conf" && [ "$(cat "$H/run/php-$L.pid")" != "$P" ]'
+old_pool() { sed -e "s/^pm = .*/pm = dynamic/" -e "s/^pm.process_idle_timeout.*/pm.start_servers = 2/" "$H/php/php-$L.conf" > "$T/c" && printf 'pm.min_spare_servers = 1\npm.max_spare_servers = 4\n' >> "$T/c"; cat "$T/c" > "$H/php/php-$L.conf"; }
+yes "one from before 3.0.2 is not disturbed at its work" 'P="$(cat "$H/run/php-$L.pid")"; old_pool; b start $KEY | grep "already running (pid $P)" && ps -p "$P"'
+yes "but starts with the new settings the next time" 'b stop $KEY; b start $KEY && grep "^pm = ondemand" "$H/php/php-$L.conf" && ! grep spare "$H/php/php-$L.conf" && php_runs'
 yes "no worker waits for work nobody has" '! pgrep -P "$(cat "$H/run/php-$L.pid")"'
 yes "PHP stops, and its socket is free" 'P="$(cat "$H/run/php-$L.pid")"; b stop $KEY | grep stopped; ! ps -p "$P"'
 yes "stopped twice is no error" 'b stop $KEY | grep "not running"'

@@ -413,13 +413,18 @@ Measured on a Mac with 8 PHP versions, after two days of work: 5.5 GB for the se
 
 - **PHP** (macOS, Linux): `pm = ondemand`. A worker ends after 20 s without a request; before, up to 4 stayed for ever, with 90
   to 170 MB each after a Laravel page. The first request after that takes as long as before (1 ms). An older settings file is
-  written again at the next start, and a PHP that runs with it starts again then. Windows' `php-cgi` has no such mode.
+  written again at the next start; a PHP that runs with it is not disturbed (Restart All does it). Windows' `php-cgi` has no
+  such mode.
 - **nginx**: 4 workers, not one for every processor core. On Windows 1: only one works there.
 - **The app** reads the computer's usage every 2 s only while the Dashboard is open or the mouse is at the tray icon, else
   every 15 s.
 - **MariaDB with the fast dev database** (macOS): it never gives back memory by itself. After 10 minutes without work the app
-  makes its cache 256 MB, and its full size again within 5 s of work (`db_rest.rs`). Work is the server's processor time, so
-  nobody has to ask it. Only the server at this computer's own socket, and only a size we have set. Test: `macos/tests/db-rest.sh`.
+  makes its cache 256 MB, and its full size again within seconds of work (`db_rest.rs`). Work is the server's processor time,
+  so nobody has to ask it. Only Homebrew's own server, and only a size we have set: `run/db-rest` says which small size is
+  ours. When the app ends, the database gets its memory back. Test: `macos/tests/db-rest.sh`.
+
+A test that starts a MariaDB needs a temp folder of its own (`--tmpdir`): a server deletes all `#sql…` files in it when it
+starts, also those another server works with. The first version of `db-rest.sh` did not have one, and the user's server crashed.
 
 ### 3.0.1: the 12 points
 

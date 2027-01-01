@@ -18,8 +18,6 @@ const NEEDS_SERVER: &str = "(is the server running?)";
 pub struct Computer {
     pub user: String,
     pub mysql: String,
-    /// MariaDB's socket, when only the server behind it may be asked. Empty: the one the client's settings name.
-    pub socket: String,
     pub psql: String,
     pub createdb: String,
     pub dropdb: String,
@@ -166,11 +164,6 @@ impl<'a> Mysql<'a> {
                 c.arg("--user=root").env("MYSQL_PWD", password);
             }
         }
-        if !self.computer.socket.is_empty() {
-            // Said on the command line it wins over a settings file. All three: with another computer's name from there the
-            // client goes to that one, whatever the protocol and the socket are.
-            c.args(["--host=localhost".to_string(), "--protocol=socket".into(), format!("--socket={}", self.computer.socket)]);
-        }
         // [`text`] escapes with backslashes, which a server can be told to take as they are.
         talk(c, &format!("SET SESSION sql_mode='';\n{sql}\n"))
     }
@@ -210,35 +203,6 @@ impl<'a> Mysql<'a> {
     /// One statement and no FLUSH: it either happened or it did not.
     fn set_root(&self, password: &str) -> Said {
         self.run(&format!("ALTER USER 'root'@'localhost' IDENTIFIED BY '{}';", text(password)))
-    }
-}
-
-/// The server at [`Computer::socket`], for `db_rest.rs`.
-#[cfg(target_os = "macos")]
-pub struct Local {
-    computer: Computer,
-    login: Login,
-}
-#[cfg(target_os = "macos")]
-impl Local {
-    pub fn open(ctx: &Ctx, computer: Computer) -> Option<Local> {
-        let login = Mysql::open(ctx, &computer).ok()?.login;
-        Some(Local { computer, login })
-    }
-    fn run(&self, sql: &str) -> Option<String> {
-        let said = Mysql { computer: &self.computer, login: self.login.clone() }.run(sql);
-        said.good.then(|| said.out.trim().to_string())
-    }
-    /// In bytes.
-    pub fn cache_size(&self) -> Option<u64> {
-        self.run("SELECT @@GLOBAL.innodb_buffer_pool_size;")?.parse().ok()
-    }
-    pub fn set_cache_size(&self, bytes: u64) -> bool {
-        self.run(&format!("SET GLOBAL innodb_buffer_pool_size={bytes};")).is_some()
-    }
-    pub fn pid(&self) -> Option<u32> {
-        let file = self.run("SELECT @@GLOBAL.pid_file;")?;
-        text_of(file.into())?.trim().parse().ok().filter(|p| *p > 1)
     }
 }
 

@@ -112,7 +112,7 @@ mod win_words;
 mod windows;
 
 #[cfg(target_os = "macos")]
-pub use db_rest::{wake as wake_database, DatabaseRest};
+pub use db_rest::DatabaseRest;
 use serde_json::Value;
 use std::path::PathBuf;
 

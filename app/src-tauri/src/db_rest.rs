@@ -2,18 +2,24 @@
 
 use bhserve_core::{Ctx, DatabaseRest};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-static RESTS: AtomicBool = AtomicBool::new(false);
+static REST: Mutex<Option<DatabaseRest>> = Mutex::new(None);
+static QUITS: AtomicBool = AtomicBool::new(false);
 
 pub fn start() {
-    std::thread::spawn(|| {
+    // Without a thread to spare the database simply keeps its memory.
+    let _ = std::thread::Builder::new().spawn(|| {
         let (Some(ctx), Ok(mut sys)) = (Ctx::detect(), System::new()) else { return };
-        let mut rest = DatabaseRest::new(ctx);
-        loop {
-            rest.look(&mut |pid| worked(&mut sys, pid));
-            RESTS.store(rest.rests(), SeqCst);
+        if let Ok(mut r) = REST.lock() {
+            *r = Some(DatabaseRest::new(ctx));
+        }
+        while !QUITS.load(SeqCst) {
+            if let Some(rest) = REST.lock().ok().as_mut().and_then(|r| r.as_mut()) {
+                rest.look(&mut |pid| worked(&mut sys, pid));
+            }
             std::thread::sleep(Duration::from_secs(5));
         }
     });
@@ -26,19 +32,24 @@ fn worked(sys: &mut System, pid: u32) -> Option<(u64, u64)> {
     sys.process(pid).map(|p| (p.start_time(), p.accumulated_cpu_time()))
 }
 
-/// Nobody is left to wake it. Quitting does not wait long for a database that does not answer.
+/// Nobody is left to wake it. Quitting does not wait long for a database that does not answer: what is left then is done
+/// when the app runs again.
 pub fn on_exit() {
-    if !RESTS.load(SeqCst) {
-        return;
-    }
-    let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        if let Some(ctx) = Ctx::detect() {
-            bhserve_core::wake_database(&ctx);
+    QUITS.store(true, SeqCst);
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        if let Ok(mut r) = REST.try_lock() {
+            if let Some(rest) = r.as_mut() {
+                rest.wake(Duration::from_secs(1));
+            }
+            return;
         }
-        let _ = done.send(());
-    });
-    let _ = wait.recv_timeout(Duration::from_secs(2));
+        // It is being changed at this very moment.
+        if Instant::now() > until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(test)]
@@ -50,7 +61,7 @@ mod tests {
         let mut sys = System::new().unwrap();
         let me = std::process::id();
         let (started, before) = worked(&mut sys, me).unwrap();
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         while t.elapsed() < Duration::from_millis(400) {
             std::hint::black_box(0);
         }
@@ -59,11 +70,12 @@ mod tests {
         assert!(worked(&mut sys, 0x7fff_fff0).is_none());
     }
 
-    /// With a MariaDB of its own: macos/tests/db-rest.sh. Every line says the size in MB it has now.
+    /// With a MariaDB of its own: macos/tests/db-rest.sh. Every line says whether it rests now.
     #[test]
     #[ignore = "needs the server of macos/tests/db-rest.sh"]
     fn with_a_server() {
-        assert!(std::env::var_os("BHSERVE_TEST_PREFIX").is_some(), "never with the user's own server");
+        // A build for release does not know the test's folder, and would take the user's own server.
+        assert!(cfg!(debug_assertions) && std::env::var_os("BHSERVE_TEST_PREFIX").is_some(), "never with the user's own server");
         let mut sys = System::new().unwrap();
         let mut rest = DatabaseRest::new(Ctx::detect().unwrap());
         for _ in 0..std::env::var("BHSERVE_TEST_LOOKS").unwrap().parse().unwrap() {
@@ -72,7 +84,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(1));
         }
         if std::env::var_os("BHSERVE_TEST_WAKE").is_some() {
-            bhserve_core::wake_database(&Ctx::detect().unwrap());
+            rest.wake(Duration::from_secs(5));
         }
     }
 }

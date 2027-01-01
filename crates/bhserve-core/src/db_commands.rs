@@ -103,7 +103,7 @@ impl Work<'_> {
         let mongo = if mongo && self.state.is_installed("mongodb") && answers(27017) { self.mongo_words().unwrap_or_default() } else { Vec::new() };
         if MAC {
             let postgres = |name: &str| format!("{prefix}/opt/postgresql@17/bin/{name}");
-            return Computer { user, mysql: format!("{prefix}/bin/mysql"), psql: postgres("psql"), createdb: postgres("createdb"), dropdb: postgres("dropdb"), mongo, ..Computer::default() };
+            return Computer { user, mysql: format!("{prefix}/bin/mysql"), psql: postgres("psql"), createdb: postgres("createdb"), dropdb: postgres("dropdb"), sudo: Vec::new(), mongo };
         }
         let mysql = ["mariadb", "mysql"].iter().map(|c| format!("{prefix}/usr/bin/{c}")).find(|c| Path::new(c).is_file());
         // The newest one that has its programs: a version that was removed can leave its folder.
@@ -114,7 +114,7 @@ impl Work<'_> {
         let asks = user_id() != "0" && !in_app() && std::io::stderr().is_terminal();
         Computer {
             user, mysql: mysql.unwrap_or_else(|| "/usr/bin/mariadb".into()), psql: format!("{prefix}/usr/bin/psql"), createdb: postgres("createdb"), dropdb: postgres("dropdb"),
-            sudo: if asks { vec!["sudo".into()] } else { Vec::new() }, mongo, ..Computer::default()
+            sudo: if asks { vec!["sudo".into()] } else { Vec::new() }, mongo,
         }
     }
     pub fn database(&mut self, words: &[&str]) -> Done {
