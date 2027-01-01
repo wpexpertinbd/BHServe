@@ -57,6 +57,11 @@ pub fn seen() {
 fn watched(seen: Option<Instant>) -> bool {
     seen.is_some_and(|t| t.elapsed() < LOOKED_AT * 3)
 }
+/// Disk and battery change slowly, and to ask for them is most of the work: on a Mac all disks are asked, and `pmset` is a
+/// program of its own. The tray menu on Linux does not tell when somebody looks, so they are never left out for long.
+fn slow_due(taken: Option<Duration>, looked_at: bool) -> bool {
+    taken.is_none_or(|t| t >= Duration::from_secs(if looked_at { 30 } else { 5 * 60 }))
+}
 /// Until the next sample is due.
 fn rest() {
     let Ok(seen) = SEEN.lock() else { return std::thread::sleep(LOOKED_AT) };
@@ -94,8 +99,7 @@ pub fn start(on_sample: impl Fn(&Metrics) + Send + 'static) {
                 down = (rx as f64 / secs) as u64;
                 up = (tx as f64 / secs) as u64;
             }
-            // Disk and battery change slowly; every 30 s is plenty (pmset is a process spawn).
-            if slow_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            if slow_due(slow_at.map(|t| t.elapsed()), SEEN.lock().is_ok_and(|s| watched(*s))) {
                 slow_at = Some(Instant::now());
                 match disks.as_mut() {
                     Some(d) => d.refresh(true),
@@ -238,6 +242,14 @@ mod tests {
         let t = " -InternalBattery-0 (id=1)\t80%; AC attached; not charging present: true";
         assert_eq!(parse_pmset(t).unwrap().state, "plugged");
         assert!(parse_pmset("Now drawing from 'AC Power'\n").is_none());
+    }
+
+    #[test]
+    fn disk_and_battery_are_rarely_asked_for() {
+        let s = |s| Some(Duration::from_secs(s));
+        assert!(slow_due(None, false) && slow_due(None, true));
+        assert!(!slow_due(s(29), true) && slow_due(s(30), true));
+        assert!(!slow_due(s(299), false) && slow_due(s(300), false));
     }
 
     #[test]

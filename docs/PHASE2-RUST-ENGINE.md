@@ -417,7 +417,8 @@ Measured on a Mac with 8 PHP versions, after two days of work: 5.5 GB for the se
   such mode.
 - **nginx**: 4 workers, not one for every processor core. On Windows 1: only one works there.
 - **The app** reads the computer's usage every 2 s only while the Dashboard is open or the mouse is at the tray icon, else
-  every 15 s.
+  every 15 s. Disk and battery: every 30 s, else every 5 minutes. On a Mac the disks are nearly all of this work (26 to 41 ms,
+  the rest 2 ms).
 - **MariaDB with the fast dev database** (macOS): it never gives back memory by itself. After 10 minutes without work the app
   makes its cache 256 MB, and its full size again within seconds of work (`db_rest.rs`). Work is the server's processor time,
   so nobody has to ask it. Only Homebrew's own server, and only a size we have set: `run/db-rest` says which small size is
