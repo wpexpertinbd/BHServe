@@ -74,7 +74,7 @@ cat > "$PKGTMP/res/welcome.html" <<HTML
     <li><b>phpMyAdmin · Adminer · Mailpit</b>, trusted <b>HTTPS</b> + <code>*.test</code> domains</li>
     <li>One-click <b>WordPress / PHP</b> sites with auto database</li>
   </ul>
-  <div class="free">100% free &amp; open-source — built with ❤️ by <b>BiswasHost</b> (Benjamin Biswas).</div>
+  <div class="free">100% free &amp; open-source — built with ❤️ by <b>BiswasHost</b>.</div>
 </body></html>
 HTML
 
