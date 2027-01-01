@@ -23,7 +23,12 @@ if (-not $Side) {
     $old = @(Import-Clixml "$Work\old.xml"); $new = @(Import-Clixml "$Work\new.xml"); $bad = 0
     # The old list has the PHP of the settings a second time, without its number, and fnm, which it downloads to say that there
     # is no Node.
-    function Get-Text($a) { if ($a.Step -cmatch "^(status|site list)$") { ($a.Said -split "`n" | Where-Object { $_ -notmatch "^\s+\S+\s+(php|fnm)\s+installed" }) -join "`n" } else { $a.Said } }
+    # npm and pip write beside BHServe, on a stream of their own: the lines count, not their order.
+    function Get-Text($a) {
+        if ($a.Step -cmatch "^(status|site list)$") { return ($a.Said -split "`n" | Where-Object { $_ -notmatch "^\s+\S+\s+(php|fnm)\s+installed" }) -join "`n" }
+        if ($a.Step -cmatch "^(nodesite npm|pysite pip) ") { return ($a.Said -split "`n" | Sort-Object -CaseSensitive) -join "`n" }
+        $a.Said
+    }
     for ($i = 0; $i -lt $old.Count; $i++) {
         $a = $old[$i]; $n = $new[$i]; $wrong = @()
         if ($a.Code -ne $n.Code) { $wrong += "exit $($a.Code) / $($n.Code)" }
