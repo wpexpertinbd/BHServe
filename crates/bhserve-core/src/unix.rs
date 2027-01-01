@@ -132,6 +132,12 @@ struct Packages {
     dpkg: Vec<String>,
 }
 
+/// Homebrew's folder.
+#[cfg(target_os = "macos")]
+pub fn package_folder() -> PathBuf {
+    Packages::detect().prefix
+}
+
 impl Packages {
     fn detect() -> Packages {
         if !MAC {

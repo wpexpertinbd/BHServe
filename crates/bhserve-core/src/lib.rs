@@ -19,6 +19,8 @@ mod commands;
 mod db;
 #[cfg(unix)]
 mod db_commands;
+#[cfg(target_os = "macos")]
+mod db_rest;
 mod db_rules;
 mod fetch;
 mod files;
@@ -109,6 +111,8 @@ mod win_words;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub use db_rest::{wake as wake_database, DatabaseRest};
 use serde_json::Value;
 use std::path::PathBuf;
 

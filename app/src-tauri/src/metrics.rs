@@ -1,8 +1,9 @@
 //! Live system usage (CPU, memory, system disk, battery) for the Dashboard cards and the tray menu.
-//! One background thread samples every 2 s; the page reads the latest sample, never samples itself.
+//! One background thread samples every 2 s while somebody looks, else every 15 s; the page reads the latest sample,
+//! never samples itself.
 
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, Networks, System};
 
@@ -38,6 +39,34 @@ pub fn latest() -> Metrics {
     LATEST.lock().ok().and_then(|m| m.clone()).unwrap_or_default()
 }
 
+const LOOKED_AT: Duration = Duration::from_secs(2);
+const NOBODY_LOOKS: Duration = Duration::from_secs(15);
+/// When the numbers were last shown to somebody: the open Dashboard, or the mouse at the tray icon.
+static SEEN: Mutex<Option<Instant>> = Mutex::new(None);
+static LOOKS: Condvar = Condvar::new();
+
+/// Somebody looks at the numbers now. The sampler, when it was resting, takes a new one at once.
+pub fn seen() {
+    let Ok(mut s) = SEEN.lock() else { return };
+    if watched(s.replace(Instant::now())) {
+        return;
+    }
+    LOOKS.notify_all();
+}
+/// The Dashboard asks every 2 s: after three times without, it is closed.
+fn watched(seen: Option<Instant>) -> bool {
+    seen.is_some_and(|t| t.elapsed() < LOOKED_AT * 3)
+}
+/// Until the next sample is due.
+fn rest() {
+    let Ok(seen) = SEEN.lock() else { return std::thread::sleep(LOOKED_AT) };
+    if watched(*seen) {
+        drop(seen);
+        return std::thread::sleep(LOOKED_AT);
+    }
+    drop(LOOKS.wait_timeout_while(seen, NOBODY_LOOKS, |s| !watched(*s)));
+}
+
 /// Starts the sampler. `on_sample` runs after every sample (the tray menu refresh).
 pub fn start(on_sample: impl Fn(&Metrics) + Send + 'static) {
     std::thread::spawn(move || {
@@ -50,8 +79,9 @@ pub fn start(on_sample: impl Fn(&Metrics) + Send + 'static) {
         let mut slow_at: Option<Instant> = None;
         let mut nets = Networks::new_with_refreshed_list().ok();
         let mut net_at = Instant::now();
+        // The first one soon: until then there are no numbers at all.
+        std::thread::sleep(LOOKED_AT);
         loop {
-            std::thread::sleep(Duration::from_secs(2));
             sys.refresh_cpu_usage();
             sys.refresh_memory();
             let (mut down, mut up) = (0u64, 0u64);
@@ -94,6 +124,7 @@ pub fn start(on_sample: impl Fn(&Metrics) + Send + 'static) {
                 *l = Some(m.clone());
             }
             on_sample(&m);
+            rest();
         }
     });
 }

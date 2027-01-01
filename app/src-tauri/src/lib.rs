@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod admin;
+#[cfg(target_os = "macos")]
+mod db_rest;
 mod engine;
 mod host;
 mod listen;
@@ -140,6 +142,8 @@ pub fn run() {
         .setup(|app| {
             let _ = ENGINE.set(Engine::locate(app.path().resource_dir().ok()));
             build_tray(app.handle())?;
+            #[cfg(target_os = "macos")]
+            db_rest::start();
             // Menu-bar / tray resident: a login launch stays hidden. macOS + Linux start-at-login
             // pass `--background`; the Windows Run key (kept from the WinUI app) passes `--tray`.
             let hidden = std::env::args().any(|a| a == "--background" || a == "--tray");
@@ -183,6 +187,8 @@ pub fn run() {
         if let tauri::RunEvent::Exit = ev {
             #[cfg(windows)]
             win::on_exit();
+            #[cfg(target_os = "macos")]
+            db_rest::on_exit();
             replaced::on_exit();
         }
         let _ = (handle, ev);
@@ -462,6 +468,7 @@ fn tray_links(app: tauri::AppHandle, links: Vec<TrayLink>) {
 /// Latest CPU / memory / disk / battery sample for the Dashboard cards.
 #[tauri::command]
 fn system_metrics() -> metrics::Metrics {
+    metrics::seen();
     metrics::latest()
 }
 
@@ -478,6 +485,8 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .tooltip("BHServe")
         .menu(&menu)
         .show_menu_on_left_click(true)
+        // The mouse at the icon: new numbers, before the menu is open. (Linux tells nothing about the mouse there.)
+        .on_tray_icon_event(|_, _| metrics::seen())
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             "open" => show_main(app),
             "quit" => app.exit(0),

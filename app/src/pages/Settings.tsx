@@ -153,7 +153,7 @@ export default function Settings({ openSetup }: { openSetup(): void }) {
       {s.snap?.dbfastSupported && (
         <Section title="Database">
           <Toggle label="Fast dev database (MariaDB)" on={!!s.snap?.dbfast} disabled={s.busy} onChange={dbFast} />
-          <Help>Much faster for big test suites and migrations: commits are written to disk about once a second, and more memory is used for caching. After a crash or power loss, roughly the last second of writes can be lost. Turning it on or off restarts MariaDB.</Help>
+          <Help>Much faster for big test suites and migrations: commits are written to disk about once a second, and up to 2 GB of memory is used for caching. BHServe frees most of it after 10 minutes without work, and gives it back when work starts. After a crash or power loss, roughly the last second of writes can be lost. Turning it on or off restarts MariaDB.</Help>
         </Section>
       )}
 

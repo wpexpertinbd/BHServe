@@ -21,15 +21,18 @@ interface Metrics {
   battery: { percent: number; state: string } | null; netDown: number; netUp: number; uptime: number; ready: boolean;
 }
 
-/** Latest usage sample from the app's sampler (every 2 s); polled only while the Dashboard is open. */
+/** Latest usage sample from the app's sampler; asked for only while the Dashboard can be seen (the sampler rests else). */
 function useMetrics(): Metrics | null {
   const [m, setM] = useState<Metrics | null>(null);
   useEffect(() => {
     let live = true;
-    const tick = () => invoke<Metrics>("system_metrics").then((x) => live && setM(x)).catch(() => undefined);
-    void tick();
+    const tick = () => {
+      if (!document.hidden) void invoke<Metrics>("system_metrics").then((x) => live && setM(x)).catch(() => undefined);
+    };
+    tick();
     const t = window.setInterval(tick, 2000);
-    return () => { live = false; window.clearInterval(t); };
+    document.addEventListener("visibilitychange", tick);
+    return () => { live = false; window.clearInterval(t); document.removeEventListener("visibilitychange", tick); };
   }, []);
   return m;
 }

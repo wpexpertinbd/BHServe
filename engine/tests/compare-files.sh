@@ -35,7 +35,7 @@ for d in shop ap app; do : > "$BHSERVE_HOME/certs/$d.test.pem"; : > "$BHSERVE_HO
 JOBS=(); K=0
 # Everything below a folder: kind and rights, name, content. Not what the old one is not asked to do here: PHP's and
 # Apache's own files (programs.sh, servers.sh), root's password before the last change (careful.sh), and the traces of the
-# stand-ins.
+# stand-ins. nginx has 4 workers since 3.0.2, before that one for every processor core: a wanted difference.
 cat > "$T/all.py" <<'PY_'
 import os, sys, stat
 top = sys.argv[1].encode(); out = sys.stdout.buffer; skip = (b'.computer', b'.bhserve/php', b'.bhserve/apache/httpd.conf', b'.bhserve/apache/default', b'.bhserve/restarts', b'.bhserve/tasks', b'.bhserve/engine.log', b'.bhserve/config/db-root.other')
@@ -43,7 +43,7 @@ def show(path, name):
     if name in skip or b'/php-sessions-' in name: return
     s = os.lstat(path); out.write(b'%s %s\n' % (stat.filemode(s.st_mode).encode(), name))
     if stat.S_ISLNK(s.st_mode): out.write(os.readlink(path) + b'\n')
-    elif stat.S_ISREG(s.st_mode): out.write(open(path, 'rb').read() + b'\n')
+    elif stat.S_ISREG(s.st_mode): out.write(open(path, 'rb').read().replace(b'worker_processes auto;', b'worker_processes 4;') + b'\n')
     elif stat.S_ISDIR(s.st_mode):
         for n in sorted(os.listdir(path)): show(path + b'/' + n, (name + b'/' if name else b'') + n)
 show(top, b'')

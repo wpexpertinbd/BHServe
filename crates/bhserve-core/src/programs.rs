@@ -282,7 +282,7 @@ impl Run<'_> {
         // php.ini was edited since: which of our defaults still apply?
         let fresh = files::text(&conf).is_some_and(|t| {
             let mail = t.lines().find_map(|l| l.strip_prefix("php_admin_value[sendmail_path] = ")?.split(' ').next()).unwrap_or_default();
-            ["mysqli.default_socket", "session.save_path", DEFAULTS_NOTE].iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
+            ["mysqli.default_socket", "session.save_path", "pm.process_idle_timeout", DEFAULTS_NOTE].iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
         });
         if let Some(pid) = self.php_pid(key) {
             if fresh || !may_signal(pid) {
@@ -460,11 +460,11 @@ listen = {home}/run/php-{label}.sock
 listen.owner = {user}
 listen.group = {group}
 listen.mode = 0660
-pm = dynamic
+; A worker starts with the first request and ends after 20 s without one, so a PHP nobody uses takes almost no memory.
+; (What is compiled already stays in memory: it belongs to the master process.)
+pm = ondemand
 pm.max_children = 12
-pm.start_servers = 2
-pm.min_spare_servers = 1
-pm.max_spare_servers = 4
+pm.process_idle_timeout = 20s
 pm.max_requests = 500
 php_admin_value[error_log] = {home}/logs/php-{label}.error.log
 php_admin_flag[log_errors] = on

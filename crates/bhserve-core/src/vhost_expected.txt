@@ -255,7 +255,7 @@ server {
 # If the master has to run as root (to bind :80/:443), workers drop to the invoking user so
 # they can read the user-owned PHP-FPM sockets and mkcert keys (else 502 / TLS fail).
 user me staff;
-worker_processes auto;
+worker_processes 4;
 worker_rlimit_nofile 65535;
 error_log @HOME@/logs/nginx-error.log;
 pid @HOME@/run/nginx.pid;
@@ -541,7 +541,7 @@ server {
 # If the master has to run as root (to bind :80/:443), workers drop to the invoking user so
 # they can read the user-owned PHP-FPM sockets and mkcert keys (else 502 / TLS fail).
 user me staff;
-worker_processes auto;
+worker_processes 4;
 worker_rlimit_nofile 65535;
 error_log @HOME@/logs/nginx-error.log;
 pid @HOME@/run/nginx.pid;
@@ -827,7 +827,7 @@ server {
 # If the master has to run as root (to bind :80/:443), workers drop to the invoking user so
 # they can read the user-owned PHP-FPM sockets and mkcert keys (else 502 / TLS fail).
 user me staff;
-worker_processes auto;
+worker_processes 4;
 worker_rlimit_nofile 65535;
 error_log @HOME@/logs/nginx-error.log;
 pid @HOME@/run/nginx.pid;

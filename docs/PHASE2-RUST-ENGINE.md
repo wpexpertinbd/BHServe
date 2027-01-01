@@ -407,6 +407,20 @@ service that does not come back after a cancelled shutdown is not told; I29 the 
 too; I30 autostart of other Windows users stays after an uninstall; I31 a home folder that is not named `.bhserve` when the
 Linux package is removed.
 
+### 3.0.2: less memory and processor time while idle
+
+Measured on a Mac with 8 PHP versions, after two days of work: 5.5 GB for the servers and our apps, 3.1 GB of it MariaDB, 0.8 GB PHP.
+
+- **PHP** (macOS, Linux): `pm = ondemand`. A worker ends after 20 s without a request; before, up to 4 stayed for ever, with 90
+  to 170 MB each after a Laravel page. The first request after that takes as long as before (1 ms). An older settings file is
+  written again at the next start, and a PHP that runs with it starts again then. Windows' `php-cgi` has no such mode.
+- **nginx**: 4 workers, not one for every processor core. On Windows 1: only one works there.
+- **The app** reads the computer's usage every 2 s only while the Dashboard is open or the mouse is at the tray icon, else
+  every 15 s.
+- **MariaDB with the fast dev database** (macOS): it never gives back memory by itself. After 10 minutes without work the app
+  makes its cache 256 MB, and its full size again within 5 s of work (`db_rest.rs`). Work is the server's processor time, so
+  nobody has to ask it. Only the server at this computer's own socket, and only a size we have set. Test: `macos/tests/db-rest.sh`.
+
 ### 3.0.1: the 12 points
 
 Released 2027-01-01 for macOS, Windows and Linux (commit `c90102d`). After the release: `bhserve self-update` on Ubuntu from
