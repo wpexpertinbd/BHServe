@@ -121,6 +121,8 @@ function Get-Files {
 }
 function Get-Page($scheme, $name) {
     $port = (Get-Content "$h\config\bhserve.json" -Raw | ConvertFrom-Json)."${scheme}_port"; $page = "$Work\$Side\page.txt"
+    # After a change nginx's old worker still answers for a moment: 0.1 s with one worker, longer with more.
+    Start-Sleep -Milliseconds 1500
     # nginx for Windows can refuse a connection for a moment while it reads its settings again: 000 is no answer yet.
     foreach ($try in 1..8) {
         Remove-Item $page -ErrorAction SilentlyContinue
