@@ -117,9 +117,10 @@ impl DatabaseRest {
 
     /// The app ends, and nobody will be there to wake the database: all its memory back. What does not work in time is
     /// done when the app runs again, or when the server starts the next time.
-    pub fn wake(&mut self, limit: Duration) {
+    pub fn wake(&mut self, worked: Worked, limit: Duration) {
         if let Some(s) = self.server.take().filter(|s| matches!(s.state, State::Small { .. })) {
-            if change(&s, SMALL, s.full, limit) {
+            // A server that started since then has its size from its own settings.
+            if worked(s.pid).is_some_and(|(started, _)| started == s.started) && change(&s, SMALL, s.full, limit) {
                 self.forget();
             }
         }
@@ -128,12 +129,15 @@ impl DatabaseRest {
     fn watch(&self, mut s: Server, worked: Worked) -> (Option<Server>, Option<Duration>) {
         // Another start time: the number belongs to another program now.
         let Some((_, now)) = worked(s.pid).filter(|(started, _)| *started == s.started) else {
-            self.forget();
             return (None, None);
         };
         // `db fast off`, or another size there.
         if full_here() != Some(s.full) {
             if matches!(s.state, State::Small { .. }) && !change(&s, SMALL, s.full, LIMIT) {
+                // root can have another password by now.
+                if let Some((login, _)) = self.login() {
+                    s.login = login;
+                }
                 return (Some(s), Some(NOT_THERE));
             }
             self.forget();
@@ -172,14 +176,20 @@ impl DatabaseRest {
         self.ours(full, worked).ok_or(NOT_OURS)
     }
 
-    fn ours(&self, full: u64, worked: Worked) -> Option<Server> {
+    /// The first login that may change the size, and what the server says to it.
+    fn login(&self) -> Option<(Login, String)> {
         let root = |password| Login { user: "root".into(), password };
         let saved = [db::password_file(&self.ctx.home), db::other_password_file(&self.ctx.home)].map(|f| files::text(f).filter(|p| !p.is_empty()).map(root));
         let own = Login { user: output_of("id", &["-un"]).trim().into(), password: String::new() };
         let mut logins = std::iter::once(own).chain(saved.into_iter().flatten()).chain([root(String::new())]);
-        // From mysql.user: a server can let anybody in who then may do nothing (an anonymous user).
-        let sql = "SELECT @@GLOBAL.innodb_buffer_pool_size, @@GLOBAL.pid_file, @@GLOBAL.datadir FROM mysql.user LIMIT 1";
-        let (login, said) = logins.find_map(|l| ask_server(&l, sql, LIMIT).map(|said| (l, said)))?;
+        // A server can let anybody in who then may do nothing (an anonymous user), or only look.
+        let sql = "SELECT @@GLOBAL.innodb_buffer_pool_size, @@GLOBAL.pid_file, @@GLOBAL.datadir FROM mysql.user \
+                   WHERE CONCAT(User,'@',Host)=CURRENT_USER() AND Super_priv='Y'";
+        logins.find_map(|l| ask_server(&l, sql, LIMIT).filter(|said| !said.is_empty()).map(|said| (l, said)))
+    }
+
+    fn ours(&self, full: u64, worked: Worked) -> Option<Server> {
+        let (login, said) = self.login()?;
         let mut said = said.trim_end_matches('\n').splitn(3, '\t');
         let (size, pid_file, folder) = (said.next()?.parse::<u64>().ok()?, said.next()?, said.next()?);
         if Path::new(folder) != data_folder() {
@@ -257,10 +267,9 @@ fn change(s: &Server, from: u64, to: u64, limit: Duration) -> bool {
     let folder: String = data_folder().as_os_str().as_bytes().iter().map(|b| format!("{b:02X}")).collect();
     let (from, to) = (from * MB, to * MB);
     let sql = format!(
-        "IF @@GLOBAL.innodb_buffer_pool_size={from} AND CAST(TRIM(TRAILING '/' FROM @@GLOBAL.datadir) AS BINARY)=X'{folder}' THEN SET GLOBAL innodb_buffer_pool_size={to}; END IF//\
-         SELECT @@GLOBAL.innodb_buffer_pool_size//"
+        "IF @@GLOBAL.innodb_buffer_pool_size={from} AND CAST(TRIM(TRAILING '/' FROM @@GLOBAL.datadir) AS BINARY)=X'{folder}' THEN SET GLOBAL innodb_buffer_pool_size={to}; SELECT 'changed'; END IF//"
     );
-    ask_server(&s.login, &sql, limit).is_some_and(|said| said.trim() == to.to_string())
+    ask_server(&s.login, &sql, limit).is_some_and(|said| said.trim() == "changed")
 }
 
 #[cfg(test)]

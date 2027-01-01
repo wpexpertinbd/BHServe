@@ -3,7 +3,7 @@
 # this test's own in a folder of its own: the user's databases are never asked. About a minute. Needs Homebrew's mariadb.
 set -u
 # Nothing of these may lead the test's own questions to another server.
-unset MYSQL_HOST MARIADB_HOST MYSQL_TCP_PORT MYSQL_UNIX_PORT MYSQL_PWD
+PW=""; unset MYSQL_HOST MARIADB_HOST MYSQL_TCP_PORT MYSQL_UNIX_PORT MYSQL_PWD
 cd "$(dirname "$0")/../.." || exit 1
 B=${MARIADB:-$(brew --prefix mariadb)}
 T=$(mktemp -d "${TMPDIR:-/tmp}/bhrest.XXXXXX") || exit 1
@@ -71,6 +71,9 @@ mv "$FAST" "$FAST.off"; look 2 60 > "$T/out"; ok "the small size is ours only wi
 q "set global innodb_buffer_pool_size=256*1048576"
 (q "select count(distinct h) from t.b; select count(distinct h) from t.b" >/dev/null) & look 4 60 > "$T/out"; wait $!
 ok "256 MB of the user's own stay, also with work" "$(size)" 256
+q "set global innodb_buffer_pool_size=1024*1048576"
+(sleep 2; q "set global innodb_buffer_pool_size=256*1048576") & look 7 3 BHSERVE_TEST_WAKE=1 > "$T/out"; wait $!
+ok "also when they come while it watches, and at the end of the app" "$(size) $(grep -c rests=true "$T/out")" "256 0"
 q "set global innodb_buffer_pool_size=640*1048576"
 look 5 2 > "$T/out"; ok "another size of the user's own stays" "$(size)" 640
 q "set global innodb_buffer_pool_size=1024*1048576"

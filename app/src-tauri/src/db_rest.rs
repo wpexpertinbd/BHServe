@@ -39,8 +39,8 @@ pub fn on_exit() {
     let until = Instant::now() + Duration::from_secs(1);
     loop {
         if let Ok(mut r) = REST.try_lock() {
-            if let Some(rest) = r.as_mut() {
-                rest.wake(Duration::from_secs(1));
+            if let (Some(rest), Ok(mut sys)) = (r.as_mut(), System::new()) {
+                rest.wake(&mut |pid| worked(&mut sys, pid), Duration::from_secs(1));
             }
             return;
         }
@@ -84,7 +84,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(1));
         }
         if std::env::var_os("BHSERVE_TEST_WAKE").is_some() {
-            rest.wake(Duration::from_secs(5));
+            rest.wake(&mut |pid| worked(&mut sys, pid), Duration::from_secs(5));
         }
     }
 }
