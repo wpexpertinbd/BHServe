@@ -321,7 +321,9 @@ jobs:
           foreach ($t in @("pma", "phpmyadmin"), @("adminer", "adminer")) {
             foreach ($v in "install", "update") {
               & $cli $t[0] $v; if ($LASTEXITCODE -ne 0) { throw "$($t[0]) $v" }
-              $code = curl.exe -sSL --ssl-no-revoke -m 30 -o NUL -w "%{http_code}" "https://$($t[1]).test/"; if ($code -ne "200") { throw "$($t[1]) after ${v}: $code" }
+              # With a place for cookies, like a browser: phpMyAdmin keeps its login in one.
+              $page = "$env:TEMP\opened.html"; $code = curl.exe -sSL --ssl-no-revoke -m 30 -c "$env:TEMP\opened-$v.txt" -o $page -w "%{http_code}" "https://$($t[1]).test/"; if ($code -ne "200") { throw "$($t[1]) after ${v}: $code" }
+              if ($t[0] -eq "pma" -and -not (Select-String $page -Pattern "server_databases|route=/server/databases" -Quiet)) { throw "phpMyAdmin is not logged in after $v" }
               if ($t[0] -eq "adminer") {
                 foreach ($l in @("https://adminer.test", "server", "root"), @("https://adminer.test", "pgsql", "postgres"), @("https://adminer.test", "mongo", ""), @("http://127.0.0.1", "server", "root", "evil.example")) {
                   & "C:\Program Files\Git\bin\bash.exe" linux/tests/adminer-login.sh @l; if ($LASTEXITCODE -ne 0) { throw "adminer login after ${v}: $l" }

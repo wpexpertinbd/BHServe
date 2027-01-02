@@ -31,6 +31,13 @@ if (-not $Side) {
     }
     for ($i = 0; $i -lt $old.Count; $i++) {
         $a = $old[$i]; $n = $new[$i]; $wrong = @()
+        # Since 3.0.3 phpMyAdmin logs in by itself: two more files, and it leads to one of them instead of showing its form.
+        # Both have to be there. What its form left in phpMyAdmin's tmp folder is not there either.
+        if ($n.Step -ceq "GET phpmyadmin.test") {
+            if ($n.Said -cne "302 another page" -or -not $n.Files["\www\phpmyadmin\bhserve-signon.php"] -or -not $n.Files["\www\phpmyadmin\bhserve-logout.php"]) { $wrong += "phpMyAdmin has no automatic login" }
+            $a.Said = $n.Said
+        }
+        foreach ($x in $a, $n) { foreach ($f in @($x.Files.Keys) -match "^\\www\\phpmyadmin\\(bhserve-(signon|logout)\.php|tmp(\\.*)?)$") { $x.Files.Remove($f) } }
         if ($a.Code -ne $n.Code) { $wrong += "exit $($a.Code) / $($n.Code)" }
         foreach ($f in @($a.Files.Keys) + @($n.Files.Keys) | Sort-Object -Unique) { if ("$($a.Files[$f])" -cne "$($n.Files[$f])") { $wrong += "file $f`n--- old`n$($a.Files[$f])`n--- new`n$($n.Files[$f])" } }
         # The old code does not wait for PHP (502) or for nginx's new settings (000) after a change.
