@@ -221,6 +221,19 @@ t "MongoDB database" usr db create shopm --engine mongodb
 t "it is in the list" bash -c "$(declare -f usr); $(declare -p E U H UIDN B); usr db list --json | grep -q 'shopm\",\"engine\":\"mongodb'"
 t "MongoDB's own databases are refused" not usr db create admin --engine mongodb
 t "Adminer logs in to MongoDB by itself" "$L" https://adminer.test mongo ""
+
+# PHP as an older BHServe left it: an update adds what sites need. PHP's server says itself what it loads.
+V="${K#php@}"; loads(){ local m x; m="$(php-fpm"$V" -m 2>&1)"; for x in "$@"; do grep -qix -- "$x" <<<"$m" || { echo "not loaded: $x"; echo "$m"; return 1; }; done; }
+t "(control) a new PHP has what sites need" loads curl gd intl mbstring mysqli pdo_mysql pgsql soap gmp bcmath zip "Zend OPcache" "the ionCube PHP Loader" mongodb
+DEBIAN_FRONTEND=noninteractive apt-get remove -y "php$V-soap" "php$V-gmp" "php$V-intl" > /dev/null 2>&1
+rm -f /etc/php/"$V"/{fpm,cli}/conf.d/00-bhserve-ioncube.ini; phpdismod -v "$V" mongodb
+for x in soap gmp intl "the ionCube PHP Loader" mongodb; do t "(control) $x is gone" not loads "$x"; done
+t "PHP updates" adm update "$K"
+cp /tmp/e2e.out /tmp/php-update.out
+t "and has all of it again" loads intl soap gmp "Zend OPcache" "the ionCube PHP Loader" mongodb
+t "it says what it added" grep -E "added for PHP $V: .*php$V-intl" /tmp/php-update.out
+t "the next update adds nothing" bash -c "$(declare -f adm); E=$E UIDN=$UIDN; adm update $K | tee /dev/stderr | grep -q 'is up to date' && ! adm update $K | grep -E 'added for|ionCube is on'"
+t "Adminer still logs in to MongoDB" "$L" https://adminer.test mongo ""
 [ $FAIL = 0 ] || { echo "--- PHP says"; dpkg-query -W "php*-mongodb" mongodb-org-server; tail -n 25 "$B"/logs/*php* "$B"/logs/*fpm* "$B"/logs/*adminer* /var/log/php*fpm*.log 2>/dev/null | cut -c1-300; tail -5 /var/log/mongodb/mongod.log | cut -c1-300; }
 t "Adminer updates" adm adminer update
 t "MongoDB login after the update" "$L" https://adminer.test mongo ""
