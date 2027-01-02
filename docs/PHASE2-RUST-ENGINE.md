@@ -409,6 +409,9 @@ Linux package is removed.
 
 ### 3.0.2: less memory and processor time while idle
 
+Released 2027-01-02 for macOS, Windows and Linux (commit `644ae9e`). After the release, on Ubuntu from 3.0.1: the published package
+comes down and its signature counts, one changed byte is refused, the right one is installed without a restart of the servers.
+
 Measured on a Mac with 8 PHP versions, after two days of work: 5.5 GB for the servers and our apps, 3.1 GB of it MariaDB, 0.8 GB PHP.
 
 - **PHP** (macOS, Linux): `pm = ondemand`. A worker ends after 20 s without a request; before, up to 4 stayed for ever, with 90
