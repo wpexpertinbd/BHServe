@@ -1,8 +1,9 @@
 //! PHP on Windows: what it needs before a start, ionCube, the MongoDB extension, and repairing workers without ionCube.
 
 use crate::change::Change;
+use crate::extensions::{complaint, is_list, is_loaded, without_library, NEEDED};
 use crate::win_get;
-use crate::win_processes::{ask, quiet, remove, wait_for};
+use crate::win_processes::{ask, remove, wait_for};
 use crate::win_rules::php_port;
 use crate::win_run::{make_folder, windows_folder, Done, Run};
 use crate::{fetch, files, win_ini};
@@ -15,6 +16,7 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 /// PHP can't be loaded without it, and Windows only says so in a window for every single try.
 const RUNTIME: &str = "vcruntime140.dll";
+pub const NO_LOADER: &str = "ionCube has no loader for PHP";
 /// UTF-8's mark, as the raw text has it.
 const MARK: &str = "\u{ef}\u{bb}\u{bf}";
 
@@ -87,8 +89,7 @@ impl Run {
             make_folder(Some(&sessions))?;
             let path = |p: &Path| p.to_string_lossy().into_owned();
             let folders = [("session.save_path", path(&sessions)), ("upload_tmp_dir", path(&tmp)), ("sys_temp_dir", path(&tmp))];
-            let has = |name: &str| ["php_", ""].iter().any(|p| folder.join("ext").join(format!("{p}{name}.dll")).is_file());
-            let new = win_ini::prepared(&text, &has, &folders, certificates.map(|c| path(&c)).as_deref(), &|p| Path::new(p).exists());
+            let new = win_ini::prepared(&text, &|name| has_file(&exe, name), &folders, certificates.map(|c| path(&c)).as_deref(), &|p| Path::new(p).exists());
             self.save_ini(&ini, &text, &new)
         });
         if let Err(why) = done {
@@ -128,7 +129,7 @@ impl Run {
         for version in self.php_versions() {
             let exe = self.installed_php(&version)?;
             let named = !self.loaders(&version).is_empty();
-            let mut c = quiet(&exe.with_file_name("php.exe"));
+            let mut c = self.php_command(&exe.with_file_name("php.exe"), &version);
             c.arg("-v");
             // Its complaints also have the name in them.
             let loaded = ask(c, "", Duration::from_secs(60)).text().contains("ionCube PHP Loader");
@@ -155,20 +156,34 @@ impl Run {
     }
     /// Get the loader when it is not there, and switch it on. Nothing of PHP is held up while it is downloaded.
     pub fn ioncube(&mut self, version: &str) -> Done {
-        self.installed_php(version)?;
+        let exe = self.installed_php(version)?;
         let compiler = compiler(version);
         self.unlock();
+        if version == "8.0" {
+            return Err(format!("{NO_LOADER} {version}")); // its makers left this one out: no download can bring it
+        }
         if self.loader_file(version).is_none() {
             win_get::ioncube_loaders(&self.m.home, compiler).map_err(|e| format!("the ionCube loader could not be downloaded ({compiler}): {e}"))?;
         }
-        let file = self.loader_file(version).ok_or_else(|| format!("ionCube has no loader for PHP {version}"))?;
+        let file = self.loader_file(version).ok_or_else(|| format!("{NO_LOADER} {version}"))?;
         // An update of this PHP takes its php.ini along: not while we change it.
         let _one = win_get::one(&self.m.home, &format!("php-{version}"))?;
         self.lock()?;
         let (ini, text) = self.read_ini(version)?;
-        save(&ini, &win_ini::with_loader(&text, &file.to_string_lossy()))?;
+        let new = win_ini::with_loader(&text, &file.to_string_lossy());
+        save(&ini, &new)?;
         // How older versions did it. It is read after OPcache, and the loader then refuses to work.
-        remove(&self.home("php/conf.d").join(version).join("00-ioncube.ini"));
+        let old = self.home("php/conf.d").join(version).join("00-ioncube.ini");
+        if let Ok(bytes) = files::bytes(&old) {
+            let rest = without_library(&win_ini::raw(&bytes), "ioncube_loader");
+            if rest.trim().is_empty() { remove(&old) } else { save(&old, &rest)? }
+        }
+        if let Err(why) = self.loads(&exe, version, "ioncube") {
+            if files::bytes(&ini).is_ok_and(|b| b == win_ini::bytes(&new)) {
+                save(&ini, &text)?;
+            }
+            return Err(format!("PHP {version} can't load ionCube: {why}"));
+        }
         self.report.ok(format!("ionCube enabled for php {version}: {}", file.display()));
         Ok(if self.php_again(version)? { format!("php-cgi {version} reloaded with ionCube") } else { format!("php {version} loads it at its next start") })
     }
@@ -255,34 +270,100 @@ impl Run {
         let (ini, text) = self.read_ini(version)?;
         let done = format!("PHP {version} can use MongoDB");
         // Asked, not only read: the line can name a file that is gone.
-        let loaded = || {
-            let mut c = quiet(&exe.with_file_name("php.exe"));
-            c.arg("-m");
-            let said = ask(c, "", Duration::from_secs(60));
-            if said.good && said.out.lines().any(|l| l.trim().eq_ignore_ascii_case("mongodb")) { Ok(()) } else { Err(said.text().chars().take(500).collect::<String>()) }
-        };
-        if library.is_file() && win_ini::has_extension(&text, "mongodb") && loaded().is_ok() {
+        if library.is_file() && win_ini::has_extension(&text, "mongodb") && is_loaded(&self.modules(&exe, version, &[]), "mongodb") {
             return Ok(done);
         }
         let (_, file, sum) = MONGODB.iter().find(|(v, ..)| *v == version).ok_or_else(|| format!("PHP's MongoDB extension needs PHP 8.1 or newer (this is {version})"))?;
-        if !library.is_file() {
-            win_get::php_mongodb(&self.m.home, file, sum, &library, &format!("php-mongodb-{version}"))?;
+        // One that is there can be damaged, or is from another build: then it does not help to keep it.
+        if !library.is_file() || !is_loaded(&self.modules(&exe, version, &["-d", "extension=mongodb"]), "mongodb") {
+            win_get::php_mongodb(&self.m.home, file, sum, &library, &format!("php-mongodb-{version}"))
+                .map_err(|e| format!("PHP {version} did not get its MongoDB extension: {e}"))?;
         }
         self.lock()?;
         let (_, text) = self.read_ini(version)?;
         let new = if win_ini::has_extension(&text, "mongodb") { text.clone() } else { win_ini::with_extension(&text, "mongodb") };
         self.save_ini(&ini, &text, &new)?;
-        if let Err(why) = loaded() {
+        if let Err(why) = self.loads(&exe, version, "mongodb") {
             // Never leave a PHP that complains at every start. What the user wrote in the meantime stays.
             if new != text && files::bytes(&ini).is_ok_and(|b| b == win_ini::bytes(&new)) {
                 save(&ini, &text)?;
             }
-            return Err(format!("PHP {version} can't load the MongoDB extension (see its line in {}):\n{why}", ini.display()));
+            return Err(format!("PHP {version} can't load the MongoDB extension: {why} ({})", library.display()));
         }
-        self.report.ok(&done);
         self.php_again(version)?;
         Ok(done)
     }
+    /// Is there a MongoDB extension for this version?
+    pub fn mongodb_for(version: &str) -> bool {
+        MONGODB.iter().any(|(v, ..)| *v == version)
+    }
+
+    // ── extensions ──────────────────────────────────────────────────────────
+
+    /// What `php -m` says, asked with the settings the workers have. Its complaints are in it too.
+    pub fn modules(&self, exe: &Path, version: &str, more: &[&str]) -> String {
+        let mut c = self.php_command(&exe.with_file_name("php.exe"), version);
+        c.args(["-d", "display_errors=1", "-d", "display_startup_errors=1", "-d", "html_errors=0"]).args(more).arg("-m");
+        ask(c, "", Duration::from_secs(60)).text()
+    }
+    /// Does PHP load it? If not: why. A virus scanner can hold a file that has just come for a moment.
+    fn loads(&self, exe: &Path, version: &str, name: &str) -> Result<(), String> {
+        let mut said = self.modules(exe, version, &[]);
+        for _ in 0..2 {
+            if !is_loaded(&said, name) {
+                std::thread::sleep(Duration::from_secs(2));
+                said = self.modules(exe, version, &[]);
+            }
+        }
+        if is_loaded(&said, name) { Ok(()) } else { Err(complaint(&said, name)) }
+    }
+
+    /// What sites need and this PHP has, but did not load: on. PHP is asked afterwards, and what it can't load goes off
+    /// again: never leave a PHP that complains at every start.
+    pub fn php_extensions(&mut self, version: &str) -> Done {
+        let exe = self.installed_php(version)?;
+        self.unlock();
+        let _one = win_get::one(&self.m.home, &format!("php-{version}"))?;
+        self.lock()?;
+        let (ini, first) = self.read_ini(version)?;
+        let before = self.modules(&exe, version, &[]);
+        if !is_list(&before) {
+            return Err(format!("PHP {version} can't say which extensions it has: {}", complaint(&before, "")));
+        }
+        // A first start switches some on too, without asking PHP: here, so that they can go off again and stay off.
+        self.php_prepare(version)?;
+        let (_, text) = self.read_ini(version)?;
+        let missing = |name: &str| has_file(&exe, name) && !is_loaded(&before, name);
+        let new = win_ini::with_needed(&text, &missing);
+        self.save_ini(&ini, &text, &new)?;
+        let said = if new == first { before.clone() } else { self.modules(&exe, version, &[]) };
+        let all = || NEEDED.into_iter().chain(["opcache"]);
+        let (good, bad): (Vec<&str>, Vec<&str>) = all().filter(|n| missing(n)).partition(|n| is_loaded(&said, n));
+        // One that was on before is the user's. A PHP that does not run at all does not say which one it was.
+        let off: Vec<&str> = if is_list(&said) { bad.clone() } else { all().collect() };
+        let back = off.into_iter().filter(|n| !win_ini::is_on(&first, n)).fold(new.clone(), |t, n| win_ini::without_extension(&t, n));
+        if back != new && files::bytes(&ini).is_ok_and(|b| b == win_ini::bytes(&new)) {
+            save(&ini, &back)?;
+        }
+        for name in &bad {
+            self.report.warn(format!("PHP {version} can't load {name}: {}", complaint(&said, name)));
+        }
+        // gd was gd2 up to PHP 7.
+        let gone: Vec<&str> = NEEDED.into_iter().filter(|n| *n != "gd2" && !is_loaded(&said, n) && !has_file(&exe, n) && !(*n == "gd" && has_file(&exe, "gd2"))).collect();
+        if !gone.is_empty() {
+            self.report.warn(format!("PHP {version} has no file for: {} — click Update / reinstall for it", gone.join(", ")));
+        }
+        if good.is_empty() {
+            return Ok(format!("PHP {version} has {} extensions sites need", if bad.is_empty() && gone.is_empty() { "all the" } else { "the other" }));
+        }
+        self.php_again(version)?;
+        Ok(format!("PHP {version} has more extensions now: {}", good.join(", ")))
+    }
+}
+
+/// Did PHP come with a file for this extension?
+fn has_file(exe: &Path, name: &str) -> bool {
+    ["php_", ""].iter().any(|p| exe.with_file_name("ext").join(format!("{p}{name}.dll")).is_file())
 }
 
 /// `text` is a raw one, see [`win_ini`].

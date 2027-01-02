@@ -22,6 +22,7 @@ mod db_commands;
 #[cfg(target_os = "macos")]
 mod db_rest;
 mod db_rules;
+mod extensions;
 mod fetch;
 mod files;
 #[cfg(unix)]
@@ -29,6 +30,7 @@ mod follow;
 mod logs;
 #[cfg(unix)]
 mod packages;
+mod pma;
 #[cfg(unix)]
 mod get;
 #[cfg(unix)]

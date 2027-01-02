@@ -43,6 +43,7 @@ pub fn run(ctx: &Ctx, words: &[&str]) -> Result<(), String> {
         ["php", what, version] => r.php_version(version).and_then(|v| r.alone(|r| match *what {
             "reload" => r.php_reload(&v),
             "ioncube" => r.ioncube(&v),
+            "extensions" => r.php_extensions(&v),
             _ => r.php_mongodb(&v),
         })),
         _ => Err("unknown command".into()),

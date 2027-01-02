@@ -346,6 +346,7 @@ jobs:
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "bhs data"   # where mkcert's trusted CA is
           windows\tests\careful.ps1 -Engine app\stage-windows\bhserve.exe
           windows\tests\commands.ps1 -Engine app\stage-windows\bhserve.exe -Ends target.noindex\debug\examples\session_ends.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5
+          windows\tests\web-login.ps1 -Engine app\stage-windows\bhserve.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5 -Work "$env:USERPROFILE\web login"
           windows\tests\same-work.ps1 -Before "$env:RUNNER_TEMP\old" -After app\stage-windows\bhserve.exe -Bin "$env:USERPROFILE\bhs data\BHServe\bin" -Php 8.5 -Work "$env:USERPROFILE\same work"
       - name: install and uninstall
         shell: pwsh
@@ -455,8 +456,10 @@ jobs:
           lsof -nP -iTCP:27017 -sTCP:LISTEN | tee /dev/stderr | grep -q '127.0.0.1:27017'
           if lsof -nP -iTCP:27017 -sTCP:LISTEN | tail -n +2 | grep -vE '(127\.0\.0\.1|\[::1\]):27017'; then echo "MongoDB listens on more than this computer"; exit 1; fi
           $e adminer install || true   # no nginx here: PHP's own server shows the same files
-          (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -S 127.0.0.1:8799 >/dev/null 2>&1) &
-          sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""
+          show() { (cd ~/.bhserve/apps/adminer && PHP_INI_SCAN_DIR="$HOME/.bhserve/php/conf.d/${key#php@}:" exec "$(brew --prefix "$key")/bin/php" -d auto_prepend_file="$2" -S "127.0.0.1:$1" >/dev/null 2>&1) & }
+          echo '<?php $_SERVER["SERVER_SOFTWARE"] = "nginx/1";' > /tmp/as-nginx.php   # the automatic login is for nginx alone
+          show 8799 /tmp/as-nginx.php; show 8798 ""; sleep 2; linux/tests/adminer-login.sh http://127.0.0.1:8799 mongo ""
+          if linux/tests/adminer-login.sh http://127.0.0.1:8798 mongo ""; then echo "a login through another server than nginx"; exit 1; fi
           # A package that loses its library during an install is repaired by it (this stand-in for brew breaks jq there).
           brew install jq </dev/null
           jq="$(brew --prefix)/opt/jq/bin/jq"

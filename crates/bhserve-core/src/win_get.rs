@@ -3,6 +3,7 @@
 use crate::fetch::{self, As, Place, Work, PHPMYADMIN};
 use crate::win_processes::{ask, quiet, Machine};
 use crate::win_rules::{find_program, is_php_key};
+use crate::win_run::Run;
 use crate::web_files::is_phpmyadmins;
 use crate::win_sources::{program, python_newest, sources, Source};
 use crate::windows::settings;
@@ -90,7 +91,8 @@ pub fn install(ctx: &Ctx, key: &str, version: &str, ready: &mut dyn FnMut() -> D
         }
     }
     if update {
-        let mut c = quiet(&new);
+        // Another PHP's settings in our environment say nothing about this one.
+        let mut c = if key == "php" { Run::new(ctx).php_command(&new, version) } else { quiet(&new) };
         c.arg(shows);
         let said = ask(c, "", Duration::from_secs(120));
         if !said.good {
@@ -324,7 +326,7 @@ pub fn phpmyadmin(ctx: &Ctx, dir: &Path) -> Done {
         fs::write(to, text).map_err(|e| format!("could not write phpMyAdmin's settings: {e}"))
     })
 }
-fn random() -> Result<String, String> {
+pub fn random() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     // SAFETY: the pointer and the length are those of `bytes`.
     let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };

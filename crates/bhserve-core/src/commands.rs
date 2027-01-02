@@ -10,7 +10,7 @@ use crate::programs::{is_name, Computer, Done, Failed, Run};
 use crate::report::{print, Report};
 use crate::sites::{write, Sites};
 use crate::unix::{app_settings, apache_sites, State};
-use crate::{db, files, half, linux, mac, packages, settings, setup, tools, usage, Ctx, NOT_INITIALIZED};
+use crate::{db, files, half, linux, mac, packages, pma as login, settings, setup, tools, usage, Ctx, NOT_INITIALIZED};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -410,10 +410,7 @@ impl Work<'_> {
     fn logins(&mut self) {
         let Ok(_one) = files::lock(&self.ctx.home, "files.lock") else { return };
         let pma = self.ctx.home.join("apps/phpmyadmin");
-        let said = |f: &str| files::text(pma.join(f)).unwrap_or_default();
-        let old = pma.join("config.inc.php").is_file()
-            && !(said("config.inc.php").contains("['auth_type']      = 'signon'") && pma.join("bhserve-logout.php").is_file()
-                && ["END BH-LOCAL", "bhsPassword"].iter().all(|t| said("bhserve-signon.php").contains(t)));
+        let old = pma.join("config.inc.php").is_file() && !(login::settings(&pma) == login::Settings::Ours && login::pages_are_there(&pma));
         let adminer = self.ctx.home.join("apps/adminer").is_dir();
         if !old && !adminer {
             return;
@@ -421,7 +418,7 @@ impl Work<'_> {
         let socket = self.socket();
         let template = self.brought("adminer-login.php");
         let mut change = Change::default();
-        let mut done = if old { tools::phpmyadmin(&self.ctx.home, &socket, &template, &mut change).map(|_| ()) } else { Ok(()) };
+        let mut done = if old { tools::phpmyadmin(&self.ctx.home, &socket, &template, false, &mut change).map(|_| ()) } else { Ok(()) };
         if adminer {
             let postgres = self.postgres_login();
             done = done.and_then(|()| tools::adminer(&self.ctx.home, &socket, &template, &postgres, self.state.is_installed("mongodb"), &mut change));

@@ -46,6 +46,11 @@ yes "PHP starts" 'b start $KEY | grep started && [ -S "$H/run/php-$L.sock" ] && 
 yes "started twice it runs once" 'b start $KEY | grep "already running (pid $(cat "$H/run/php-$L.pid"))"'
 yes "new settings start it again" 'P="$(cat "$H/run/php-$L.pid")"; b _test php $KEY | grep reloaded && [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && php_runs'
 yes "one that runs with an old file starts again with a new one" 'P="$(cat "$H/run/php-$L.pid")"; grep -v session.save_path "$H/php/php-$L.conf" > "$T/c" && cat "$T/c" > "$H/php/php-$L.conf"; b start $KEY && grep session.save_path "$H/php/php-$L.conf" && [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && php_runs'
+if [ "$(uname)" = Darwin ]; then   # macOS can end a PHP worker that asks for a Kerberos ticket; PostgreSQL's library does
+echo '<?php echo "asks: ", getenv("PGGSSENCMODE");' > "$T/kerberos.php"
+yes "a worker does not ask macOS for Kerberos" 'python3 "$ROOT/engine/tests/ask-php.py" "$H/run/php-$L.sock" "$T/kerberos.php" | grep "^asks: disable$"'
+yes "one from before 3.0.3 that does starts again" 'P="$(cat "$H/run/php-$L.pid")"; grep -v PGGSSENCMODE "$H/php/php-$L.conf" > "$T/c" && cat "$T/c" > "$H/php/php-$L.conf"; b start $KEY; [ "$(cat "$H/run/php-$L.pid")" != "$P" ] && python3 "$ROOT/engine/tests/ask-php.py" "$H/run/php-$L.sock" "$T/kerberos.php" | grep "^asks: disable$"'
+fi
 old_pool() { sed -e "s/^pm = .*/pm = dynamic/" -e "s/^pm.process_idle_timeout.*/pm.start_servers = 2/" "$H/php/php-$L.conf" > "$T/c" && printf 'pm.min_spare_servers = 1\npm.max_spare_servers = 4\n' >> "$T/c"; cat "$T/c" > "$H/php/php-$L.conf"; }
 yes "one from before 3.0.2 is not disturbed at its work" 'P="$(cat "$H/run/php-$L.pid")"; old_pool; b start $KEY | grep "already running (pid $P)" && ps -p "$P"'
 yes "but starts with the new settings the next time" 'b stop $KEY; b start $KEY && grep "^pm = ondemand" "$H/php/php-$L.conf" && ! grep spare "$H/php/php-$L.conf" && php_runs'

@@ -33,6 +33,8 @@ Since version 2, one app built on **Rust + Tauri** runs on all three systems.
 - **Caching** — Redis + Memcached.
 - **Web tools** — **phpMyAdmin · Adminer · Mailpit**, installed from Services. phpMyAdmin and Adminer
   **log in by themselves** (phpMyAdmin allows **uploads up to 2 GB**).
+- **PHP with everything sites need** — the extensions for WordPress, OpenCart and Laravel, OPcache and ionCube are
+  switched on when you install or update PHP.
 - **Trusted HTTPS** — one click issues a locally-trusted certificate (mkcert) for any site.
   No browser warnings.
 - **Automatic `*.test` domains** — every site is reachable at `name.test`.

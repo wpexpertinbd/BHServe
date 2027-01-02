@@ -407,6 +407,41 @@ service that does not come back after a cancelled shutdown is not told; I29 the 
 too; I30 autostart of other Windows users stays after an uninstall; I31 a home folder that is not named `.bhserve` when the
 Linux package is removed.
 
+### 3.0.3: phpMyAdmin logs in by itself on Windows too, and PHP gets the extensions sites need
+
+Not released yet.
+
+- **phpMyAdmin on Windows** only had its login form. Now it is as on macOS and Linux (`pma.rs`, pages in `src/phpmyadmin/`):
+  sign-on as root, a real Log out, the login form for other users as the second server. An installation from before gets it
+  with Start All. The password is read from `config/bhserve.json` at each login and is in none of the pages. Settings of the
+  user stay, and it is said how to get the automatic login. When root can't log in, a page says why; before, it could go in
+  circles (all systems).
+- **Who is logged in automatically** (phpMyAdmin and Adminer): still only this computer's browser on the site's own address,
+  not through a tunnel; now also only through nginx, for other servers can repeat the name the browser asked for.
+- **Extensions** (`extensions.rs`): after an installation or an update of PHP, what WordPress, OpenCart, Laravel, phpMyAdmin and
+  Adminer need is switched on or installed, also ionCube, and MongoDB's when MongoDB is there. PHP is asked what it really
+  loads; what it can't load goes off again and is named, with PHP's reason. Windows: `bhserve php extensions <version>`. On a Mac
+  it also helps PHP 8.0 and 8.1, whose settings folder Homebrew has lost (no OPcache, no intl).
+- **Windows, MongoDB's extension**: a damaged file counted as "there" and was never replaced. And `php.exe` was asked with the
+  user's own environment, in which another PHP's `PHPRC` leads to another php.ini.
+- **PostgreSQL on a Mac** (Adminer, and every site with PostgreSQL): "502 Bad Gateway". PostgreSQL's library first asks macOS
+  for a Kerberos ticket, and macOS can end a forked program that does so. It hits some running PHPs every time and others never;
+  what decides that is not known. All PHPs of the Mac where it was found were hit, and the same connection without Kerberos
+  worked there. PHP's workers now have `PGGSSENCMODE=disable`; a PHP with the older settings starts again with Start All. A
+  connection that needs Kerberos says `gssencmode=prefer`.
+- **The app** shows the engine's warnings also when the action itself went well.
+- **Windows, updates**: a folder that is still in use is waited for up to 30 s, not 5. On an ARM computer Windows' XtaCache holds
+  a new PHP for longer than that.
+- Cost of the added extensions on Windows: 0.5 MB for each PHP process.
+- The app's copyright text has the year of the build; the build scripts write it and refuse a wrong one.
+
+Tests: `windows/tests/web-login.ps1`, `engine/tests/commands.sh`, `engine/tests/programs.sh`, unit tests in `pma.rs`, `extensions.rs` and `win_ini.rs`.
+
+Codex' review (16 points; it did not look at the security part): 12 fixed, 3 in part (4, 8, 9), the gravest about files of the
+user with a name BHServe uses too. Left on purpose: an extension of a brand-new PHP on Windows that can't load is named but its line stays (5); on Linux an
+extension the user switched off with `phpdismod` stays off (half of 9); on Linux ionCube's loader is not tried out (a part of 8),
+for that would run PHP as root, and `00-bhserve-ioncube.ini` is BHServe's own file there (a part of 4).
+
 ### 3.0.2: less memory and processor time while idle
 
 Released 2027-01-02 for macOS, Windows and Linux (commit `644ae9e`). After the release, on Ubuntu from 3.0.1: the published package

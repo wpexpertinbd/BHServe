@@ -7,11 +7,13 @@ $bhs = (array) @include __DIR__ . '/bhserve-login.php';
 
 // BH-LOCAL (phpMyAdmin's bhserve-signon.php gets a copy of this part)
 // Automatic login only for this computer's browser on this site's own address. Without the address check a web page
-// whose name is pointed at 127.0.0.1 (DNS rebinding) could read the databases through nginx' first site.
+// whose name is pointed at 127.0.0.1 (DNS rebinding) could read the databases through nginx' first site. Only nginx
+// gives the site's own address as SERVER_NAME: the others can repeat what the browser asked for.
 // A tunnel (cloudflared) keeps the site's address but adds its own headers. On Linux another account on this
 // computer is refused too: the kernel's connection list says who owns the browser's end.
 $bhsHost = strtolower((string) preg_replace('~:\d+$~D', '', $_SERVER['HTTP_HOST'] ?? ''));
 $bhsLocal = in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)
+    && strncmp($_SERVER['SERVER_SOFTWARE'] ?? '', 'nginx', 5) === 0
     && $bhsHost !== '' && $bhsHost === strtolower($_SERVER['SERVER_NAME'] ?? '')
     && !isset($_SERVER['HTTP_X_FORWARDED_FOR']) && !isset($_SERVER['HTTP_CF_CONNECTING_IP']) && !isset($_SERVER['HTTP_CF_RAY']);
 if ($bhsLocal && is_readable('/proc/net/tcp')) {
@@ -71,8 +73,11 @@ function adminer_object()
             $pw = '';
             if (!empty($l['password_file']) && is_file($l['password_file'])) {
                 $pw = (string) file_get_contents($l['password_file']);
-                if (!empty($l['password_key'])) { // a JSON settings file (Windows)
-                    $pw = (string) (json_decode($pw, true)[$l['password_key']] ?? '');
+                if (!empty($l['password_key'])) { // a JSON settings file (Windows), which Notepad can save as UTF-16
+                    if (preg_match('~^(\xFF\xFE|\xFE\xFF)~', $pw)) {
+                        $pw = (string) iconv('UTF-16', 'UTF-8', $pw);
+                    }
+                    $pw = (string) (json_decode((string) preg_replace('~^\xEF\xBB\xBF~', '', $pw), true)[$l['password_key']] ?? '');
                 } else {
                     $pw = rtrim($pw, "\r\n");
                 }
@@ -95,7 +100,11 @@ function adminer_object()
                 if ($c) {
                     fclose($c);
                     if ($driver === 'mongo' && !class_exists('MongoDB\Driver\Manager')) {
-                        $up[$driver] = "PHP's MongoDB extension is missing: click Update / reinstall for Adminer in BHServe";
+                        // Which PHP it is: another version can have the extension.
+                        $php = 'PHP ' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+                        $up[$driver] = PHP_VERSION_ID < 80100
+                            ? "MongoDB needs PHP 8.1 or newer, and Adminer uses $php: choose another PHP for the site adminer in BHServe"
+                            : "$php, which Adminer uses, has no MongoDB extension: click Update / reinstall for Adminer in BHServe";
                     }
                 }
             }

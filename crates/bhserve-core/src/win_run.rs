@@ -343,6 +343,24 @@ impl Run {
         let run = read(self.m.run_file(&format!("php-{version}.json"))).and_then(|t| serde_json::from_str::<Value>(&t).ok());
         run.and_then(|v| v.get("Pid")?.as_u64()?.try_into().ok()).is_some_and(|p| self.m.ours(p, &format!("php/{version}")))
     }
+    /// A program of this PHP with what a worker needs, and only that: a program that started us can have a broken PATH, or
+    /// things in here that are not for every website to read. Another PHP's PHPRC would lead to another php.ini.
+    pub fn php_command(&self, exe: &Path, version: &str) -> Command {
+        let mut c = quiet(exe);
+        c.env_clear();
+        for k in PHP_KEEPS {
+            if let Some(v) = std::env::var_os(k).filter(|v| !v.is_empty()) {
+                c.env(k, v);
+            }
+        }
+        let windows = windows_folder();
+        let system = windows.join("System32");
+        let path = [exe.parent().unwrap_or(Path::new("")), &system, &system.join("Wbem"), &windows].map(|p| p.to_string_lossy().into_owned()).join(";");
+        c.env("SystemRoot", &windows).env("windir", &windows).env("Path", path);
+        // Our folder comes after PHP's usual one (the empty name).
+        c.env("PHP_INI_SCAN_DIR", format!(";{}", self.home("php/conf.d").join(version).display()));
+        c
+    }
     pub fn php_start(&mut self, version: &str) -> Done {
         only_version(version)?;
         let port = php_port(version);
@@ -359,23 +377,10 @@ impl Run {
                 return Err(format!("php {version}: another program already uses port {port}"));
             }
         }
-        let more = self.home("php/conf.d").join(version);
-        make_folder(Some(&more))?;
-        let mut c = quiet(&exe);
-        c.arg("-b").arg(format!("127.0.0.1:{port}")).env_clear();
-        // Only what a worker needs: a program that started us can have a broken PATH, or things in here that are not for
-        // every website to read.
-        for k in PHP_KEEPS {
-            if let Some(v) = std::env::var_os(k).filter(|v| !v.is_empty()) {
-                c.env(k, v);
-            }
-        }
-        let windows = windows_folder();
-        let system = windows.join("System32");
-        let path = [exe.parent().unwrap_or(Path::new("")), &system, &system.join("Wbem"), &windows].map(|p| p.to_string_lossy().into_owned()).join(";");
-        c.env("SystemRoot", &windows).env("windir", &windows).env("Path", path);
-        // 12 workers, and the listener never ends by itself. Our folder comes after PHP's usual one (the empty name).
-        c.env("PHP_FCGI_CHILDREN", "12").env("PHP_FCGI_MAX_REQUESTS", "0").env("PHP_INI_SCAN_DIR", format!(";{}", more.display()));
+        make_folder(Some(&self.home("php/conf.d").join(version)))?;
+        let mut c = self.php_command(&exe, version);
+        // 12 workers, and the listener never ends by itself.
+        c.arg("-b").arg(format!("127.0.0.1:{port}")).env("PHP_FCGI_CHILDREN", "12").env("PHP_FCGI_MAX_REQUESTS", "0");
         let mut child = self.launch(c, &format!("php {version}"), &format!("php-{version}.json"), |pid| {
             json!({ "Version": version, "Port": port, "Pid": pid }).to_string()
         })?;

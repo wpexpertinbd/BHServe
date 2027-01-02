@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+const MAC: bool = cfg!(target_os = "macos");
+
 /// What this computer has.
 pub(crate) struct Computer {
     pub prefix: String,
@@ -282,7 +284,8 @@ impl Run<'_> {
         // php.ini was edited since: which of our defaults still apply?
         let fresh = files::text(&conf).is_some_and(|t| {
             let mail = t.lines().find_map(|l| l.strip_prefix("php_admin_value[sendmail_path] = ")?.split(' ').next()).unwrap_or_default();
-            ["mysqli.default_socket", "session.save_path", DEFAULTS_NOTE].iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
+            let needs = ["mysqli.default_socket", "session.save_path", DEFAULTS_NOTE, if MAC { "env[PGGSSENCMODE]" } else { "" }];
+            needs.iter().all(|n| t.contains(n)) && mail == self.computer.mailpit
         });
         // From before 3.0.2, whose workers never end. Nothing is wrong with one that runs so, and it may be at work.
         let saves = files::text(&conf).is_some_and(|t| t.contains("pm.process_idle_timeout"));
@@ -442,6 +445,12 @@ fn defaults(ini: &str) -> String {
     text
 }
 
+/// PostgreSQL's library first asks macOS for a Kerberos ticket, and macOS ends a forked program that does so: the site gets
+/// a 502. A connection that needs it can still say `gssencmode=prefer` itself.
+const NO_KERBEROS: &str = "; macOS can end a PHP worker that asks it for a Kerberos ticket, as PostgreSQL's library does.
+env[PGGSSENCMODE] = disable
+";
+
 fn pool(key: &str, home: &str, user: &str, group: &str, socket: &str, ini: &str, mailpit: &str) -> String {
     let label = php_label(key);
     let mail = if mailpit.is_empty() { String::new() } else { format!("php_admin_value[sendmail_path] = {mailpit} sendmail -t --smtp-addr 127.0.0.1:1025\n") };
@@ -482,7 +491,8 @@ php_admin_value[sys_temp_dir] = {home}/tmp
 php_admin_value[mysqli.default_socket] = {socket}
 php_admin_value[pdo_mysql.default_socket] = {socket}
 php_admin_value[mysql.default_socket] = {socket}
-{}{mail}",
+{}{}{mail}",
+        if MAC { NO_KERBEROS } else { "" },
         defaults(ini)
     )
 }

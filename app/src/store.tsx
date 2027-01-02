@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RunResult, Snapshot } from "./types";
 import { askNow } from "./poll";
-import { actionKey, dropNotice, failText, putNotice, resultSteps, type Notice, type Step } from "./notices";
+import { actionKey, dropNotice, failText, putNotice, resultSteps, warnText, type Notice, type Step } from "./notices";
 
 if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
   // A dead bridge must never look like an empty-but-working app.
@@ -125,7 +125,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const r = await run();
           ok = r.ok;
           const why = failText(r, `${key} failed`);
-          setError(ok ? null : warn ? warn(why) : why, key, !!warn);
+          setError(ok ? warnText(r) || null : warn ? warn(why) : why, key, ok || !!warn);
         } catch (e) {
           setError(warn ? warn(String(e)) : String(e), key, !!warn);
         }

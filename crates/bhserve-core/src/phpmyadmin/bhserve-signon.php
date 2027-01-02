@@ -5,10 +5,18 @@ if (empty($bhsLocal)) { http_response_code(403); exit('Automatic login works onl
 session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => !empty($_SERVER['HTTPS']), 'httponly' => true, 'samesite' => 'Lax']);
 session_name('BHServeSignon');
 @session_start();
+// phpMyAdmin comes back here when the database refused the login or does not run. Trying again at once would go in circles.
+$bhsWrong = trim(strip_tags((string) ($_SESSION['PMA_single_signon_error_message'] ?? '')));
+if ($bhsWrong !== '') { require __DIR__ . '/bhserve-logout.php'; exit; }
 $_SESSION['PMA_single_signon_user'] = 'root';
 // Read at every login, never written here: PHP keeps a changed file's old text for some seconds.
 $bhsPassword = '@@PWFILE@@';
-$_SESSION['PMA_single_signon_password'] = is_file($bhsPassword) ? rtrim((string) file_get_contents($bhsPassword), "\r\n") : '';
+$bhsKey = '@@PWKEY@@'; // its name in a JSON settings file (Windows)
+$bhsText = is_file($bhsPassword) ? (string) file_get_contents($bhsPassword) : '';
+// Notepad and PowerShell can save as UTF-16, with a mark in front.
+if ($bhsKey !== '' && preg_match('~^(\xFF\xFE|\xFE\xFF)~', $bhsText)) { $bhsText = (string) iconv('UTF-16', 'UTF-8', $bhsText); }
+$_SESSION['PMA_single_signon_password'] =$bhsKey === '' ? rtrim($bhsText, "\r\n")
+    : (string) (json_decode((string) preg_replace('~^\xEF\xBB\xBF~', '', $bhsText), true)[$bhsKey] ?? '');
 session_write_close();
 // phpMyAdmin answers "not signed in" with a 302 to this script that carries
 // Cache-Control: private, max-age=10800 — the browser keeps it for 3 h, so after a Log out it

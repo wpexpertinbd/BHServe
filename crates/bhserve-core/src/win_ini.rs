@@ -2,6 +2,8 @@
 //! the ionCube line. Lines that are no valid text (a path in an old code page) stay as they are: the text functions here
 //! work on a [`raw`] text, one character for every byte.
 
+use crate::extensions::NEEDED;
+
 /// BHServe's own values are written once and marked. From then on the file belongs to the user.
 pub const MARKER: &str = "; BHServe defaults applied - this file is yours now, BHServe keeps your changes";
 
@@ -90,6 +92,28 @@ fn is_opcache(value: &str) -> bool {
     v.strip_prefix("php_").unwrap_or(v).starts_with("opcache")
 }
 
+fn opcache_line(line: &str, want_off: bool) -> bool {
+    setting(line).is_some_and(|(off, k, v)| off == want_off && k == "zend_extension" && is_opcache(v))
+}
+/// Is there a line that switches it on? (`opcache` too)
+pub fn is_on(text: &str, name: &str) -> bool {
+    if name == "opcache" { text.lines().any(|l| opcache_line(l, false)) } else { has_extension(text, name) }
+}
+
+/// Off in the file PHP brings: every page would be compiled again each time. A comment behind it stays.
+fn with_opcache(text: &str) -> String {
+    if is_on(text, "opcache") {
+        return text.to_string();
+    }
+    let mut done = false;
+    let new = each_line(text, |l| {
+        let (_, _, value) = setting(l).filter(|_| !done && opcache_line(l, true))?;
+        done = true;
+        Some(value.split_once(';').map_or_else(|| "zend_extension=opcache".into(), |(_, why)| format!("zend_extension=opcache ;{why}")))
+    });
+    if done { new } else { add_line(text, "zend_extension=opcache") }
+}
+
 /// Bring the php.ini of a build up to date. `has`: is there an extension with this name? `folders`: for sessions, uploads
 /// and temporary files. `certificates`: the file with them, when there is one.
 pub fn prepared(text: &str, has: &dyn Fn(&str) -> bool, folders: &[(&str, String)], certificates: Option<&str>, exists: &dyn Fn(&str) -> bool) -> String {
@@ -104,14 +128,8 @@ pub fn prepared(text: &str, has: &dyn Fn(&str) -> bool, folders: &[(&str, String
                 text = set(&text, key, value);
             }
         }
-        let opcache_line = |l: &str, want_off: bool| setting(l).is_some_and(|(off, k, v)| off == want_off && k == "zend_extension" && is_opcache(v));
-        // Off in the file PHP brings: every page would be compiled again each time.
-        if has("opcache") && !text.lines().any(|l| opcache_line(l, false)) {
-            let mut done = false;
-            text = each_line(&text, |l| (!done && opcache_line(l, true)).then(|| { done = true; "zend_extension=opcache".to_string() }));
-            if !done {
-                text = add_line(&text, "zend_extension=opcache");
-            }
+        if has("opcache") {
+            text = with_opcache(&text);
         }
         // PHP has PostgreSQL with it, but it was off in what BHServe installed before 2.0.1.
         for name in ["pgsql", "pdo_pgsql"] {
@@ -172,15 +190,40 @@ pub fn has_extension(text: &str, name: &str) -> bool {
 pub fn with_extension(text: &str, name: &str) -> String {
     add_line(text, &format!("extension={name}"))
 }
+/// What sites need (`extensions.rs`), when this PHP has a file of it and it is off.
+pub fn with_needed(text: &str, has: &dyn Fn(&str) -> bool) -> String {
+    let mut new = text.to_string();
+    // Without this line PHP looks in C:\php\ext.
+    if get(text, "extension_dir").is_none() {
+        new = add_line(&new, "extension_dir = \"ext\"");
+    }
+    for name in NEEDED {
+        if !has(name) || has_extension(&new, name) {
+            continue;
+        }
+        let mut done = false;
+        new = each_line(&new, |l| if done { None } else { extension_line(l, ";", name).inspect(|_| done = true) });
+        if !done {
+            new = with_extension(&new, name);
+        }
+    }
+    if has("opcache") { with_opcache(&new) } else { new }
+}
+/// Off again, one that PHP could not load. Only the line that was written for it.
+pub fn without_extension(text: &str, name: &str) -> String {
+    each_line(text, |l| extension_line(l, if name == "opcache" { "zend_" } else { "" }, name).map(|_| format!(";{}", l.trim_end_matches(['\r', '\n']))))
+}
+/// `before` + `extension=name`, as PHP's own file has it, also with a comment behind it: without `before`.
+fn extension_line(line: &str, before: &str, name: &str) -> Option<String> {
+    let line = line.trim_end_matches(['\r', '\n']).strip_prefix(before)?;
+    let rest = line.strip_prefix("extension=")?.strip_prefix(name)?;
+    (rest.is_empty() || rest.starts_with([' ', '\t', ';'])).then(|| line.to_string())
+}
 
 /// The file a new PHP brings, with the extensions sites usually need.
 pub fn first(development: &str) -> String {
-    const ON: [&str; 12] = ["curl", "mbstring", "openssl", "mysqli", "pdo_mysql", "pgsql", "pdo_pgsql", "gd", "fileinfo", "zip", "intl", "exif"];
-    let mut text = development.replace(";extension_dir = \"ext\"", "extension_dir = \"ext\"");
-    for name in ON {
-        text = text.replace(&format!(";extension={name}"), &format!("extension={name}"));
-    }
-    text
+    let text = development.replace(";extension_dir = \"ext\"", "extension_dir = \"ext\"");
+    each_line(&text, |l| NEEDED.iter().find_map(|name| extension_line(l, ";", name)))
 }
 
 /// The user's php.ini for a new build of the same version: an extension the new build does not have is switched off,
@@ -288,6 +331,21 @@ mod tests {
         assert!(one(&format!("curl.cainfo = {}", raw(b"\"D:/Gr\xfcn/b.pem\""))).contains(&raw(b"Gr\xfcn")), "an old code page: we can't look there");
         assert!(one("curl.cainfo = \"D:/gone/b.pem\"").contains("curl.cainfo = \"C:/ca.pem\""));
 
+        let (has, old) = (|n: &str| ["curl", "soap", "gd2", "intl", "opcache"].contains(&n), ";extension_dir = \"ext\"\r\nextension=php_curl.dll\r\n;extension=soap\r\n;extension=soap\r\n;extension=zip\r\n");
+        let new = with_needed(old, &has);
+        assert_eq!(new, ";extension_dir = \"ext\"\r\nextension=php_curl.dll\r\nextension=soap\r\n;extension=soap\r\n;extension=zip\r\nextension_dir = \"ext\"\r\nextension=gd2\r\nextension=intl\r\nzend_extension=opcache\r\n");
+        assert!(is_on(&new, "opcache") && !is_on(old, "opcache") && is_on(old, "curl") && !is_on(old, "soap"));
+        assert_eq!(with_needed(&new, &has), new, "once is enough");
+        assert!(without_extension(&without_extension(&new, "opcache"), "intl").ends_with(";extension=intl\r\n;zend_extension=opcache\r\n"));
+        let noted = with_opcache(";zend_extension=php_opcache.dll ; off: debugging\r\n");
+        assert_eq!(noted, "zend_extension=opcache ; off: debugging\r\n");
+        assert_eq!(without_extension(&noted, "opcache"), ";zend_extension=opcache ; off: debugging\r\n");
+        // As PHP's own file has it.
+        let (exif, note) = (|n: &str| n == "exif", "extension_dir=x\n;   extension=exif\n;extension=exif      ; Must be after mbstring as it depends on it\n");
+        let new = with_needed(note, &exif);
+        assert_eq!(new, "extension_dir=x\n;   extension=exif\nextension=exif      ; Must be after mbstring as it depends on it\n");
+        assert_eq!(without_extension(&new, "exif"), note);
+        assert_eq!(first(note), new);
         for on in ["extension=mongodb", " extension = \"mongodb\" ; mine", "extension=php_mongodb.dll", "Extension=\"C:\\php\\ext\\php_mongodb.dll\""] {
             assert!(has_extension(on, "mongodb"), "{on}");
         }

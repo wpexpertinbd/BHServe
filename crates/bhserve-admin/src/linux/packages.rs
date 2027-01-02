@@ -2,7 +2,7 @@
 
 use super::download::{file, newest_from_github, text};
 use super::services::{mailpit_unit, never_alone, no_mailpit_unit, MAILPIT};
-use crate::system::{as_user, asked, find, installed, is_program, ok, os, program, quiet, read, remove as delete, said, shown, title, warn, write, Private, Who};
+use crate::system::{as_user, asked, find, info, installed, is_program, ok, os, program, quiet, read, remove as delete, said, shown, title, warn, write, Failed, Private, Who};
 use super::LIBRARY;
 use super::{no, ols, Done};
 use std::path::Path;
@@ -169,6 +169,9 @@ pub fn update(who: &Who, key: &str) -> Done {
     if key == "openlitespeed" {
         ols::configure(who)?;
     }
+    if let Some(v) = key.strip_prefix("php@") {
+        complete(v);
+    }
     ok(format!("{key} is up to date"));
     Ok(())
 }
@@ -233,10 +236,7 @@ fn php(v: &str) -> Done {
     refresh(false);
     let (text, good) = asked("apt-get", &apt_words(&[&["install", "-y"], needs.as_slice()].concat()));
     if good && is_program(Path::new(&fpm(v))) {
-        // One by one: a package this system does not have must not hold up the others.
-        for p in named(&PHP_LIKES) {
-            apt_quiet(&["install", "-y", &p]);
-        }
+        complete(v);
         never_alone(&format!("php{v}-fpm"));
         ok(format!("PHP {v} installed"));
         return Ok(());
@@ -253,6 +253,41 @@ fn php(v: &str) -> Done {
         ));
     }
     portable_php(v)
+}
+
+/// What sites need and this PHP lacks: its extensions, ionCube, and MongoDB's when that is installed. Also after an update:
+/// an older BHServe did not add all of it. Never a reason to say that PHP was not installed or updated.
+fn complete(v: &str) {
+    let missing = || PHP_NEEDS.iter().chain(&PHP_LIKES).map(|p| format!("php{v}-{p}")).filter(|p| !installed(p)).collect::<Vec<_>>();
+    let before = missing();
+    // One by one: a package this system does not have must not hold up the others. OPcache is a part of PHP since 8.5.
+    for p in &before {
+        apt_quiet(&["install", "-y", p]);
+    }
+    let after = missing();
+    let new: Vec<&str> = before.iter().filter(|p| !after.contains(p)).map(String::as_str).collect();
+    if !new.is_empty() {
+        ok(format!("added for PHP {v}: {}", new.join(", ")));
+    }
+    // The others are not in every system.
+    let bad: Vec<&str> = after.iter().filter(|p| PHP_NEEDS.iter().any(|n| **p == format!("php{v}-{n}"))).map(String::as_str).collect();
+    if !bad.is_empty() {
+        warn(format!("PHP {v} works, but these could not be installed: {} — see why with: sudo apt install {}", bad.join(", "), bad.join(" ")));
+    }
+    // Also one the user wrote. PHP reads only the files that end with .ini.
+    let files = std::fs::read_dir(format!("/etc/php/{v}/fpm/conf.d")).into_iter().flatten().flatten().map(|f| f.path());
+    let inis = files.filter(|f| f.extension().is_some_and(|e| e == "ini")).filter_map(|f| std::fs::read_to_string(f).ok());
+    let loads = |l: &str| l.trim_start().starts_with("zend_extension") && l.split(';').next().unwrap_or_default().contains("ioncube_loader");
+    let on = inis.into_iter().any(|t| t.lines().any(loads));
+    // Its makers left 8.0 out.
+    if !on && v != "8.0" && loaders(&[v.to_string()]).is_err() {
+        warn(format!("PHP {v} works without ionCube. Try again later: bhserve php ioncube {v}"));
+    }
+    let old = v.starts_with('7') || v == "8.0";
+    // Also when it is there: it can be switched off.
+    if !old && has("mongodb") && php_mongodb(v).is_err() {
+        warn(format!("PHP {v} can't use MongoDB yet. Try again later: bhserve php mongodb {v}"));
+    }
 }
 
 fn portable_php(v: &str) -> Done {
@@ -409,6 +444,10 @@ fn php_mongodb(v: &str) -> Done {
 
 /// The loader lies in a folder of root: root's own `php` loads it too.
 pub fn ioncube(versions: &[String]) -> Done {
+    if loaders(versions)? == 0 { no("ionCube was not switched on for any PHP") } else { Ok(()) }
+}
+/// For how many it is on now.
+fn loaders(versions: &[String]) -> Result<usize, Failed> {
     let folder = format!("{LIBRARY}/ioncube");
     let name = |v: &str| format!("ioncube_loader_lin_{v}.so");
     title("ionCube");
@@ -431,7 +470,7 @@ pub fn ioncube(versions: &[String]) -> Done {
             continue;
         }
         if !asked("unzip", &["-Z1", &packed]).0.lines().any(|l| l == format!("ioncube/{}", name(v))) {
-            warn(format!("ionCube has no loader for PHP {v} yet"));
+            info(format!("ionCube has no loader for PHP {v} yet"));
             continue;
         }
         let to = format!("{folder}/{}", name(v));
@@ -446,7 +485,7 @@ pub fn ioncube(versions: &[String]) -> Done {
             Err(e) => done = Err(e),
         }
     }
-    if on == 0 && done.is_ok() { no("ionCube was not switched on for any PHP") } else { done }
+    done.map(|()| on)
 }
 
 // ── databases ───────────────────────────────────────────────────────────────

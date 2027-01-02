@@ -155,9 +155,24 @@ pub fn delete(dir: &Path) -> Result<(), String> {
     };
     done.map_err(|e| format!("could not delete {}: {e}", dir.display()))
 }
-/// On Windows a virus scanner often still reads files that were just written or closed: a few tries.
+/// The same, when it has to be gone to go on.
+fn delete_for_sure(dir: &Path) -> Result<(), String> {
+    let mut tries = TRIES;
+    loop {
+        match delete(dir) {
+            Err(_) if tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            done => return done,
+        }
+    }
+}
+/// On Windows others still use files that were just written or tried out: a virus scanner, and on an ARM computer the service
+/// that translates Intel programs (XtaCache), which needs more than 5 seconds for a whole PHP. Half a minute.
+const TRIES: u32 = if cfg!(windows) { 60 } else { 0 };
 pub fn rename(from: &Path, to: &Path) -> Result<(), String> {
-    let mut tries = if cfg!(windows) { 10 } else { 0 };
+    let mut tries = TRIES;
     loop {
         match fs::rename(from, to) {
             Err(e) if tries > 0 && e.kind() != ErrorKind::NotFound => {
@@ -197,7 +212,7 @@ impl Place {
     }
     /// An empty `fresh`, without what an earlier try left.
     pub fn clear(&self) -> Result<(), String> {
-        delete(&self.fresh)?;
+        delete_for_sure(&self.fresh)?;
         make_folder(Some(&self.fresh))
     }
     /// `from` (`fresh`, or a folder in it) takes the place of `dir`, which comes back when that does not work.
@@ -210,7 +225,7 @@ impl Place {
         self.mend()?;
         // One that was cut off before it had brought everything.
         bring(old, dir)?;
-        delete(old)?;
+        delete_for_sure(old)?;
         let had = fs::symlink_metadata(dir).is_ok();
         if had {
             rename(dir, old)?;

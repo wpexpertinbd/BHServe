@@ -1,6 +1,7 @@
 //! A change of files with everything that has to follow it: the `next` lines of its report (see `report.rs`).
 
 use crate::commands::{answers, until, Work};
+use crate::extensions::without_library;
 use crate::processes::{all_output, everything, succeeds, Listen};
 use crate::programs::{Done, Failed};
 use crate::report::{quietly, Report};
@@ -261,9 +262,16 @@ impl Work<'_> {
         self.mongo_for(&key)
     }
     /// This version of PHP can use MongoDB.
-    fn mongo_for(&mut self, key: &str) -> Done {
+    pub fn mongo_for(&mut self, key: &str) -> Done {
+        if self.mongo_added(key)? && self.state.php_running(key) {
+            let _ = self.quiet(|w| w.all_or_one("restart", key));
+        }
+        Ok(())
+    }
+    /// The same without a restart. Is it new?
+    pub fn mongo_added(&mut self, key: &str) -> Result<bool, Failed> {
         if self.php_has_mongo(key) {
-            return Ok(());
+            return Ok(false);
         }
         let number = crate::packages::php_number(&self.state.program(key));
         let added = if !MAC {
@@ -277,17 +285,18 @@ impl Work<'_> {
             self.get(&["php-mongodb", &number, &bin, php_label(key), &prefix])
         };
         if !self.php_has_mongo(key) {
-            // Never leave a PHP behind that warns at every start.
-            let _ = std::fs::remove_file(self.php_folder(key).join("20-mongodb.ini"));
+            // Never leave a PHP behind that warns at every start. What else is in the file is the user's.
+            let ini = self.php_folder(key).join("20-mongodb.ini");
+            if let Some(text) = files::text(&ini) {
+                let rest = without_library(&text, "mongodb");
+                let _ = if rest.trim().is_empty() { std::fs::remove_file(&ini) } else { std::fs::write(&ini, rest) };
+            }
             let log = if MAC && added.is_err() { format!(" — see {}/logs/php-mongodb-build.log", self.run.home_text) } else { String::new() };
             self.run.report.warn(format!("couldn't add MongoDB to {key}{log}"));
             return Err(Failed);
         }
         self.run.report.ok(format!("PHP {} can use MongoDB", if number.is_empty() { php_label(key) } else { &number }));
-        if self.state.php_running(key) {
-            let _ = self.quiet(|w| w.all_or_one("restart", key));
-        }
-        Ok(())
+        Ok(true)
     }
 
     /// After its installation: the default PHP and Adminer can use it.

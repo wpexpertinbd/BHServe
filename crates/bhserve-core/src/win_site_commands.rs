@@ -13,7 +13,7 @@ use crate::win_run::{make_folder, one, Run};
 use crate::web_files::{has_phpmyadmin, index_is_ours, is_adminer, is_phpmyadmins, only_users_files, remove_adminer, remove_phpmyadmin};
 use crate::win_sites::{change, Site};
 use crate::win_words::{adminer_logins, values, Removal};
-use crate::win_db;
+use crate::{pma, win_db};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -189,10 +189,46 @@ impl Work<'_> {
             win_get::phpmyadmin(self.ctx, folder)?;
             ok(if renew { "phpmyadmin is up to date".into() } else { format!("phpMyAdmin: {}", folder.display()) });
         }
+        // Without it there is still the login form.
+        if let Err(why) = self.phpmyadmin_login(folder) {
+            warn(why);
+        }
         if Run::new(self.ctx).mysql_engine().is_none() {
             warn("database not running — start it so phpMyAdmin can log in: bhserve start mariadb");
         }
-        self.new_site("phpmyadmin", "", &folder.to_string_lossy(), "", "others", "keep")
+        // As Adminer: only nginx says which site was asked for, and the login depends on it.
+        self.new_site("phpmyadmin", "", &folder.to_string_lossy(), "nginx", "others", "keep")
+    }
+    /// phpMyAdmin logs in as root by itself. Settings of the user stay.
+    fn phpmyadmin_login(&self, folder: &Path) -> Done {
+        if !is_phpmyadmins(folder) {
+            return Err(format!("{} is not phpMyAdmin — nothing was changed in it", folder.display()));
+        }
+        let settings = Run::new(self.ctx).home("config/bhserve.json");
+        // PHP knows both, and the other one would need care in every text.
+        let settings = PathBuf::from(settings.to_string_lossy().replace('\\', "/"));
+        let login = pma::Login { place: pma::Place::Port("3306"), password: &settings, key: "root_password" };
+        let mut change = Change::default();
+        match pma::settings(folder) {
+            pma::Settings::Users => return Err(format!("{} has your own settings, so phpMyAdmin keeps its login form — for the automatic login delete that file, then: bhserve pma install", folder.join("config.inc.php").display())),
+            pma::Settings::Ours => pma::pages(folder, &login, ADMINER_LOGIN, &mut change),
+            pma::Settings::Missing | pma::Settings::Form => pma::write(folder, &login, ADMINER_LOGIN, win_get::random, &mut change),
+        }.map_err(|why| format!("phpMyAdmin's automatic login: {why}"))?;
+        change.keep();
+        Ok(())
+    }
+    /// Before everything starts: one from before 3.0.3 has only the login form. Files that are right are left alone.
+    pub fn heal_phpmyadmin(&self) {
+        let folder = self.tool_folder("phpmyadmin");
+        let by_nginx = Run::new(self.ctx).site("phpmyadmin").is_some_and(|s| s.v.kind == "nginx");
+        // Only where BHServe's settings are: a project of the user can have this name.
+        let ours = matches!(pma::settings(&folder), pma::Settings::Form | pma::Settings::Ours);
+        if !by_nginx || !ours || !is_phpmyadmins(&folder) || self.require_ours("phpmyadmin", &folder).is_err() {
+            return;
+        }
+        if let Err(why) = self.phpmyadmin_login(&folder) {
+            warn(why);
+        }
     }
     fn adminer(&mut self, folder: &Path, renew: bool) -> Done {
         let index = folder.join("index.php");
@@ -214,7 +250,7 @@ impl Work<'_> {
         self.adminer_login(folder)?;
         self.new_site("adminer", "", &folder.to_string_lossy(), "nginx", "others", "keep")?;
         if Run::new(self.ctx).is_installed("mongodb") {
-            self.mongo_setup();
+            self.mongo_setup(&[]);
         }
         Ok(())
     }

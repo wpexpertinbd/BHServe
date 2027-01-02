@@ -27,6 +27,7 @@ S
 { echo '#!/bin/bash'; cat <<'S'; control; } > "$P/bin/brew"
 echo "$*" >> "$BH_T/asked"; P="$BHSERVE_TEST_PREFIX"; n="${2##*/}"
 keg() { mkdir -p "$P/opt" "$P/Cellar/$n/$1/bin" "$P/bin"; printf '#!/bin/bash\necho "%s v%s"\n' "$n" "$1" | tee "$P/Cellar/$n/$1/bin/$n" "$P/Cellar/$n/$1/bin/$n-server" >/dev/null; chmod +x "$P/Cellar/$n/$1/bin/"*
+  case "$n" in php@*) [ ! -e "$BH_T/a-php" ] || { cp "$BH_T/a-php" "$P/Cellar/$n/$1/bin/php"; mkdir -p "$P/Cellar/$n/$1/lib/php/20210902"; touch "$P/Cellar/$n/$1/lib/php/20210902/"{opcache,intl}.so; } ;; esac
   ln -sfn "../Cellar/$n/$1" "$P/opt/$n"; for f in "$P/opt/$n/bin/"*; do ln -sf "../opt/$n/bin/${f##*/}" "$P/bin/"; done; }
 case "$1" in
   install) [ -e "$BH_T/no-$n" ] && { echo "Error: no $n"; exit 1; }; keg 1.0; exit $([ -e "$BH_T/links" ] && echo 1 || echo 0) ;;
@@ -214,6 +215,18 @@ if [ $MAC = yes ]; then
   yes "one that was broken before is not touched" 'echo rust > "$T/broken"; fresh; n update mailpit; ! grep reinstall "$T/asked"; R=$?; rm "$T/broken"; [ $R = 0 ]'
   yes "one that can not be repaired is told once" 'echo rust > "$T/hurts"; touch "$T/stays"; n update mailpit > "$T/said"; rm -f "$T/stays" "$T/broken"; [ "$(grep -c "couldn.t repair rust" "$T/said")" = 1 ]'
   yes "update all goes through every one" 'fresh; n update all > "$T/said"; cat "$T/said"; for s in mailpit mkcert fnm redis; do grep -x "upgrade $s" "$T/asked" || exit 1; done; grep "all services updated" "$T/said"'
+  # A PHP without a settings folder of Homebrew's: it has only what BHServe's own folder loads, and can't load intl.
+  cat > "$T/a-php" <<'S'
+#!/bin/bash
+case "$*" in *-v*) echo "PHP 8.1.34 (cli)"; exit ;; *-m*) ;; *) exit ;; esac
+printf '[PHP Modules]\nCore\ncurl\nmbstring\n'; d="${PHP_INI_SCAN_DIR%:}"
+if grep -qs '^extension=".*/intl.so"' "$d"/*.ini; then echo "PHP Warning:  PHP Startup: Unable to load dynamic library 'intl.so' (no ICU) in Unknown on line 0"; fi
+if grep -qs '^zend_extension=".*/opcache.so"' "$d"/*.ini; then echo "Zend OPcache"; fi
+S
+  chmod +x "$T/a-php"
+  yes "an update gives PHP what it lacks, and says what it can't" 'D="$H/php/conf.d/8.1"; n install php@8.1 > /dev/null; rm -f "$D"/10-*.ini; echo "; mine" > "$D/10-opcache.ini"; n update php@8.1 > "$T/said"; cat "$T/said"; ls "$D"; grep "; mine" "$D/10-opcache.ini" && grep "php@8.1 has opcache now" "$T/said" && grep "!.*can.t load intl: .*no ICU" "$T/said" && grep "^zend_extension=.*/lib/php/20210902/opcache.so" "$D/10-opcache.ini" && [ ! -e "$D/10-intl.ini" ]'
+  yes "what it has is not added again" 'n update php@8.1 > "$T/said"; cat "$T/said"; ! grep "has opcache now" "$T/said"'
+  rm "$T/a-php"
   yes "one that does not stop is not removed" 'n start mailpit; touch "$T/fails-mailpit"; fresh; ! n uninstall mailpit > "$T/said"; R=$?; rm "$T/fails-mailpit"; cat "$T/said"; [ $R = 0 ] && ! grep "^uninstall" "$T/asked" && [ -e "$P/bin/mailpit" ]'
   yes "removed: stopped first" 'n start mailpit; fresh; n uninstall mailpit | grep "mailpit uninstalled" && [ "$(sed -n 1p "$T/asked")" = "services stop mailpit" ] && ! runs mailpit && [ ! -e "$P/bin/mailpit" ]'
 fi

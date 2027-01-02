@@ -130,6 +130,7 @@ impl Work<'_> {
                 let key = if rest.is_empty() { "all" } else { key };
                 if key == "all" && verb != "stop" {
                     self.heal_adminer();
+                    self.heal_phpmyadmin();
                 }
                 win_all::run(self.ctx, &[verb, key])
             }
@@ -183,7 +184,7 @@ impl Work<'_> {
                 Ok(())
             }
             ("ini", "reload") => win_all::run(self.ctx, &["php", "reload", version]),
-            ("reload" | "mongodb", v) => win_all::run(self.ctx, &["php", what, v]),
+            ("reload" | "mongodb" | "extensions", v) => win_all::run(self.ctx, &["php", what, v]),
             ("ioncube", v) => {
                 title(format!("Enabling ionCube for PHP {}", Run::new(self.ctx).php_version(v)?));
                 win_all::run(self.ctx, &["php", "ioncube", v])

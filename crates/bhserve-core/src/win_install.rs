@@ -7,6 +7,7 @@ use crate::win_all;
 use crate::win_commands::{info, ok, title, warn, Done, Work};
 use crate::win_follow::as_administrator;
 use crate::{win_db, win_get};
+use crate::win_php::NO_LOADER;
 use crate::win_processes::{ask, quiet, remove};
 use crate::win_run::{one, Run};
 use crate::win_sites::delete_folder;
@@ -77,8 +78,6 @@ impl Work<'_> {
                 "apache" => "Installing Apache (Apache Lounge build)".into(),
                 _ => format!("{} {key}", if there { "Updating" } else { "Installing" }),
             });
-            // An update keeps it off when it was off.
-            let ioncube = !there || !r.loaders(version).is_empty();
             win_get::install(self.ctx, key, version, ready).map_err(|why| match key.as_str() {
                 "apache" => format!(
                     "Apache download failed ({why}). Apache Lounge URLs change per build — grab httpd-2.4.x-win64-VS17.zip from \
@@ -89,19 +88,20 @@ impl Work<'_> {
             })?;
             let exe = r.exe(key, version).ok_or_else(|| format!("install {word} failed: its program is gone again (removed by a virus scanner?)"))?;
             if key == "php" {
-                self.new_php(version, &exe, ioncube);
+                self.new_php(version, &exe);
             }
             ok(format!("{word} installed: {}", exe.display()));
         }
         // A new PHP comes without the part that talks to MongoDB.
         if key == "mongodb" || (key == "php" && r.is_installed("mongodb")) {
-            self.mongo_setup();
+            self.mongo_setup(&if key == "php" { vec![version.clone()] } else { r.php_versions() });
         }
         Ok(())
     }
 
-    /// Never a reason to say that PHP was not installed: what is missing is said, and how to get it.
-    fn new_php(&self, version: &str, exe: &Path, ioncube: bool) {
+    /// What sites need: the extensions PHP has with it, and ionCube. Also after an update: an older BHServe did not switch
+    /// all of them on. Never a reason to say that PHP was not installed: what is missing is said, and how to get it.
+    fn new_php(&self, version: &str, exe: &Path) {
         let missing = runtime_missing(exe.parent());
         if !missing.is_empty() {
             warn(format!("the Microsoft Visual C++ runtime is missing ({missing}) — PHP cannot run without it"));
@@ -109,15 +109,18 @@ impl Work<'_> {
                 warn(guidance(&missing));
             }
         }
-        if ioncube {
-            if let Err(why) = win_all::run(self.ctx, &["php", "ioncube", version]) {
-                warn(format!("ionCube not auto-enabled for php {version}: {why} (run later: bhserve php ioncube {version})"));
-            }
+        if let Err(why) = win_all::run(self.ctx, &["php", "extensions", version]) {
+            warn(why);
+        }
+        if let Err(why) = win_all::run(self.ctx, &["php", "ioncube", version]) {
+            // Its makers need some months for a new PHP: nothing is wrong here.
+            let tell = if why.starts_with(NO_LOADER) { info } else { warn };
+            tell(format!("ionCube not auto-enabled for php {version}: {why} (run later: bhserve php ioncube {version})"));
         }
     }
 
-    /// The default PHP and Adminer's PHP can talk to MongoDB, and Adminer offers it.
-    pub fn mongo_setup(&self) {
+    /// The default PHP, Adminer's PHP and `more` can talk to MongoDB, and Adminer offers it.
+    pub fn mongo_setup(&self, more: &[String]) {
         let r = Run::new(self.ctx);
         let mut versions = vec![r.set.php_version("php")];
         if let Some(site) = r.site("adminer").filter(|_| self.has_adminer()) {
@@ -125,8 +128,10 @@ impl Work<'_> {
             self.adminer_mongo();
             self.heal_adminer();
         }
-        versions.dedup();
-        for version in versions.iter().filter(|v| r.php_exe(v).is_some()) {
+        // An old PHP that nobody asked to use with it has no such extension: nothing to warn about.
+        versions.extend(more.iter().filter(|v| Run::mongodb_for(v)).cloned());
+        let mut seen = std::collections::BTreeSet::new();
+        for version in versions.iter().filter(|v| seen.insert(v.as_str()) && r.php_exe(v).is_some()) {
             if let Err(why) = win_all::run(self.ctx, &["php", "mongodb", version]) {
                 warn(why);
             }

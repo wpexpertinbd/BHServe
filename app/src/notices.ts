@@ -26,6 +26,10 @@ export function failText(r: RunResult, fallback: string): string {
   return text.length > 4000 ? `…${text.slice(-4000)}` : text;
 }
 
+/** What went only half as wished in a run that was good otherwise ("PHP 8.5 can't load …"). Empty: nothing. */
+export const warnText = (r: RunResult): string =>
+  lines(`${r.stdout}\n${r.stderr}`).filter((l) => l.startsWith("! ")).map((l) => l.slice(2).trim()).filter((l, i, all) => all.indexOf(l) === i).join("\n").slice(0, 4000);
+
 export interface Step { ok: boolean | null; text: string }
 
 /** Engine output → ✓/✗ steps for the result sheet (AppState.parseSteps). */

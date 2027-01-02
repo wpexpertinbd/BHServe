@@ -212,7 +212,8 @@ fn php_mongodb(home: &Path, version: &str, bin: &Path, label: &str, prefix: &str
     fetch::put(&source.join("modules/mongodb.so"), &library)?;
     let ini = home.join("php/conf.d").join(label).join("20-mongodb.ini");
     fetch::make_folder(ini.parent())?;
-    fs::write(&ini, format!("extension=\"{}\"\n", library.display())).map_err(|e| format!("could not write {}: {e}", ini.display()))
+    let rest = crate::extensions::without_library(&files::text(&ini).unwrap_or_default(), "mongodb");
+    fs::write(&ini, format!("extension=\"{}\"\n{rest}", library.display())).map_err(|e| format!("could not write {}: {e}", ini.display()))
 }
 
 // ── Node versions ───────────────────────────────────────────────────────────

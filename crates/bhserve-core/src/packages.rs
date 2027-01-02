@@ -3,6 +3,7 @@
 
 use crate::change::Change;
 use crate::commands::Work;
+use crate::extensions::{complaint, is_list, is_loaded, without_library, NEEDED};
 use crate::processes::{all_output, ask, everything, succeeds, Listen};
 use crate::programs::{is_name, Done, Failed};
 use crate::report::print;
@@ -16,6 +17,8 @@ use std::time::Duration;
 
 const MAC: bool = cfg!(target_os = "macos");
 const LOGIN: &str = "com.biswashost.bhserve.login";
+/// As ionCube calls it.
+const CPU: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86-64" };
 
 /// Is this a command of this file, here?
 pub fn known(words: &[&str]) -> bool {
@@ -146,6 +149,8 @@ impl Work<'_> {
                 self.run.report.ok(format!("{key} installed"));
                 if key == "mongodb" {
                     self.mongo_setup();
+                } else if key.starts_with("php") {
+                    self.php_complete(key);
                 }
             } else {
                 self.run.report.no(format!("brew install {formula} failed"));
@@ -200,6 +205,9 @@ impl Work<'_> {
         let good = self.brew_short(&["upgrade", &formula]);
         self.look_again();
         self.repair(before);
+        if key.starts_with("php") {
+            self.php_complete(key); // before it starts again
+        }
         self.changed(key);
         before.kegs.insert(key.into(), self.state.keg(key));
         // It also fails over a side matter (a link, another package): only "still outdated" is a failed update. When it can't
@@ -431,9 +439,7 @@ impl Work<'_> {
         self.run.report.title("PHP versions");
         for key in self.php_rows() {
             let folder = self.php_folder(&key);
-            let mut c = Command::new(self.state.program(&key));
-            c.arg("-v").env("PHP_INI_SCAN_DIR", format!("{}:", folder.display())).stderr(Stdio::null());
-            let ioncube = if all_output(c).0.to_lowercase().contains("ioncube") {
+            let ioncube = if self.php_says(&key, "-v").to_lowercase().contains("ioncube php loader") {
                 "loaded"
             } else if folder.join("00-ioncube.ini").is_file() {
                 "yes"
@@ -446,10 +452,84 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// What this PHP says with BHServe's own settings, as its workers have them: `-m` or `-v`.
+    fn php_says(&self, key: &str, word: &str) -> String {
+        let mut c = Command::new(self.state.program(key));
+        c.args(["-d", "display_errors=1", "-d", "display_startup_errors=1", "-d", "html_errors=0", word]);
+        c.env("PHP_INI_SCAN_DIR", format!("{}:", self.php_folder(key).display())).stderr(Stdio::null());
+        all_output(c).0
+    }
+    /// What sites need and this PHP lacks, after its installation or update: extensions Homebrew has in files of their own
+    /// (where its settings folder is gone, nothing loads them), ionCube, and MongoDB's when that is installed. An older
+    /// BHServe did not look. Never a reason to say that PHP was not installed or updated.
+    fn php_complete(&mut self, key: &str) {
+        let before = self.php_says(key, "-m");
+        if !is_list(&before) {
+            self.run.report.warn(format!("{key} can't say which extensions it has: {}", complaint(&before, "")));
+            return;
+        }
+        let folder = self.php_folder(key);
+        let formula = self.state.formula(key);
+        let files = Path::new(&self.run.computer.prefix).join("opt").join(short(&formula)).join("lib/php");
+        let kinds: Vec<PathBuf> = std::fs::read_dir(files).into_iter().flatten().flatten().map(|f| f.path()).collect();
+        for name in NEEDED.into_iter().chain(["opcache"]).filter(|n| !is_loaded(&before, n)) {
+            let Some(library) = kinds.iter().map(|k| k.join(format!("{name}.so"))).find(|f| f.is_file()) else { continue };
+            // Behind 00: ionCube must be the first.
+            let file = folder.join(format!("10-{name}.ini"));
+            let mut change = Change::default();
+            let rest = without_library(&files::text(&file).unwrap_or_default(), name);
+            if let Err(why) = write(&mut change, &file, &format!("{}extension=\"{}\"\n{rest}", if name == "opcache" { "zend_" } else { "" }, library.display())) {
+                self.run.report.warn(format!("{key}: {why}"));
+                continue;
+            }
+            // Not kept: it goes back to what it was.
+            let said = self.php_says(key, "-m");
+            if is_loaded(&said, name) {
+                change.keep();
+                self.run.report.ok(format!("{key} has {name} now"));
+            } else {
+                self.run.report.warn(format!("{key} can't load {name}: {}", complaint(&said, name)));
+            }
+        }
+        let number = php_number(&self.state.program(key));
+        if !is_loaded(&before, "ioncube") && get::ioncube_loaders(&self.ctx.home, CPU).is_ok() && self.loader(&number).is_file() {
+            self.ioncube_on(key, &number);
+        }
+        if self.state.is_installed("mongodb") && number.split_once('.').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).is_some_and(|v: (u32, u32)| v >= (8, 1)) {
+            let _ = self.mongo_added(key); // it starts again after all of this
+        }
+        self.show();
+    }
+    fn loader(&self, number: &str) -> PathBuf {
+        self.ctx.home.join(format!("ioncube/ioncube/ioncube_loader_mac_{number}.so"))
+    }
+    fn ioncube_on(&mut self, key: &str, number: &str) -> bool {
+        // 00: it must be the first of its kind that PHP loads.
+        let file = self.php_folder(key).join("00-ioncube.ini");
+        let rest = without_library(&files::text(&file).unwrap_or_default(), "ioncube_loader");
+        let mut change = Change::default();
+        match write(&mut change, &file, &format!("zend_extension=\"{}\"\n{rest}", self.loader(number).display())) {
+            Ok(()) => {
+                // Not kept: it goes back to what it was.
+                let said = self.php_says(key, "-m");
+                if is_list(&said) && !is_loaded(&said, "ioncube") {
+                    self.run.report.warn(format!("{key} can't load ionCube: {}", complaint(&said, "ioncube")));
+                    return false;
+                }
+                change.keep();
+                self.run.report.ok(format!("ionCube configured for {key} (PHP {number})"));
+                true
+            }
+            Err(why) => {
+                self.run.report.warn(format!("{key}: {why}"));
+                false
+            }
+        }
+    }
+
     /// The loader for each version, or for one of them.
     fn ioncube(&mut self, target: &str) -> Done {
-        let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86-64" };
-        if let Err(why) = get::ioncube_loaders(&self.ctx.home, cpu) {
+        if let Err(why) = get::ioncube_loaders(&self.ctx.home, CPU) {
             return self.run.refuse(why);
         }
         let loaders = self.ctx.home.join("ioncube/ioncube");
@@ -463,18 +543,11 @@ impl Work<'_> {
                 continue;
             }
             let version = php_number(&self.state.program(&key));
-            let loader = loaders.join(format!("ioncube_loader_mac_{version}.so"));
-            if !loader.is_file() {
+            if !self.loader(&version).is_file() {
                 self.run.report.warn(format!("{key}: ionCube has no macOS loader for PHP {version} on this Mac (available: {}). For ionCube-encoded apps (Blesta/WHMCS), set the site to one of those versions.", there.join(" ")));
                 continue;
             }
-            // 00: it must be the first of its kind that PHP loads.
-            let file = self.php_folder(&key).join("00-ioncube.ini");
-            let mut change = Change::default();
-            match write(&mut change, &file, &format!("zend_extension=\"{}\"\n", loader.display())) {
-                Ok(()) => { change.keep(); any = true; self.run.report.ok(format!("ionCube configured for {key} (PHP {version})")); }
-                Err(why) => self.run.report.warn(format!("{key}: {why}")),
-            }
+            any |= self.ioncube_on(&key, &version);
         }
         if !any {
             return self.run.refuse("ionCube was not switched on for any PHP");

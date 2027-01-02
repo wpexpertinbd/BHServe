@@ -133,7 +133,7 @@ fn init(ctx: &Ctx, computer: &Computer, change: &mut Change, report: &mut Report
 /// The login files of a web tool.
 fn tool(ctx: &Ctx, words: &[&str], change: &mut Change, report: &mut Report) -> Result<(), String> {
     match words {
-        ["phpmyadmin", socket, template] => tools::phpmyadmin(&ctx.home, socket, template, change).map(|there| {
+        ["phpmyadmin", socket, template] => tools::phpmyadmin(&ctx.home, socket, template, true, change).map(|there| {
             if there {
                 report.ok(format!("phpMyAdmin: automatic sign-on as root, real Log out (socket: {socket})"));
             }

@@ -307,26 +307,26 @@ impl Run {
     }
 
     /// A PHP that can talk to MongoDB: the default one, else any.
-    fn mongo_php(&self) -> Option<PathBuf> {
+    fn mongo_php(&self) -> Option<(PathBuf, String)> {
         let default = self.set.php_version("php");
-        ["", "8.5", "8.4", "8.3", "8.2", "8.1", "7.4"].iter().find_map(|v| {
-            let exe = self.m.find(&format!("php/{}", if v.is_empty() { &default } else { *v }), "php.exe")?;
+        [default].into_iter().chain(self.php_versions()).find_map(|v| {
+            let exe = self.m.find(&format!("php/{v}"), "php.exe")?;
             let dir = exe.parent()?;
             let on = files::bytes(&dir.join("php.ini")).is_ok_and(|t| win_ini::has_extension(&win_ini::raw(&t), "mongodb"));
-            (on && dir.join("ext").join("php_mongodb.dll").is_file()).then_some(exe)
+            (on && dir.join("ext").join("php_mongodb.dll").is_file()).then_some((exe, v))
         })
     }
     /// The password goes through the environment, which other users' programs can't read.
     pub fn mongo_admin(&self, words: &[&str], password: &str) -> Said {
         let failed = |why: &str| Said { good: false, out: String::new(), err: why.into() };
-        let Some(php) = self.mongo_php() else { return failed("PHP can't talk to MongoDB yet — bhserve php mongodb") };
+        let Some((php, version)) = self.mongo_php() else { return failed("PHP can't talk to MongoDB yet — bhserve php mongodb") };
         let script = self.home("config/mongo-admin.php");
         let mut change = Change::default();
         if let Err(e) = change.write(&script, MONGO_ADMIN) {
             return failed(&format!("could not write {}: {e}", script.display()));
         }
         change.keep();
-        let mut c = quiet(&php);
+        let mut c = self.php_command(&php, &version);
         c.args(["-d", "display_startup_errors=0"]).arg(&script).args(words).env("BHSERVE_DB_PASSWORD", password);
         ask(c, "", seconds(30))
     }

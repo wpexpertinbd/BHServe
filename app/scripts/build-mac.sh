@@ -14,7 +14,11 @@ export CARGO_TARGET_DIR="$ROOT/target.noindex/release-dist"
 
 echo "▶ npm ci + tauri build (release)…"
 npm ci --silent </dev/null
-npx tauri build --bundles app </dev/null >/dev/null
+# The copyright text carries the year of the build, in UTC like the Windows build (build-windows.ps1).
+COPYRIGHT="Copyright (c) $(/bin/date -u +%Y) BiswasHost"
+mkdir -p "$CARGO_TARGET_DIR"
+printf '{"bundle":{"copyright":"%s"}}\n' "$COPYRIGHT" > "$CARGO_TARGET_DIR/copyright.json"
+npx tauri build --bundles app --config "$CARGO_TARGET_DIR/copyright.json" </dev/null >/dev/null
 SRC="$CARGO_TARGET_DIR/release/bundle/macos/BHServe.app"
 [ -d "$SRC" ] || { echo "✗ Tauri bundle not found at $SRC" >&2; exit 1; }
 
@@ -25,6 +29,8 @@ EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Contents/Info
 [ "$ID" = "com.biswashost.bhserve" ] || { echo "✗ bundle id is $ID" >&2; exit 1; }
 # The .pkg preinstall quits the running app by this exact path.
 [ "$EXE" = "BHServe" ] && [ -x "$SRC/Contents/MacOS/BHServe" ] || { echo "✗ executable is $EXE" >&2; exit 1; }
+GOT=$(/usr/libexec/PlistBuddy -c 'Print :NSHumanReadableCopyright' "$SRC/Contents/Info.plist")
+[ "$GOT" = "$COPYRIGHT" ] || { echo "✗ wrong copyright text in the app: $GOT" >&2; exit 1; }
 [ -x "$SRC/Contents/Resources/engine/bhserve" ] || chmod +x "$SRC/Contents/Resources/engine/bhserve"
 cmp -s "$SRC/Contents/Resources/engine/bhserve" "$ROOT/engine/bhserve" || { echo "✗ bundled engine differs from engine/bhserve" >&2; exit 1; }
 

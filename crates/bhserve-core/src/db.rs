@@ -569,7 +569,7 @@ impl Db<'_> {
         saved.map_err(|why| format!("root has the new password, but {why} — restart the database server when it can"))?;
         let a = Answer::default().ok(if self.password.is_empty() { "root password cleared (blank)" } else { "root password set" });
         let mut change = Change::default();
-        Ok(match tools::phpmyadmin(&self.ctx.home, socket, template, &mut change) {
+        Ok(match tools::phpmyadmin(&self.ctx.home, socket, template, true, &mut change) {
             Ok(_) => {
                 change.keep();
                 a

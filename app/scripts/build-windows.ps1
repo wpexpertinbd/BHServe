@@ -21,9 +21,16 @@ $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/build --remap-path-prefi
 $env:CARGO_TARGET_DIR = Join-Path $Root "target.noindex\release-dist"
 
 Invoke-Checked "npm ci" { npm ci --silent }
-Invoke-Checked "tauri build" { npx tauri build --no-bundle }
+# The copyright text carries the year of the build, in UTC like the macOS build (build-mac.sh).
+$copyright = "Copyright (c) $([DateTime]::UtcNow.Year) BiswasHost"
+New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR | Out-Null
+$extra = Join-Path $env:CARGO_TARGET_DIR "copyright.json"
+[IO.File]::WriteAllText($extra, (@{ bundle = @{ copyright = $copyright } } | ConvertTo-Json -Compress))
+Invoke-Checked "tauri build" { npx tauri build --no-bundle --config $extra }
 $gui = Join-Path $env:CARGO_TARGET_DIR "release\BHServe.exe"
 if (-not (Test-Path $gui)) { throw "GUI binary not found: $gui" }
+$got = (Get-Item $gui).VersionInfo.LegalCopyright
+if ("$got".Trim() -cne $copyright) { throw "wrong copyright text in the app: $got" }
 
 # The commands, and the program for administrator tasks. With Microsoft's runtime inside: they have to start before that is
 # installed.
